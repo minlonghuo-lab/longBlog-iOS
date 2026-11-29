@@ -36,6 +36,28 @@
     NSString *ext = file.pathExtension.lowercaseString;
     BOOL isImg = [@[@"jpg", @"jpeg", @"png", @"heic", @"heif", @"gif", @"webp"] containsObject:ext];
     if (isImg) {
+      NSMutableArray<NSDictionary *> *imgResources = [NSMutableArray array];
+      NSArray *allResources = [self->_displayMemo[@"resourceList"] isKindOfClass:NSArray.class] ? self->_displayMemo[@"resourceList"] : @[];
+      for (NSDictionary *r in allResources) {
+        NSString *mime = [r[@"type"] lowercaseString] ?: @"";
+        NSString *fext = [r[@"filename"] pathExtension].lowercaseString ?: @"";
+        if ([mime hasPrefix:@"image/"] || [@[@"jpg", @"jpeg", @"png", @"heic", @"heif", @"gif", @"webp"] containsObject:fext]) {
+          [imgResources addObject:r];
+        }
+      }
+      if (imgResources.count > 1) {
+        NSUInteger startIndex = 0;
+        NSString *targetPath = file.URLByStandardizingPath.path;
+        for (NSUInteger i = 0; i < imgResources.count; i++) {
+          NSURL *cached = [LBMemosClient.shared cachedResource:imgResources[i]];
+          if (cached && [cached.URLByStandardizingPath.path isEqualToString:targetPath]) { startIndex = i; break; }
+        }
+        LBImageGalleryController *gallery = [[LBImageGalleryController alloc] initWithMemoResources:imgResources initialIndex:startIndex generation:self->_context];
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:gallery];
+        nav.modalPresentationStyle = UIModalPresentationFullScreen;
+        [self presentViewController:nav animated:YES completion:nil];
+        return;
+      }
       LBReaderImageController *img = [[LBReaderImageController alloc] initWithLocalFile:file];
       UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:img];
       nav.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -170,24 +192,33 @@
   if (!_memo) { [_content invalidateContent]; self.navigationItem.rightBarButtonItem = nil; return; }
   _displayMemo = [_memo copy];
   self.navigationItem.subtitle = [_memo[@"rowStatus"] isEqual:@"ARCHIVED"] ? @"已归档" : LBMemoVisibility(_memo[@"visibility"]);
-  self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self menu]];
+  UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self menu]];
+  more.accessibilityLabel = @"说说操作";
+  self.navigationItem.rightBarButtonItem = more;
   _previewFile = nil; [_content displayMemo:_displayMemo generation:_context];
 }
 - (UIMenu *)menu {
   __weak typeof(self) weakSelf = self;
   UIAction *edit = [UIAction actionWithTitle:@"编辑说说" image:[UIImage systemImageNamed:@"square.and.pencil"] identifier:nil handler:^(UIAction *a) { (void)a; [weakSelf edit]; }];
   UIAction *copy = [UIAction actionWithTitle:@"复制Markdown正文" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
-    (void)a; typeof(self) self = weakSelf; if (self && self->_context == LBMemosClient.shared.generation) UIPasteboard.generalPasteboard.string = self->_memo[@"content"];
+    (void)a; typeof(self) self = weakSelf;
+    if (self && self->_context == LBMemosClient.shared.generation) {
+      UIPasteboard.generalPasteboard.string = self->_memo[@"content"];
+      [[UISelectionFeedbackGenerator new] selectionChanged];
+    }
   }];
-  UIAction *share = [UIAction actionWithTitle:@"分享正文" image:[UIImage systemImageNamed:@"square.and.arrow.up"] identifier:nil handler:^(UIAction *a) { (void)a; [weakSelf share]; }];
+  UIAction *share = [UIAction actionWithTitle:@"分享正文…" image:[UIImage systemImageNamed:@"square.and.arrow.up"] identifier:nil handler:^(UIAction *a) { (void)a; [weakSelf share]; }];
   BOOL pinned = [_memo[@"pinned"] boolValue], archived = [_memo[@"rowStatus"] isEqual:@"ARCHIVED"];
-  UIAction *pin = [UIAction actionWithTitle:pinned ? @"取消置顶" : @"置顶" image:[UIImage systemImageNamed:@"pin"] identifier:nil handler:^(UIAction *a) { (void)a; [weakSelf change:@{ @"pinned" : @(!pinned) }]; }];
+  UIAction *pin = [UIAction actionWithTitle:pinned ? @"取消置顶" : @"置顶" image:[UIImage systemImageNamed:pinned ? @"pin.slash" : @"pin"] identifier:nil handler:^(UIAction *a) { (void)a; [weakSelf change:@{ @"pinned" : @(!pinned) }]; }];
   UIAction *archive = [UIAction actionWithTitle:archived ? @"恢复到说说列表" : @"归档说说" image:[UIImage systemImageNamed:archived ? @"arrow.uturn.backward" : @"archivebox"] identifier:nil handler:^(UIAction *a) { (void)a; [weakSelf change:@{ @"rowStatus" : archived ? @"NORMAL" : @"ARCHIVED" }]; }];
-  UIAction *remove = [UIAction actionWithTitle:@"永久删除" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) { (void)a; [weakSelf confirmDelete]; }]; remove.attributes = UIMenuElementAttributesDestructive;
+  UIAction *remove = [UIAction actionWithTitle:@"永久删除…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) { (void)a; [weakSelf confirmDelete]; }]; remove.attributes = UIMenuElementAttributesDestructive;
   UIAction *softRemove = [UIAction actionWithTitle:@"删除…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) { (void)a; [weakSelf confirmArchiveDelete]; }];
   softRemove.attributes = UIMenuElementAttributesDestructive;
   if (_working) for (UIAction *action in @[ edit, pin, archive, remove, softRemove ]) action.attributes |= UIMenuElementAttributesDisabled;
-  return [UIMenu menuWithChildren:archived ? @[ edit, copy, share, archive, remove ] : @[ edit, copy, share, pin, archive, softRemove ]];
+  UIMenu *editGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ edit, copy, share ]];
+  UIMenu *stateGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:archived ? @[ archive ] : @[ pin, archive ]];
+  UIMenu *dangerGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ archived ? remove : softRemove ]];
+  return [UIMenu menuWithChildren:@[ editGroup, stateGroup, dangerGroup ]];
 }
 - (BOOL)canWrite { return !_working && _memo && _context == LBMemosClient.shared.generation; }
 - (void)edit {

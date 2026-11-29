@@ -120,37 +120,69 @@
   [cell finishConfiguration];
   return cell;
 }
+- (void)confirmDeleteArchivedSession:(LBSession *)session {
+  if (_loading || _connectionRevision != LBAPI.shared.connectionRevision) return;
+  __weak typeof(self) weakSelf = self;
+  UIAlertController *confirm = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"删除归档 #%@？", session.shortId]
+      message:@"将永久删除这段会话的云端归档、仍残留的消息及邮箱信息。其他设备也将无法再查看，且不可恢复。"
+      preferredStyle:UIAlertControllerStyleAlert];
+  [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+  [confirm addAction:[UIAlertAction actionWithTitle:@"永久删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+    typeof(self) self = weakSelf;
+    if (!self) return;
+    if (self->_connectionRevision != LBAPI.shared.connectionRevision) { [self reloadArchive]; return; }
+    self->_generation++;
+    self->_loading = YES;
+    self.modalInPresentation = YES;
+    [self render];
+    [LBAPI.shared deleteArchivedSession:session.sessionId done:^(NSError *error) {
+      self.modalInPresentation = NO;
+      self->_loading = NO;
+      if (error) { self->_error = error; [self render]; return; }
+      [self reloadArchive];
+    }];
+  }]];
+  [self presentViewController:confirm animated:YES completion:nil];
+}
+- (void)tableView:(UITableView *)tableView willBeginEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+  LBStyleSwipeActions(tableView);
+}
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
   LBSession *session = _displaySessions[path.row];
   __weak typeof(self) weakSelf = self;
   UIContextualAction *remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"删除"
       handler:^(UIContextualAction *action, UIView *source, void (^completion)(BOOL)) {
     completion(NO); // Swiping never deletes without an explicit confirmation.
-    typeof(self) self = weakSelf;
-    if (!self || self->_loading || self->_connectionRevision != LBAPI.shared.connectionRevision) return;
-    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"删除归档 #%@？", session.shortId]
-        message:@"将永久删除这段会话的云端归档、仍残留的消息及邮箱信息。其他设备也将无法再查看，且不可恢复。"
-        preferredStyle:UIAlertControllerStyleAlert];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"永久删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-      if (self->_connectionRevision != LBAPI.shared.connectionRevision) { [self reloadArchive]; return; }
-      self->_generation++;
-      self->_loading = YES;
-      self.modalInPresentation = YES;
-      [self render];
-      [LBAPI.shared deleteArchivedSession:session.sessionId done:^(NSError *error) {
-        self.modalInPresentation = NO;
-        self->_loading = NO;
-        if (error) { self->_error = error; [self render]; return; }
-        [self reloadArchive];
-      }];
-    }]];
-    [self presentViewController:confirm animated:YES completion:nil];
+    [weakSelf confirmDeleteArchivedSession:session];
   }];
   remove.image = [UIImage systemImageNamed:@"trash"];
   UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:@[ remove ]];
   config.performsFirstActionWithFullSwipe = NO;
   return config;
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)path point:(CGPoint)point {
+  if (path.row >= (NSInteger)_displaySessions.count) return nil;
+  LBSession *session = _displaySessions[path.row];
+  __weak typeof(self) weakSelf = self;
+  return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) {
+    typeof(self) self = weakSelf;
+    if (!self) return nil;
+    UIAction *open = [UIAction actionWithTitle:@"查看归档会话" image:[UIImage systemImageNamed:@"bubble.left.and.text.bubble.right"] identifier:nil handler:^(UIAction *a) {
+      if (self->_connectionRevision != LBAPI.shared.connectionRevision) { [self reloadArchive]; return; }
+      [self.navigationController pushViewController:[[LBChatViewController alloc] initWithSession:session] animated:YES];
+    }];
+    UIAction *copy = [UIAction actionWithTitle:@"拷贝会话编号" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
+      UIPasteboard.generalPasteboard.string = session.shortId;
+      [[UISelectionFeedbackGenerator new] selectionChanged];
+    }];
+    UIAction *del = [UIAction actionWithTitle:@"删除归档…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
+      [self confirmDeleteArchivedSession:session];
+    }];
+    del.attributes = UIMenuElementAttributesDestructive;
+    UIMenu *primary = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ open, copy ]];
+    UIMenu *danger = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ del ]];
+    return [UIMenu menuWithChildren:@[ primary, danger ]];
+  }];
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
   if (_connectionRevision != LBAPI.shared.connectionRevision) { [self reloadArchive]; return; }

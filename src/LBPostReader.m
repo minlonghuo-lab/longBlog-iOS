@@ -3,6 +3,7 @@
 #import "LBMdStore.h"
 #import "LBDiagramPreview.h"
 #import "LBMemos.h"
+#import "LBMemosCache.h"
 #import "LBPostEditor.h"
 #import "LBMarkdown.h"
 #import "LBNavigationController.h"
@@ -15,24 +16,43 @@
 static NSString *LBReaderString(id value) { return [value isKindOfClass:NSString.class] ? value : @""; }
 // Full absolute dates in the reader, independent of list-relative LBDateText.
 static NSString *LBReaderDateText(id value, id original) {
+  static NSISO8601DateFormatter *isoFrac, *isoBasic;
+  static NSArray<NSDateFormatter *> *parsers;
+  static NSDateFormatter *outputFmt;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    isoFrac = [NSISO8601DateFormatter new];
+    isoFrac.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+    isoBasic = [NSISO8601DateFormatter new];
+    isoBasic.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+    NSMutableArray *p = [NSMutableArray array];
+    for (NSString *fmt in @[@"yyyy-MM-dd HH:mm:ss.SSSZ", @"yyyy-MM-dd HH:mm:ssZ", @"yyyy-MM-dd"]) {
+      NSDateFormatter *df = [NSDateFormatter new];
+      df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+      df.dateFormat = fmt;
+      df.lenient = NO;
+      [p addObject:df];
+    }
+    parsers = [p copy];
+    outputFmt = [NSDateFormatter new];
+    outputFmt.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+    outputFmt.dateFormat = @"yyyy年MM月dd日 HH:mm:ss";
+  });
   double milliseconds = [value isKindOfClass:NSNumber.class] ? [value doubleValue] : 0;
   NSDate *date = isfinite(milliseconds) && milliseconds > 0 && milliseconds < 253402300800000.0 ? [NSDate dateWithTimeIntervalSince1970:milliseconds / 1000.0] : nil;
-  if (!date) {
-    NSString *text = LBReaderString(original).length ? LBReaderString(original) : LBReaderString(value);
-    if (text.length) {
-      NSISO8601DateFormatter *iso = [NSISO8601DateFormatter new];
-      iso.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
-      date = [iso dateFromString:text];
-      if (!date) { iso.formatOptions = NSISO8601DateFormatWithInternetDateTime; date = [iso dateFromString:text]; }
-      if (!date) for (NSString *format in @[@"yyyy-MM-dd HH:mm:ss.SSSZ", @"yyyy-MM-dd HH:mm:ssZ", @"yyyy-MM-dd"]) {
-        NSDateFormatter *parser = [NSDateFormatter new]; parser.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; parser.dateFormat = format; parser.lenient = NO;
-        date = [parser dateFromString:text]; if (date) break;
+  @synchronized(outputFmt) {
+    if (!date) {
+      NSString *text = LBReaderString(original).length ? LBReaderString(original) : LBReaderString(value);
+      if (text.length) {
+        date = [isoFrac dateFromString:text] ?: [isoBasic dateFromString:text];
+        if (!date) for (NSDateFormatter *parser in parsers) {
+          date = [parser dateFromString:text];
+          if (date) break;
+        }
       }
     }
+    return date ? [outputFmt stringFromDate:date] : @"";
   }
-  if (!date) return @"";
-  NSDateFormatter *format = [NSDateFormatter new]; format.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"]; format.dateFormat = @"yyyy年MM月dd日 HH:mm:ss";
-  return [format stringFromDate:date];
 }
 static BOOL LBReaderHTTPS(NSURL *url) {
   return [url.scheme.lowercaseString isEqualToString:@"https"] && url.host.length && !url.user.length && !url.password.length && url.absoluteString.length <= 4096;
@@ -113,10 +133,13 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
 @implementation LBReaderImageController {
   NSURL *_url;
   NSURL *_localFile;
+  NSDictionary *_memoResource;
+  NSUInteger _memoGeneration;
   UIScrollView *_scroll;
   UIImageView *_image;
   UILabel *_status;
   UIButton *_retry;
+  UIActivityIndicatorView *_spinner;
   NSURLSession *_session;
   NSMutableData *_bytes;
   BOOL _accepted;
@@ -126,13 +149,24 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
 }
 - (instancetype)initWithURL:(NSURL *)url { if ((self = [super init])) _url = url; return self; }
 - (instancetype)initWithLocalFile:(NSURL *)file { if ((self = [super init])) { _localFile = file; } return self; }
+- (instancetype)initWithMemoResource:(NSDictionary *)resource generation:(NSUInteger)generation {
+  if ((self = [super init])) {
+    _memoResource = [resource copy];
+    _memoGeneration = generation;
+    _localFile = [LBMemosClient.shared cachedResource:resource];
+  }
+  return self;
+}
 - (void)viewDidLoad {
   [super viewDidLoad];
-  self.view.backgroundColor = UIColor.blackColor;
-  self.title = @"图片预览";
-  self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
+  self.view.backgroundColor = _embeddedInGallery ? UIColor.clearColor : UIColor.blackColor;
+  if (!_embeddedInGallery) {
+    self.title = @"图片预览";
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
+  }
   _scroll = [UIScrollView new]; _scroll.delegate = self; _scroll.translatesAutoresizingMaskIntoConstraints = NO;
   _scroll.minimumZoomScale = 1; _scroll.maximumZoomScale = 5; _scroll.bouncesZoom = YES;
+  _scroll.showsHorizontalScrollIndicator = NO; _scroll.showsVerticalScrollIndicator = NO;
   [self.view addSubview:_scroll];
   [NSLayoutConstraint activateConstraints:@[
     [_scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
@@ -147,48 +181,78 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   _panDismiss = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanDismiss:)];
   _panDismiss.delegate = self;
   [self.view addGestureRecognizer:_panDismiss];
+  _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+  _spinner.color = UIColor.whiteColor; _spinner.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.view addSubview:_spinner];
   _status = [UILabel new]; _status.textColor = UIColor.whiteColor; _status.textAlignment = NSTextAlignmentCenter;
-  _status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody]; _status.numberOfLines = 0;
+  _status.font = [LBTheme textStyle:UIFontTextStyleBody]; _status.numberOfLines = 0;
   _status.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:_status];
-  _retry = [UIButton buttonWithType:UIButtonTypeSystem]; [_retry setTitle:@"重试" forState:UIControlStateNormal];
+  _retry = [LBHitButton buttonWithType:UIButtonTypeSystem]; [_retry setTitle:@"重试" forState:UIControlStateNormal];
   _retry.translatesAutoresizingMaskIntoConstraints = NO; [_retry addTarget:self action:@selector(loadImage) forControlEvents:UIControlEventTouchUpInside];
   [self.view addSubview:_retry];
   [NSLayoutConstraint activateConstraints:@[
+    [_spinner.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor],
+    [_spinner.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor constant:-28],
     [_status.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor],
     [_status.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor],
     [_status.widthAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.widthAnchor multiplier:.85],
     [_retry.topAnchor constraintEqualToAnchor:_status.bottomAnchor constant:12],
-    [_retry.centerXAnchor constraintEqualToAnchor:_status.centerXAnchor]]];
+    [_retry.centerXAnchor constraintEqualToAnchor:_status.centerXAnchor],
+    [_retry.heightAnchor constraintGreaterThanOrEqualToConstant:44]]];
   [self loadImage];
+}
+- (void)decodeLocalFile:(NSURL *)file generation:(NSUInteger)generation {
+  __weak typeof(self) weakSelf = self;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
+    UIImage *decoded = nil;
+    if (source) {
+      CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{
+        (id)kCGImageSourceCreateThumbnailFromImageAlways:@YES, (id)kCGImageSourceCreateThumbnailWithTransform:@YES,
+        (id)kCGImageSourceThumbnailMaxPixelSize:@2560, (id)kCGImageSourceShouldCacheImmediately:@YES});
+      if (image) { decoded = [UIImage imageWithCGImage:image]; CGImageRelease(image); }
+      CFRelease(source);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      typeof(self) owner = weakSelf;
+      if (!owner || generation != owner->_imageGeneration) return;
+      [owner->_spinner stopAnimating];
+      if (!decoded) { [owner failImage]; return; }
+      owner->_image.image = decoded; owner->_status.hidden = YES; owner->_retry.hidden = YES;
+      [owner fitImage];
+    });
+  });
 }
 - (void)loadImage {
   _imageGeneration++;
   [_session invalidateAndCancel]; _session = nil; _bytes = [NSMutableData data]; _accepted = NO;
+  if (_memoResource && !_localFile.isFileURL) {
+    _localFile = [LBMemosClient.shared cachedResource:_memoResource];
+  }
   if (_localFile && _localFile.isFileURL) {
-    _status.hidden = YES; _retry.hidden = YES;
-    NSUInteger generation = _imageGeneration;
-    __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-      CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)self->_localFile, NULL);
-      UIImage *decoded = nil;
-      if (source) {
-        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{
-          (id)kCGImageSourceCreateThumbnailFromImageAlways:@YES, (id)kCGImageSourceCreateThumbnailWithTransform:@YES,
-          (id)kCGImageSourceThumbnailMaxPixelSize:@2560, (id)kCGImageSourceShouldCacheImmediately:@YES});
-        if (image) { decoded = [UIImage imageWithCGImage:image]; CGImageRelease(image); }
-        CFRelease(source);
-      }
-      dispatch_async(dispatch_get_main_queue(), ^{
-        typeof(self) owner = weakSelf;
-        if (!owner || generation != owner->_imageGeneration) return;
-        if (!decoded) { [owner failImage]; return; }
-        owner->_image.image = decoded; owner->_status.hidden = YES; owner->_retry.hidden = YES;
-        [owner fitImage];
-      });
-    });
+    _status.hidden = YES; _retry.hidden = YES; [_spinner stopAnimating];
+    [self decodeLocalFile:_localFile generation:_imageGeneration];
     return;
   }
-  _status.text = @"正在加载图片…"; _status.hidden = NO; _retry.hidden = YES;
+  if (_memoResource) {
+    if (_memoGeneration != LBMemosClient.shared.generation) { [self failImage]; return; }
+    _status.text = @"正在加载原图…"; _status.hidden = NO; _retry.hidden = YES; [_spinner startAnimating];
+    NSUInteger generation = _imageGeneration;
+    NSUInteger memoGen = _memoGeneration;
+    __weak typeof(self) weakSelf = self;
+    [LBMemosClient.shared downloadResource:_memoResource done:^(NSURL *downloaded, NSError *error) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        typeof(self) owner = weakSelf;
+        if (!owner || generation != owner->_imageGeneration || memoGen != LBMemosClient.shared.generation) return;
+        if (error || !downloaded.isFileURL) { [owner->_spinner stopAnimating]; [owner failImage]; return; }
+        owner->_localFile = downloaded;
+        [owner decodeLocalFile:downloaded generation:generation];
+      });
+    }];
+    return;
+  }
+  if (!_url) { [self failImage]; return; }
+  _status.text = @"正在加载图片…"; _status.hidden = NO; _retry.hidden = YES; [_spinner startAnimating];
   NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
   cfg.HTTPCookieStorage = nil; cfg.HTTPShouldSetCookies = NO; cfg.URLCache = nil; cfg.URLCredentialStorage = nil;
   cfg.timeoutIntervalForRequest = 25; cfg.timeoutIntervalForResource = 45;
@@ -198,6 +262,7 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   [[_session dataTaskWithRequest:request] resume];
 }
 - (void)failImage {
+  [_spinner stopAnimating];
   _status.hidden = NO; _status.text = @"图片暂不可用或超过 12 MB，点按重试"; _retry.hidden = NO;
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completionHandler {
@@ -238,6 +303,7 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
     dispatch_async(dispatch_get_main_queue(), ^{
       typeof(self) owner = weakSelf;
       if (!owner || generation != owner->_imageGeneration) return;
+      [owner->_spinner stopAnimating];
       if (!decoded) { [owner failImage]; return; }
       owner->_image.image = decoded; owner->_status.hidden = YES; owner->_retry.hidden = YES;
       [owner fitImage];
@@ -272,21 +338,22 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   if (gestureRecognizer == _panDismiss) {
     if (_scroll.zoomScale > 1.05 && _scroll.contentOffset.y > 5) return NO;
     CGPoint v = [_panDismiss velocityInView:self.view];
-    return v.y > 0 && fabs(v.y) > fabs(v.x);
+    return v.y > 0 && fabs(v.y) > fabs(v.x) * (_embeddedInGallery ? 1.25 : 1.0);
   }
   return YES;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-  if (g == _panDismiss) return YES;
+  if (g == _panDismiss) return !_embeddedInGallery;
   return NO;
 }
 - (void)handlePanDismiss:(UIPanGestureRecognizer *)pan {
   CGPoint t = [pan translationInView:self.view];
   if (t.y < 0) t.y = 0;
+  UIView *backdrop = _embeddedInGallery ? (self.parentViewController.view ?: self.view) : self.view;
   if (pan.state == UIGestureRecognizerStateChanged) {
     CGFloat progress = MIN(1.0, t.y / 240.0);
     CGFloat scale = 1.0 - progress * 0.25;
-    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:MAX(0.1, 1.0 - progress * 0.75)];
+    backdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:MAX(0.1, 1.0 - progress * 0.75)];
     _scroll.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, t.y), scale, scale);
   } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
     CGPoint v = [pan velocityInView:self.view];
@@ -294,7 +361,7 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
       [self close];
     } else {
       [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:0 animations:^{
-        self.view.backgroundColor = UIColor.blackColor;
+        backdrop.backgroundColor = UIColor.blackColor;
         self->_scroll.transform = CGAffineTransformIdentity;
       } completion:nil];
     }
@@ -304,9 +371,122 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   _imageGeneration++;
   [_session invalidateAndCancel]; _session = nil; _bytes = nil; _accepted = NO;
 }
-- (void)close { [self stopImageLoad]; [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)close { [self stopImageLoad]; [(self.navigationController ?: self) dismissViewControllerAnimated:YES completion:nil]; }
 - (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; [self stopImageLoad]; }
 - (void)dealloc { [_session invalidateAndCancel]; }
+@end
+
+#pragma mark - Swipeable multi-image gallery
+@interface LBImageGalleryController () <UIPageViewControllerDataSource, UIPageViewControllerDelegate>
+@end
+@implementation LBImageGalleryController {
+  NSArray<NSDictionary *> *_memoResources;
+  NSArray<NSURL *> *_localFiles;
+  NSUInteger _memoGeneration;
+  NSUInteger _currentIndex;
+}
+- (instancetype)initWithMemoResources:(NSArray<NSDictionary *> *)resources initialIndex:(NSUInteger)index generation:(NSUInteger)generation {
+  if ((self = [super initWithTransitionStyle:UIPageViewControllerTransitionStyleScroll
+                       navigationOrientation:UIPageViewControllerNavigationOrientationHorizontal
+                                     options:@{ UIPageViewControllerOptionInterPageSpacingKey: @16 }])) {
+    _memoResources = [resources copy] ?: @[];
+    _memoGeneration = generation;
+    _currentIndex = _memoResources.count ? MIN(index, _memoResources.count - 1) : 0;
+  }
+  return self;
+}
+- (instancetype)initWithLocalFiles:(NSArray<NSURL *> *)files initialIndex:(NSUInteger)index {
+  if ((self = [super initWithTransitionStyle:UIPageViewControllerTransitionStyleScroll
+                       navigationOrientation:UIPageViewControllerNavigationOrientationHorizontal
+                                     options:@{ UIPageViewControllerOptionInterPageSpacingKey: @16 }])) {
+    _localFiles = [files copy] ?: @[];
+    _currentIndex = _localFiles.count ? MIN(index, _localFiles.count - 1) : 0;
+  }
+  return self;
+}
+- (NSUInteger)totalCount {
+  return _memoResources.count ? _memoResources.count : _localFiles.count;
+}
+- (LBReaderImageController *)pageAtIndex:(NSUInteger)index {
+  if (index >= [self totalCount]) return nil;
+  LBReaderImageController *page = nil;
+  if (_memoResources.count) {
+    page = [[LBReaderImageController alloc] initWithMemoResource:_memoResources[index] generation:_memoGeneration];
+  } else {
+    page = [[LBReaderImageController alloc] initWithLocalFile:_localFiles[index]];
+  }
+  page.embeddedInGallery = YES;
+  page.pageIndex = index;
+  return page;
+}
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.view.backgroundColor = UIColor.blackColor;
+  self.dataSource = self;
+  self.delegate = self;
+  self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(closeGallery)];
+  UINavigationBarAppearance *bar = [UINavigationBarAppearance new];
+  [bar configureWithTransparentBackground];
+  bar.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+  bar.titleTextAttributes = @{ NSForegroundColorAttributeName: UIColor.whiteColor, NSFontAttributeName: [LBTheme rounded:15 weight:UIFontWeightSemibold] };
+  self.navigationItem.standardAppearance = bar;
+  self.navigationItem.scrollEdgeAppearance = bar;
+  self.navigationController.navigationBar.tintColor = UIColor.whiteColor;
+  LBReaderImageController *initial = [self pageAtIndex:_currentIndex];
+  if (initial) {
+    [self setViewControllers:@[ initial ] direction:UIPageViewControllerNavigationDirectionForward animated:NO completion:nil];
+  }
+  [self updateTitleAndPrefetch];
+  if (_memoResources.count) {
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(memosChanged:) name:LBMemosDidChange object:nil];
+  }
+}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)memosChanged:(NSNotification *)note {
+  (void)note;
+  if (_memoResources.count && _memoGeneration != LBMemosClient.shared.generation) {
+    [self dismissViewControllerAnimated:NO completion:nil];
+  }
+}
+- (void)updateTitleAndPrefetch {
+  NSUInteger total = [self totalCount];
+  self.title = total > 1 ? [NSString stringWithFormat:@"%lu / %lu", (unsigned long)(_currentIndex + 1), (unsigned long)total] : @"图片预览";
+  if (_memoResources.count && _memoGeneration == LBMemosClient.shared.generation) {
+    for (NSInteger delta = -1; delta <= 1; delta += 2) {
+      NSInteger idx = (NSInteger)_currentIndex + delta;
+      if (idx >= 0 && idx < (NSInteger)_memoResources.count) {
+        NSDictionary *res = _memoResources[(NSUInteger)idx];
+        if (![LBMemosClient.shared cachedResource:res]) {
+          [LBMemosClient.shared downloadResource:res done:^(NSURL *file, NSError *error) { (void)file; (void)error; }];
+        }
+      }
+    }
+  }
+}
+- (void)closeGallery {
+  [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (UIViewController *)pageViewController:(UIPageViewController *)pvc viewControllerBeforeViewController:(UIViewController *)vc {
+  (void)pvc;
+  if (![vc isKindOfClass:LBReaderImageController.class]) return nil;
+  NSUInteger idx = ((LBReaderImageController *)vc).pageIndex;
+  return idx > 0 ? [self pageAtIndex:idx - 1] : nil;
+}
+- (UIViewController *)pageViewController:(UIPageViewController *)pvc viewControllerAfterViewController:(UIViewController *)vc {
+  (void)pvc;
+  if (![vc isKindOfClass:LBReaderImageController.class]) return nil;
+  NSUInteger idx = ((LBReaderImageController *)vc).pageIndex;
+  return (idx + 1 < [self totalCount]) ? [self pageAtIndex:idx + 1] : nil;
+}
+- (void)pageViewController:(UIPageViewController *)pvc didFinishAnimating:(BOOL)finished previousViewControllers:(NSArray<UIViewController *> *)prev transitionCompleted:(BOOL)completed {
+  (void)pvc; (void)finished; (void)prev;
+  if (!completed) return;
+  UIViewController *current = self.viewControllers.firstObject;
+  if ([current isKindOfClass:LBReaderImageController.class]) {
+    _currentIndex = ((LBReaderImageController *)current).pageIndex;
+    [self updateTitleAndPrefetch];
+  }
+}
 @end
 
 #pragma mark - Non-recognizing touch observer
@@ -332,40 +512,593 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
 }
 @end
 
+static NSString *LBReaderCoreScript(NSURL *dir) {
+  static NSString *cachedReaderScript = nil;
+  static dispatch_once_t scriptOnce;
+  dispatch_once(&scriptOnce, ^{
+    NSMutableString *joined = [NSMutableString string];
+    for (NSString *name in @[ @"vendor/marked.umd.js", @"vendor/katex.min.js", @"vendor/site-highlight.js", @"reader-mermaid.js", @"reader.js" ]) {
+      NSString *source = [NSString stringWithContentsOfURL:[dir URLByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil];
+      if (source) [joined appendFormat:@"\n%@\n;", source];
+    }
+    cachedReaderScript = [joined copy];
+  });
+  return cachedReaderScript;
+}
+
+static NSString *LBReaderMermaidScript(NSURL *dir) {
+  static NSString *cachedMermaidScript = nil;
+  static dispatch_once_t mermaidOnce;
+  dispatch_once(&mermaidOnce, ^{
+    cachedMermaidScript = [NSString stringWithContentsOfURL:[dir URLByAppendingPathComponent:@"vendor/mermaid.min.js"] encoding:NSUTF8StringEncoding error:nil] ?: @"";
+  });
+  return cachedMermaidScript;
+}
+
+static BOOL LBPostNeedsMermaid(NSDictionary *post) {
+  NSString *md = LBReaderString(post[@"markdown"]);
+  if (md.length && [md rangeOfString:@"mermaid" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+  NSString *html = LBReaderString(post[@"html"]);
+  if (html.length && [html rangeOfString:@"mermaid" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+  return NO;
+}
+
+static NSString *LBReaderMetaTextForPost(NSDictionary *post, BOOL memoPreview) {
+  NSString *created = LBReaderDateText(post[@"createdAt"], post[@"createdAtString"]);
+  NSString *updated = LBReaderDateText(post[@"updatedAt"], post[@"updatedAtString"]);
+  NSString *published = LBReaderDateText(post[@"publishedAt"], post[@"publishedAtString"]);
+  if (memoPreview) return published.length ? published : @"";
+  BOOL isPublished = [post[@"publish"] boolValue];
+  NSString *cDay = [created componentsSeparatedByString:@" "].firstObject;
+  NSString *pDay = [published componentsSeparatedByString:@" "].firstObject;
+  NSString *uDay = [updated componentsSeparatedByString:@" "].firstObject;
+  if (isPublished) {
+    NSString *primary = pDay.length ? pDay : (cDay.length ? cDay : @"时间未知");
+    NSString *update = uDay.length ? uDay : primary;
+    return [NSString stringWithFormat:@"发布：%@    更新：%@", primary, update];
+  } else {
+    NSString *primary = cDay.length ? cDay : (pDay.length ? pDay : @"时间未知");
+    NSString *update = uDay.length ? uDay : primary;
+    return [NSString stringWithFormat:@"创建：%@    更新：%@", primary, update];
+  }
+}
+
+static NSString *LBReaderContentSignature(NSDictionary *post) {
+  return [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@",
+      LBReaderString(post[@"id"]),
+      post[@"updatedAt"] ?: @0,
+      post[@"publishedAt"] ?: @0,
+      @([post[@"publish"] boolValue]),
+      LBReaderString(post[@"title"]),
+      LBReaderString(post[@"summary"])];
+}
+
+static NSCache<NSString *, NSDictionary *> *LBArticleBodyCache(void) {
+  static NSCache<NSString *, NSDictionary *> *cache;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    cache = [NSCache new];
+    cache.countLimit = 48;
+  });
+  return cache;
+}
+
+static NSString *LBArticleBodyCacheKey(NSString *rootPath, NSString *postId) {
+  if (!rootPath.length || !postId.length) return nil;
+  return [NSString stringWithFormat:@"%@|%@", rootPath, postId];
+}
+
+static NSDictionary *LBReaderBuildPayload(NSDictionary *post, NSURL *site, LBReaderResources *resources,
+                                          BOOL memoPreview, NSUInteger loadGeneration, BOOL initialTopPending) {
+  NSMutableArray *posts = [NSMutableArray array];
+  for (NSDictionary *item in LBSiteData.shared.posts ?: @[]) {
+    [posts addObject:@{@"id":LBReaderString(item[@"id"]), @"slug":LBReaderString(item[@"slug"]),
+      @"title":LBReaderString(item[@"title"]), @"summary":LBReaderString(item[@"summary"])}];
+  }
+  NSString *meta = LBReaderMetaTextForPost(post, memoPreview);
+  BOOL editorPreview = [post[@"isEditorPreview"] boolValue];
+  BOOL allowDataImages = [post[@"isLocalDraft"] boolValue] || editorPreview;
+  return @{@"html":LBReaderString(post[@"html"]), @"title":memoPreview ? @"" : LBReaderString(post[@"title"]),
+    @"meta":meta, @"summary":LBReaderString(post[@"summary"]), @"site":site.absoluteString ?: @"https://huowenlong.com/", @"posts":posts,
+    @"initialTopGeneration":[NSString stringWithFormat:@"%lu", (unsigned long)loadGeneration], @"initialTopCancelled":@(!initialTopPending),
+    @"hasMarkdown":@([post[@"markdown"] isKindOfClass:NSString.class]),
+    @"bodyFormat":memoPreview ? @"markdown" : LBReaderString(post[@"bodyFormat"]),
+    @"isEditorPreview":@(editorPreview), @"noteID":LBReaderString(post[@"id"]),
+    @"previewAnchor":editorPreview ? LBReaderString(post[@"previewAnchor"]) : @"",
+    @"previewRatio":@(editorPreview ? MIN(1.0, MAX(0.0, [post[@"previewRatio"] doubleValue])) : 0.0),
+    @"resourceBase":resources ? [NSString stringWithFormat:@"lbreader-resource://%@/", resources.host] : @"",
+    @"memoSiteStyle":@(memoPreview),
+    @"allowDataImages":@(allowDataImages),
+    @"markdown":LBReaderString(post[@"markdown"]), @"isMemo":@(memoPreview)};
+}
+
+static NSURL *LBReaderSiteURL(NSDictionary *post) {
+  NSString *base = LBStore.siteURL ?: @"https://huowenlong.com";
+  if (![base hasSuffix:@"/"]) base = [base stringByAppendingString:@"/"];
+  NSURL *site = [NSURL URLWithString:base];
+  if ([post[@"readerBaseURL"] isKindOfClass:NSString.class]) {
+    NSURL *override = [NSURL URLWithString:post[@"readerBaseURL"]];
+    if (override) site = override;
+  }
+  return site;
+}
+
+static CGRect LBReaderViewportBounds(void) {
+  for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+    if (s.activationState == UISceneActivationStateForegroundActive && [s isKindOfClass:UIWindowScene.class]) {
+      UIWindowScene *ws = (UIWindowScene *)s;
+      if ([ws respondsToSelector:@selector(screen)] && ws.screen.bounds.size.width > 60) {
+        return ws.screen.bounds;
+      }
+    }
+  }
+  return CGRectMake(0, 0, 390, 844);
+}
+
+/// Single-use standby WKWebView holding a blank, non-persistent index.html with
+/// the fast ~250 KB core script already parsed so local articles open instantly.
+@interface LBReaderWarmStandby : NSObject <WKScriptMessageHandler>
+@property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, strong) WKContentWorld *world;
+@property (nonatomic, strong) LBReaderResources *resources;
+@property (nonatomic, strong) LBReaderBridge *bridge;
+@property (nonatomic, copy) NSString *token;
+@property (nonatomic, copy) NSString *rootPath;
+@property (nonatomic) BOOL ready;
+@property (nonatomic, copy, nullable) void (^onReady)(void);
+@end
+@implementation LBReaderWarmStandby
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+  (void)controller;
+  if (message.webView != _webView || !message.frameInfo.mainFrame || ![message.body isKindOfClass:NSDictionary.class]) return;
+  NSDictionary *body = message.body;
+  if ([body[@"token"] isEqual:_token] && [body[@"type"] isEqual:@"ready"]) {
+    _ready = YES;
+    void (^cb)(void) = _onReady;
+    _onReady = nil;
+    if (cb) cb();
+  }
+}
+@end
+
+/// Pre-rendered, ready-to-display WKWebView bound to one article snapshot so
+/// Frame 1 of the card zoom expansion already shows the full formatted article.
+@interface LBReaderPreRenderedEntry : NSObject <WKScriptMessageHandler>
+@property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, strong) WKContentWorld *world;
+@property (nonatomic, strong) LBReaderResources *resources;
+@property (nonatomic, strong) LBReaderBridge *bridge;
+@property (nonatomic, copy) NSString *token;
+@property (nonatomic, copy) NSString *rootPath;
+@property (nonatomic, copy) NSString *postId;
+@property (nonatomic, copy) NSString *signature;
+@property (nonatomic, copy) NSDictionary *fullPost;
+@property (nonatomic) BOOL rendering;
+@property (nonatomic) BOOL rendered;
+@property (nonatomic) BOOL failed;
+@property (nonatomic, copy, nullable) void (^onRenderComplete)(BOOL ok);
+@end
+@implementation LBReaderPreRenderedEntry
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+  (void)controller; (void)message;
+}
+@end
+
+static LBReaderWarmStandby *LBSharedWarmStandby = nil;
+static LBReaderWarmStandby *LBSecondaryWarmStandby = nil;
+static BOOL LBWarmStandbyScheduled = NO;
+static NSMutableArray<LBReaderPreRenderedEntry *> *LBReaderPreRenderedPool = nil;
+static NSUInteger LBReaderPrewarmGeneration = 0;
+
+static void LBEnsurePreRenderedPool(void) {
+  if (!LBReaderPreRenderedPool) LBReaderPreRenderedPool = [NSMutableArray array];
+}
+
+static void LBDisposePreRenderedEntry(LBReaderPreRenderedEntry *entry) {
+  if (!entry) return;
+  entry.onRenderComplete = nil;
+  entry.bridge.target = nil;
+  [entry.webView stopLoading];
+  [entry.webView.configuration.userContentController removeScriptMessageHandlerForName:@"reader" contentWorld:entry.world];
+}
+
+static void LBReplenishWarmStandby(void) {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{ LBReplenishWarmStandby(); });
+    return;
+  }
+  NSURL *root = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath;
+  if (!root.path.length) return;
+  if (!LBSharedWarmStandby && LBSecondaryWarmStandby && [LBSecondaryWarmStandby.rootPath isEqualToString:root.path]) {
+    LBSharedWarmStandby = LBSecondaryWarmStandby;
+    LBSecondaryWarmStandby = nil;
+  }
+  if (LBSharedWarmStandby && [LBSharedWarmStandby.rootPath isEqualToString:root.path] &&
+      LBSecondaryWarmStandby && [LBSecondaryWarmStandby.rootPath isEqualToString:root.path]) return;
+  NSURL *dir = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Reader" isDirectory:YES];
+  NSURL *entry = [dir URLByAppendingPathComponent:@"index.html"];
+  if (![NSFileManager.defaultManager fileExistsAtPath:entry.path]) return;
+
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    NSString *core = LBReaderCoreScript(dir);
+    if (!core.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSURL *currentRoot = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath;
+      if (!currentRoot.path.length) return;
+      BOOL hasPrimary = LBSharedWarmStandby && [LBSharedWarmStandby.rootPath isEqualToString:currentRoot.path];
+      BOOL hasSecondary = LBSecondaryWarmStandby && [LBSecondaryWarmStandby.rootPath isEqualToString:currentRoot.path];
+      if (hasPrimary && hasSecondary) return;
+      LBReaderWarmStandby *standby = [LBReaderWarmStandby new];
+      standby.rootPath = currentRoot.path;
+      standby.token = NSUUID.UUID.UUIDString;
+      standby.world = [WKContentWorld worldWithName:@"LongBlogReader"];
+      standby.resources = [[LBReaderResources alloc] initWithRoot:currentRoot];
+      standby.bridge = [LBReaderBridge new];
+      standby.bridge.target = standby;
+
+      WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+      [config setURLSchemeHandler:standby.resources forURLScheme:@"lbreader-resource"];
+      config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+      config.defaultWebpagePreferences.allowsContentJavaScript = YES;
+      config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+      [config.userContentController addScriptMessageHandler:standby.bridge contentWorld:standby.world name:@"reader"];
+      NSMutableString *script = [core mutableCopy];
+      [script appendFormat:@"\n(()=>{const token='%@';const send=b=>window.webkit.messageHandlers.reader.postMessage({...b,token});window.LBReaderRender=payload=>{try{const result=window.LBReader.render(payload,document,send);if(payload.isMemo)window.LBMemoPreviewDidRender(payload);return result}catch(e){send({type:'error',value:''});throw new Error('Reader render failed')}};send({type:'ready',value:''});})();", standby.token];
+      WKUserScript *userScript = [[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:standby.world];
+      [config.userContentController addUserScript:userScript];
+
+      WKWebView *web = [[WKWebView alloc] initWithFrame:LBReaderViewportBounds() configuration:config];
+      web.opaque = NO;
+      web.backgroundColor = UIColor.clearColor;
+      web.scrollView.backgroundColor = UIColor.clearColor;
+      standby.webView = web;
+      if (!hasPrimary) {
+        LBSharedWarmStandby = standby;
+      } else {
+        LBSecondaryWarmStandby = standby;
+      }
+      [web loadFileURL:entry allowingReadAccessToURL:dir];
+      if (!hasPrimary && !hasSecondary) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+          LBReplenishWarmStandby();
+        });
+      }
+    });
+  });
+}
+
+static void LBScheduleWarmStandbyReplenish(void) {
+  if (!LBSharedWarmStandby && LBSecondaryWarmStandby) {
+    LBSharedWarmStandby = LBSecondaryWarmStandby;
+    LBSecondaryWarmStandby = nil;
+  }
+  if (LBWarmStandbyScheduled) return;
+  LBWarmStandbyScheduled = YES;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    LBWarmStandbyScheduled = NO;
+    LBReplenishWarmStandby();
+  });
+}
+
+static void LBPreRenderArticleIntoPool(NSDictionary *fullPost, NSString *rootPath, NSUInteger generation) {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{ LBPreRenderArticleIntoPool(fullPost, rootPath, generation); });
+    return;
+  }
+  if (generation != LBReaderPrewarmGeneration) return;
+  NSString *postId = LBReaderString(fullPost[@"id"]);
+  if (!postId.length || !rootPath.length || LBPostNeedsMermaid(fullPost)) return;
+  NSString *activeRoot = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+  if (![activeRoot isEqualToString:rootPath]) return;
+
+  LBEnsurePreRenderedPool();
+  NSString *sig = LBReaderContentSignature(fullPost);
+  for (LBReaderPreRenderedEntry *existing in [LBReaderPreRenderedPool copy]) {
+    if ([existing.postId isEqualToString:postId] && [existing.rootPath isEqualToString:rootPath]) {
+      if ([existing.signature isEqualToString:sig] && !existing.failed) {
+        [LBReaderPreRenderedPool removeObject:existing];
+        [LBReaderPreRenderedPool addObject:existing];
+        return;
+      }
+      [LBReaderPreRenderedPool removeObject:existing];
+      LBDisposePreRenderedEntry(existing);
+    }
+  }
+
+  if (!LBSharedWarmStandby || ![LBSharedWarmStandby.rootPath isEqualToString:rootPath]) {
+    LBReplenishWarmStandby();
+    return;
+  }
+  if (!LBSharedWarmStandby.ready) {
+    __weak LBReaderWarmStandby *weakStandby = LBSharedWarmStandby;
+    LBSharedWarmStandby.onReady = ^{
+      if (weakStandby) LBPreRenderArticleIntoPool(fullPost, rootPath, generation);
+    };
+    return;
+  }
+
+  LBReaderWarmStandby *standby = LBSharedWarmStandby;
+  LBSharedWarmStandby = nil;
+  LBScheduleWarmStandbyReplenish();
+
+  LBReaderPreRenderedEntry *entry = [LBReaderPreRenderedEntry new];
+  entry.webView = standby.webView;
+  entry.world = standby.world;
+  entry.resources = standby.resources;
+  entry.bridge = standby.bridge;
+  entry.bridge.target = entry;
+  entry.token = standby.token;
+  entry.rootPath = rootPath;
+  entry.postId = postId;
+  entry.signature = sig;
+  entry.fullPost = fullPost;
+  entry.rendering = YES;
+
+  while (LBReaderPreRenderedPool.count >= 4) {
+    LBReaderPreRenderedEntry *evict = LBReaderPreRenderedPool.firstObject;
+    [LBReaderPreRenderedPool removeObjectAtIndex:0];
+    LBDisposePreRenderedEntry(evict);
+  }
+  [LBReaderPreRenderedPool addObject:entry];
+
+  NSURL *site = LBReaderSiteURL(fullPost);
+  NSDictionary *payload = LBReaderBuildPayload(fullPost, site, entry.resources, NO, 1, YES);
+  __weak LBReaderPreRenderedEntry *weakEntry = entry;
+  [entry.webView callAsyncJavaScript:@"return window.LBReaderRender(payload);" arguments:@{@"payload":payload} inFrame:nil inContentWorld:entry.world completionHandler:^(id result, NSError *error) {
+    (void)result;
+    LBReaderPreRenderedEntry *strongEntry = weakEntry;
+    if (!strongEntry) return;
+    strongEntry.rendering = NO;
+    strongEntry.rendered = (error == nil);
+    strongEntry.failed = (error != nil);
+    void (^cb)(BOOL) = strongEntry.onRenderComplete;
+    strongEntry.onRenderComplete = nil;
+    if (cb) cb(error == nil);
+    if (error) {
+      [LBReaderPreRenderedPool removeObject:strongEntry];
+      LBDisposePreRenderedEntry(strongEntry);
+    }
+  }];
+}
+
+static LBReaderPreRenderedEntry *LBClaimPreRenderedEntry(NSString *postId, NSString *rootPath, NSString *signature) {
+  if (!postId.length || !rootPath.length) return nil;
+  LBEnsurePreRenderedPool();
+  for (NSInteger i = (NSInteger)LBReaderPreRenderedPool.count - 1; i >= 0; i--) {
+    LBReaderPreRenderedEntry *entry = LBReaderPreRenderedPool[(NSUInteger)i];
+    if ([entry.postId isEqualToString:postId] && [entry.rootPath isEqualToString:rootPath]) {
+      [LBReaderPreRenderedPool removeObjectAtIndex:(NSUInteger)i];
+      if (!entry.failed && [entry.signature isEqualToString:signature]) {
+        return entry;
+      }
+      LBDisposePreRenderedEntry(entry);
+    }
+  }
+  return nil;
+}
+
 @interface LBPostReaderViewController () <WKNavigationDelegate, WKScriptMessageHandler, QLPreviewControllerDataSource>
 @end
 @implementation LBPostReaderViewController {
   NSDictionary *_post;
   WKWebView *_web;
   WKContentWorld *_world;
+  LBReaderBridge *_bridge;
+  LBReaderTouchObserver *_touchObserver;
   NSURL *_entry, *_site;
   LBReaderResources *_resources;
+  NSString *_resourceRootPath;
   NSURL *_previewFile;
   NSString *_token;
   UIView *_notice;
+  UIView *_surfaceVeil;
   UIActivityIndicatorView *_spinner;
-  BOOL _ready, _rendered;
+  BOOL _ready, _rendered, _bodyLoaded, _usedWarmStandby, _usedMermaidReader;
   // Initial positioning is a load-scoped capability, revoked on ANY native or
   // DOM interaction. Layout/font/diagram callbacks can never re-arm it.
   BOOL _initialTopPending, _initialTopDOMSettled;
   NSUInteger _initialTopCompletionGeneration;
   NSUInteger _loadGeneration;
 }
++ (void)prewarmReader {
+  static dispatch_once_t appearOnce;
+  dispatch_once(&appearOnce, ^{
+    [NSNotificationCenter.defaultCenter addObserverForName:LBAppearanceDidChange object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+      (void)n;
+      [self invalidatePrewarmedCache];
+    }];
+  });
+  LBReplenishWarmStandby();
+}
++ (void)prewarmBodyOnly:(NSArray<NSDictionary *> *)articles {
+  if (!articles.count) return;
+  NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+  if (!rootPath.length) return;
+  NSArray<NSDictionary *> *batch = [articles copy];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    for (NSDictionary *item in batch) {
+      NSString *postId = LBReaderString(item[@"id"]);
+      if (!postId.length) continue;
+      NSString *cacheKey = LBArticleBodyCacheKey(rootPath, postId);
+      NSDictionary *cached = cacheKey ? [LBArticleBodyCache() objectForKey:cacheKey] : nil;
+      NSString *sig = LBReaderContentSignature(item);
+      if (cached && [LBReaderContentSignature(cached) isEqualToString:sig]) continue;
+      NSDictionary *loaded = [LBMdStore.shared loadArticle:postId];
+      if (loaded && cacheKey) {
+        NSMutableDictionary *merged = [item mutableCopy];
+        [merged addEntriesFromDictionary:loaded];
+        [LBArticleBodyCache() setObject:[merged copy] forKey:cacheKey];
+      }
+    }
+  });
+}
++ (void)invalidatePrewarmedCache {
+  void (^clear)(void) = ^{
+    LBReaderPrewarmGeneration++;
+    [LBArticleBodyCache() removeAllObjects];
+    if (LBReaderPreRenderedPool) {
+      for (LBReaderPreRenderedEntry *entry in LBReaderPreRenderedPool) LBDisposePreRenderedEntry(entry);
+      [LBReaderPreRenderedPool removeAllObjects];
+    }
+    NSString *activeRoot = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+    for (LBReaderWarmStandby *s in @[ LBSharedWarmStandby ?: (id)NSNull.null, LBSecondaryWarmStandby ?: (id)NSNull.null ]) {
+      if (![s isKindOfClass:LBReaderWarmStandby.class]) continue;
+      if (!activeRoot.length || ![s.rootPath isEqualToString:activeRoot]) {
+        s.bridge.target = nil;
+        [s.webView stopLoading];
+        [s.webView.configuration.userContentController removeScriptMessageHandlerForName:@"reader" contentWorld:s.world];
+        if (s == LBSharedWarmStandby) LBSharedWarmStandby = nil;
+        if (s == LBSecondaryWarmStandby) LBSecondaryWarmStandby = nil;
+      }
+    }
+    if (!LBSharedWarmStandby || !LBSecondaryWarmStandby) LBReplenishWarmStandby();
+  };
+  if (NSThread.isMainThread) clear();
+  else dispatch_async(dispatch_get_main_queue(), clear);
+}
++ (void)prewarmArticles:(NSArray<NSDictionary *> *)articles {
+  if (!articles.count) return;
+  NSArray<NSDictionary *> *slice = [articles subarrayWithRange:NSMakeRange(0, MIN(articles.count, (NSUInteger)20))];
+  NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+  if (!rootPath.length) return;
+  NSUInteger generation = LBReaderPrewarmGeneration;
+  LBReplenishWarmStandby();
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    NSMutableArray<NSDictionary *> *topReady = [NSMutableArray array];
+    for (NSDictionary *item in slice) {
+      NSString *postId = LBReaderString(item[@"id"]);
+      if (!postId.length) continue;
+      NSString *cacheKey = LBArticleBodyCacheKey(rootPath, postId);
+      NSDictionary *cached = cacheKey ? [LBArticleBodyCache() objectForKey:cacheKey] : nil;
+      NSString *sig = LBReaderContentSignature(item);
+      if (!cached || ![LBReaderContentSignature(cached) isEqualToString:sig]) {
+        NSDictionary *loaded = [LBMdStore.shared loadArticle:postId];
+        if (loaded) {
+          NSMutableDictionary *merged = [item mutableCopy];
+          [merged addEntriesFromDictionary:loaded];
+          cached = [merged copy];
+          if (cacheKey) [LBArticleBodyCache() setObject:cached forKey:cacheKey];
+        }
+      }
+      if (cached && topReady.count < 2 && !LBPostNeedsMermaid(cached)) {
+        [topReady addObject:cached];
+      }
+    }
+    if (!topReady.count) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation != LBReaderPrewarmGeneration) return;
+      LBPreRenderArticleIntoPool(topReady[0], rootPath, generation);
+      if (topReady.count > 1) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+          if (generation == LBReaderPrewarmGeneration) LBPreRenderArticleIntoPool(topReady[1], rootPath, generation);
+        });
+      }
+    });
+  });
+}
++ (void)prewarmPost:(NSDictionary *)post {
+  NSString *postId = LBReaderString(post[@"id"]);
+  NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+  if (!postId.length || !rootPath.length) return;
+  NSUInteger generation = LBReaderPrewarmGeneration;
+  NSString *cacheKey = LBArticleBodyCacheKey(rootPath, postId);
+  NSDictionary *cached = cacheKey ? [LBArticleBodyCache() objectForKey:cacheKey] : nil;
+  NSString *sig = LBReaderContentSignature(post);
+  if (cached && [LBReaderContentSignature(cached) isEqualToString:sig]) {
+    LBPreRenderArticleIntoPool(cached, rootPath, generation);
+    return;
+  }
+  NSDictionary *postCopy = [post copy];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSDictionary *loaded = [LBMdStore.shared loadArticle:postId];
+    if (!loaded) return;
+    NSMutableDictionary *merged = [postCopy mutableCopy];
+    [merged addEntriesFromDictionary:loaded];
+    NSDictionary *full = [merged copy];
+    if (cacheKey) [LBArticleBodyCache() setObject:full forKey:cacheKey];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      LBPreRenderArticleIntoPool(full, rootPath, generation);
+    });
+  });
+}
 - (instancetype)initWithPost:(NSDictionary *)post {
   if ((self = [super init])) {
     _post = [post copy];
-    // Always reload the store's canonical body for saved articles. Unsaved
-    // editor/memo previews retain their current body and explicit bodyFormat.
-    if (![self memoPreview] && ![_post[@"isEditorPreview"] boolValue] && LBReaderString(_post[@"id"]).length) {
-      NSDictionary *full = [LBMdStore.shared loadArticle:_post[@"id"]];
-      if (full) { NSMutableDictionary *merged = [_post mutableCopy]; [merged addEntriesFromDictionary:full]; _post = merged; }
+    NSString *postId = LBReaderString(_post[@"id"]);
+    if (![self memoPreview] && ![_post[@"isEditorPreview"] boolValue] && postId.length && ![_post[@"markdown"] isKindOfClass:NSString.class]) {
+      NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+      NSString *cacheKey = LBArticleBodyCacheKey(rootPath, postId);
+      NSDictionary *cached = cacheKey ? [LBArticleBodyCache() objectForKey:cacheKey] : nil;
+      if (cached && [LBReaderContentSignature(cached) isEqualToString:LBReaderContentSignature(_post)]) {
+        NSMutableDictionary *merged = [_post mutableCopy];
+        [merged addEntriesFromDictionary:cached];
+        _post = merged;
+        _bodyLoaded = YES;
+        return self;
+      }
+      // Load full local Markdown off the main thread when cache missed.
+      _bodyLoaded = NO;
+      __weak typeof(self) weakSelf = self;
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *full = [LBMdStore.shared loadArticle:postId];
+        dispatch_async(dispatch_get_main_queue(), ^{
+          typeof(self) owner = weakSelf;
+          if (!owner) return;
+          if (full) {
+            NSMutableDictionary *merged = [owner->_post mutableCopy];
+            [merged addEntriesFromDictionary:full];
+            owner->_post = merged;
+            if (cacheKey) [LBArticleBodyCache() setObject:[merged copy] forKey:cacheKey];
+          }
+          owner->_bodyLoaded = YES;
+          if (!owner.isViewLoaded) return;
+          if (owner->_usedWarmStandby && LBPostNeedsMermaid(owner->_post)) {
+            [owner mountReaderWebViewAllowingWarm:NO];
+          } else if (owner->_ready && !owner->_rendered) {
+            [owner renderPost];
+          }
+        });
+      });
+    } else {
+      _bodyLoaded = YES;
     }
   }
   return self;
 }
+- (void)applySurfaceVeilColor {
+  if (!_surfaceVeil) return;
+  BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+  _surfaceVeil.backgroundColor = [LBTheme.surface colorWithAlphaComponent:dark ? 0.52 : 0.42];
+}
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.view.backgroundColor = LBTheme.paper;
+  if (![self memoPreview]) {
+    // Match LBCardCell & LBMemoContentView warm aurora + translucent frosted surface
+    // identically so card-to-detail expansion has zero palette jump.
+    LBAuroraView *aurora = [LBAuroraView new];
+    aurora.translatesAutoresizingMaskIntoConstraints = NO;
+    aurora.userInteractionEnabled = NO;
+    aurora.accessibilityElementsHidden = YES;
+    aurora.alpha = 1.0;
+    [self.view insertSubview:aurora atIndex:0];
+    _surfaceVeil = [UIView new];
+    _surfaceVeil.translatesAutoresizingMaskIntoConstraints = NO;
+    _surfaceVeil.userInteractionEnabled = NO;
+    [self.view insertSubview:_surfaceVeil aboveSubview:aurora];
+    [NSLayoutConstraint activateConstraints:@[
+      [aurora.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+      [aurora.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+      [aurora.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+      [aurora.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+      [_surfaceVeil.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+      [_surfaceVeil.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+      [_surfaceVeil.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+      [_surfaceVeil.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    ]];
+    [self applySurfaceVeilColor];
+    [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ] withAction:@selector(applySurfaceVeilColor)];
+  }
   if ([self memoPreview]) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(memosConnectionChanged:) name:LBMemosDidChange object:nil];
   // Article title belongs to the site-styled document header, never duplicated in chrome.
   self.navigationItem.title = [self memoPreview] ? ([self hasPublishedDate] ? @"说说预览" : @"草稿预览") : @"";
@@ -375,74 +1108,164 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
     // Previews never edit/publish/delete underneath the open editor.
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closePreview)];
   } else {
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
+    UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
+    more.accessibilityLabel = @"文章操作";
+    self.navigationItem.rightBarButtonItem = more;
   }
   NSString *base = LBStore.siteURL ?: @"https://huowenlong.com";
   if (![base hasSuffix:@"/"]) base = [base stringByAppendingString:@"/"];
   _site = [NSURL URLWithString:base];
   if ([_post[@"readerBaseURL"] isKindOfClass:NSString.class]) _site = [NSURL URLWithString:_post[@"readerBaseURL"]];
 
+  _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+  _spinner.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:_spinner];
+  [NSLayoutConstraint activateConstraints:@[[_spinner.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor], [_spinner.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor]]];
+  [self mountReaderWebViewAllowingWarm:YES];
+}
+- (void)mountReaderWebViewAllowingWarm:(BOOL)allowWarm {
+  if (_web) {
+    [_web stopLoading];
+    _web.navigationDelegate = nil;
+    [_web.configuration.userContentController removeScriptMessageHandlerForName:@"reader" contentWorld:_world];
+    [_web removeFromSuperview];
+    _web = nil;
+    _bridge = nil;
+    _touchObserver = nil;
+  }
   NSURL *dir = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Reader" isDirectory:YES];
   _entry = [dir URLByAppendingPathComponent:@"index.html"];
-  _token = NSUUID.UUID.UUIDString; _world = [WKContentWorld worldWithName:@"LongBlogReader"];
-  WKWebViewConfiguration *config = [WKWebViewConfiguration new];
-  if (![self memoPreview]) {
-    _resources = [[LBReaderResources alloc] initWithRoot:LBMdStore.shared.articlesFolderURL];
-    [config setURLSchemeHandler:_resources forURLScheme:@"lbreader-resource"];
+  BOOL needsMermaid = _bodyLoaded && LBPostNeedsMermaid(_post);
+  _usedMermaidReader = needsMermaid;
+  _usedWarmStandby = NO;
+  BOOL claimedPreRendered = NO;
+  LBReaderPreRenderedEntry *preRendered = nil;
+  NSString *activeRootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+
+  if (allowWarm && ![self memoPreview] && ![_post[@"isEditorPreview"] boolValue] && !needsMermaid && activeRootPath.length) {
+    NSString *postId = LBReaderString(_post[@"id"]);
+    preRendered = LBClaimPreRenderedEntry(postId, activeRootPath, LBReaderContentSignature(_post));
   }
-  config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-  config.defaultWebpagePreferences.allowsContentJavaScript = YES;
-  config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-  LBReaderBridge *proxy = [LBReaderBridge new]; proxy.target = self;
-  [config.userContentController addScriptMessageHandler:proxy contentWorld:_world name:@"reader"];
-  static NSString *cachedReaderScript = nil;
-  static dispatch_once_t scriptOnce;
-  dispatch_once(&scriptOnce, ^{
-    NSMutableString *joined = [NSMutableString string];
-    for (NSString *name in @[ @"vendor/marked.umd.js", @"vendor/katex.min.js", @"vendor/site-highlight.js", @"vendor/mermaid.min.js", @"reader-mermaid.js", @"reader.js" ]) {
-      NSString *source = [NSString stringWithContentsOfURL:[dir URLByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil];
-      if (source) [joined appendFormat:@"\n%@\n;", source];
+
+  if (preRendered) {
+    _web = preRendered.webView;
+    _world = preRendered.world;
+    _resources = preRendered.resources;
+    _resourceRootPath = preRendered.rootPath;
+    _token = preRendered.token;
+    _bridge = preRendered.bridge;
+    _bridge.target = self;
+    if (preRendered.fullPost) _post = preRendered.fullPost;
+    _bodyLoaded = YES;
+    _usedWarmStandby = YES;
+    claimedPreRendered = YES;
+    LBScheduleWarmStandbyReplenish();
+  } else if (allowWarm && ![self memoPreview] && !needsMermaid && LBSharedWarmStandby && LBSharedWarmStandby.ready &&
+      activeRootPath.length && [LBSharedWarmStandby.rootPath isEqualToString:activeRootPath]) {
+    LBReaderWarmStandby *standby = LBSharedWarmStandby;
+    LBSharedWarmStandby = LBSecondaryWarmStandby;
+    LBSecondaryWarmStandby = nil;
+    _web = standby.webView;
+    _world = standby.world;
+    _resources = standby.resources;
+    _resourceRootPath = standby.rootPath;
+    _token = standby.token;
+    _bridge = standby.bridge;
+    _bridge.target = self;
+    _usedWarmStandby = YES;
+    LBScheduleWarmStandbyReplenish();
+  } else {
+    _token = NSUUID.UUID.UUIDString; _world = [WKContentWorld worldWithName:@"LongBlogReader"];
+    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    if (![self memoPreview]) {
+      _resources = [[LBReaderResources alloc] initWithRoot:LBMdStore.shared.articlesFolderURL];
+      _resourceRootPath = activeRootPath;
+      [config setURLSchemeHandler:_resources forURLScheme:@"lbreader-resource"];
+    } else {
+      _resourceRootPath = nil;
     }
-    cachedReaderScript = [joined copy];
-  });
-  if (!cachedReaderScript.length) { [self showFailure:@"阅读器资源缺失，请更新应用后重试。"]; return; }
-  NSMutableString *script = [cachedReaderScript mutableCopy];
-  // Trusted, constant memo-only chrome; author Markdown never becomes CSS or JS.
-  // Keep shared Reader assets/article rendering unchanged and preserve their CSP.
-  if ([self memoPreview]) [script appendString:
-      @"\n(()=>{document.documentElement.classList.add('lb-memo-preview');"
-       "const style=document.createElement('style');style.textContent='html.lb-memo-preview #title:empty,html.lb-memo-preview #meta:empty{display:none}html.lb-memo-preview .memo-preview-empty{color:var(--muted-foreground);text-align:center;padding:48px 0}';document.head.appendChild(style);"
-       "window.LBMemoPreviewDidRender=payload=>{if(!payload.markdown.trim()){const p=document.createElement('p');p.className='memo-preview-empty';p.textContent='暂无内容';p.setAttribute('role','status');document.getElementById('content').replaceChildren(p);}};})();"];
-  [script appendFormat:@"\n(()=>{const token='%@';const send=b=>window.webkit.messageHandlers.reader.postMessage({...b,token});window.LBReaderRender=payload=>{try{const result=window.LBReader.render(payload,document,send);if(payload.isMemo)window.LBMemoPreviewDidRender(payload);return result}catch(e){send({type:'error',value:''});throw new Error('Reader render failed')}};send({type:'ready',value:''});})();", _token];
-  WKUserScript *userScript = [[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:_world];
-  [config.userContentController addUserScript:userScript];
-  _web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
+    config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    config.defaultWebpagePreferences.allowsContentJavaScript = YES;
+    config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    _bridge = [LBReaderBridge new]; _bridge.target = self;
+    [config.userContentController addScriptMessageHandler:_bridge contentWorld:_world name:@"reader"];
+    NSString *coreScript = LBReaderCoreScript(dir);
+    if (!coreScript.length) { [self showFailure:@"阅读器资源缺失，请更新应用后重试。"]; return; }
+    NSMutableString *script = [NSMutableString string];
+    if (needsMermaid) {
+      NSString *mermaid = LBReaderMermaidScript(dir);
+      if (mermaid.length) [script appendFormat:@"\n%@\n;", mermaid];
+    }
+    [script appendString:coreScript];
+    // Trusted, constant memo-only chrome; author Markdown never becomes CSS or JS.
+    // Keep shared Reader assets/article rendering unchanged and preserve their CSP.
+    if ([self memoPreview]) [script appendString:
+        @"\n(()=>{document.documentElement.classList.add('lb-memo-preview');"
+         "const style=document.createElement('style');style.textContent='html.lb-memo-preview #title:empty,html.lb-memo-preview #meta:empty{display:none}html.lb-memo-preview .memo-preview-empty{color:var(--muted-foreground);text-align:center;padding:48px 0}';document.head.appendChild(style);"
+         "window.LBMemoPreviewDidRender=payload=>{if(!payload.markdown.trim()){const p=document.createElement('p');p.className='memo-preview-empty';p.textContent='暂无内容';p.setAttribute('role','status');document.getElementById('content').replaceChildren(p);}};})();"];
+    [script appendFormat:@"\n(()=>{const token='%@';const send=b=>window.webkit.messageHandlers.reader.postMessage({...b,token});window.LBReaderRender=payload=>{try{const result=window.LBReader.render(payload,document,send);if(payload.isMemo)window.LBMemoPreviewDidRender(payload);return result}catch(e){send({type:'error',value:''});throw new Error('Reader render failed')}};send({type:'ready',value:''});})();", _token];
+    WKUserScript *userScript = [[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:_world];
+    [config.userContentController addUserScript:userScript];
+    _web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
+    if (![self memoPreview]) LBScheduleWarmStandbyReplenish();
+  }
   _web.navigationDelegate = self; _web.translatesAutoresizingMaskIntoConstraints = NO;
-  _web.opaque = NO; _web.backgroundColor = LBTheme.paper;
+  _web.opaque = NO;
+  if ([self memoPreview]) {
+    _web.backgroundColor = LBTheme.paper;
+  } else {
+    _web.backgroundColor = UIColor.clearColor;
+  }
   _web.scrollView.backgroundColor = UIColor.clearColor;
   // Article (and memo preview) WebKit lives inside the safe area. UIKit must not
   // add/restore a second navigation-bar inset after JS positioned the document at zero.
   _web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
   _web.scrollView.automaticallyAdjustsScrollIndicatorInsets = NO;
-  LBReaderTouchObserver *touchObserver = [LBReaderTouchObserver new];
-  touchObserver.cancelsTouchesInView = NO; touchObserver.delaysTouchesBegan = NO; touchObserver.delaysTouchesEnded = NO;
+  _web.scrollView.alwaysBounceVertical = YES;
+  _touchObserver = [LBReaderTouchObserver new];
+  _touchObserver.cancelsTouchesInView = NO; _touchObserver.delaysTouchesBegan = NO; _touchObserver.delaysTouchesEnded = NO;
   __weak typeof(self) weakTouchOwner = self;
-  touchObserver.onTouch = ^{ [weakTouchOwner cancelInitialReaderTop]; };
-  [_web addGestureRecognizer:touchObserver];
+  _touchObserver.onTouch = ^{ [weakTouchOwner cancelInitialReaderTop]; };
+  [_web addGestureRecognizer:_touchObserver];
   [_web.scrollView.panGestureRecognizer addTarget:self action:@selector(readerPanChanged:)];
   _web.scrollView.topEdgeEffect.style = UIScrollEdgeEffectStyle.softStyle;
   _web.scrollView.topEdgeEffect.hidden = YES;
   _web.scrollView.bottomEdgeEffect.hidden = YES;
-  [self.view addSubview:_web];
+  [self.view insertSubview:_web belowSubview:_spinner];
+  [self setContentScrollView:_web.scrollView forEdge:NSDirectionalRectEdgeTop | NSDirectionalRectEdgeBottom];
   [NSLayoutConstraint activateConstraints:@[
     [_web.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
     [_web.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     [_web.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
     [_web.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor]]];
-  _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-  _spinner.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:_spinner];
-  [NSLayoutConstraint activateConstraints:@[[_spinner.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor], [_spinner.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor]]];
-  [self retry];
+  if (claimedPreRendered) {
+    _initialTopPending = YES; _initialTopDOMSettled = YES; _initialTopCompletionGeneration = 0;
+    _loadGeneration++;
+    _ready = YES; _web.hidden = NO;
+    if (preRendered.rendered) {
+      _rendered = YES;
+      [_spinner stopAnimating];
+      [self resetReaderToTop];
+    } else {
+      _rendered = NO;
+      NSUInteger generation = _loadGeneration;
+      __weak typeof(self) weakSelf = self;
+      preRendered.onRenderComplete = ^(BOOL ok) {
+        typeof(self) owner = weakSelf;
+        if (!owner || owner->_loadGeneration != generation) return;
+        if (!ok) { [owner retry]; return; }
+        owner->_rendered = YES;
+        [owner->_spinner stopAnimating];
+        [owner resetReaderToTop];
+      };
+    }
+  } else if (_usedWarmStandby) {
+    _initialTopPending = YES; _initialTopDOMSettled = NO; _initialTopCompletionGeneration = 0;
+    _loadGeneration++;
+    _ready = YES; _rendered = NO; _web.hidden = NO;
+    if (_bodyLoaded) [self renderPost];
+  } else {
+    [self retry];
+  }
 }
 - (void)showFailure:(NSString *)message {
   [_spinner stopAnimating]; [_notice removeFromSuperview]; _web.hidden = YES;
@@ -577,7 +1400,7 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
 }
 
 - (void)renderPost {
-  if (!_ready || _rendered || ![self memosPreviewCurrent]) return;
+  if (!_ready || _rendered || !_bodyLoaded || ![self memosPreviewCurrent]) return;
   NSMutableArray *posts = [NSMutableArray array];
   for (NSDictionary *post in LBSiteData.shared.posts ?: @[]) {
     [posts addObject:@{@"id":LBReaderString(post[@"id"]), @"slug":LBReaderString(post[@"slug"]),
@@ -651,7 +1474,11 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   }
   if ([type isEqualToString:@"error"]) { if (!value.length) [self showFailure:@"文章解析失败。请重试或打开网页版。"]; return; }
   if (!_rendered || ![self canActOnReader]) return;
-  if ([type isEqualToString:@"copy"]) { UIPasteboard.generalPasteboard.string = value; return; }
+  if ([type isEqualToString:@"copy"]) {
+    UIPasteboard.generalPasteboard.string = value;
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    return;
+  }
   if ([type isEqualToString:@"post"]) {
     if (value.length > 200) return;
     for (NSDictionary *post in LBSiteData.shared.posts ?: @[]) {
@@ -765,7 +1592,7 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
 }
 - (UIMenu *)postActionMenu {
   __weak typeof(self) weakSelf = self;
-  UIAction *details = [UIAction actionWithTitle:@"详情" image:[UIImage systemImageNamed:@"info.circle"] identifier:nil handler:^(UIAction *a) {
+  UIAction *details = [UIAction actionWithTitle:@"详情…" image:[UIImage systemImageNamed:@"info.circle"] identifier:nil handler:^(UIAction *a) {
     [weakSelf showArticleDetails];
   }];
   UIAction *edit = [UIAction actionWithTitle:@"编辑文章" image:[UIImage systemImageNamed:@"square.and.pencil"] identifier:nil handler:^(UIAction *a) {
@@ -774,19 +1601,27 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   UIAction *publish = [UIAction actionWithTitle:@"发布文章" image:[UIImage systemImageNamed:@"paperplane"] identifier:nil handler:^(UIAction *a) {
     [weakSelf publishCurrentPost];
   }];
-  UIAction *unpub = [UIAction actionWithTitle:@"下架文章" image:[UIImage systemImageNamed:@"archivebox"] identifier:nil handler:^(UIAction *a) {
+  UIAction *unpub = [UIAction actionWithTitle:@"下架文章…" image:[UIImage systemImageNamed:@"archivebox"] identifier:nil handler:^(UIAction *a) {
     [weakSelf unpublishCurrentPost];
   }];
   UIAction *safari = [UIAction actionWithTitle:@"在浏览器中查看" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *a) {
     [weakSelf openLive];
   }];
-  UIAction *del = [UIAction actionWithTitle:@"永久删除文章" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
+  UIAction *del = [UIAction actionWithTitle:@"永久删除文章…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
     [weakSelf confirmDeleteCurrentPost];
   }];
   del.attributes = UIMenuElementAttributesDestructive;
 
   BOOL published = [_post[@"publish"] boolValue];
-  return [UIMenu menuWithChildren:published ? @[ details, edit, unpub, safari ] : @[ details, edit, publish, del ]];
+  if (published) {
+    UIMenu *readGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ details, safari ]];
+    UIMenu *editGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ edit, unpub ]];
+    return [UIMenu menuWithChildren:@[ readGroup, editGroup ]];
+  }
+  UIMenu *readGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ details ]];
+  UIMenu *editGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ edit, publish ]];
+  UIMenu *dangerGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ del ]];
+  return [UIMenu menuWithChildren:@[ readGroup, editGroup, dangerGroup ]];
 }
 
 - (void)editCurrentPost {
@@ -800,11 +1635,14 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   }
   LBPostEditor *editor = [[LBPostEditor alloc] initWithPost:postData saved:^(NSDictionary *savedPost) {
     dispatch_async(dispatch_get_main_queue(), ^{
+      [LBPostReaderViewController invalidatePrewarmedCache];
       NSDictionary *refreshed = [LBMdStore.shared loadArticle:noteId];
       if (refreshed) {
         self->_post = refreshed;
         self.navigationItem.title = @"";
-        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
+        UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
+        more.accessibilityLabel = @"文章操作";
+        self.navigationItem.rightBarButtonItem = more;
         [self retry];
       } else {
         [self.navigationController popViewControllerAnimated:YES];
@@ -823,10 +1661,13 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
       if (!self.presentedViewController) [self presentViewController:alert animated:YES completion:nil];
       return;
     }
+    [LBPostReaderViewController invalidatePrewarmedCache];
     NSDictionary *full = [LBMdStore.shared loadArticle:LBReaderString(self->_post[@"id"])];
     if (full) self->_post = full;
     self.navigationItem.title = @"";
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
+    UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
+    more.accessibilityLabel = @"文章操作";
+    self.navigationItem.rightBarButtonItem = more;
     [self updateMetaTextInDOM];
     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
   });
@@ -866,6 +1707,7 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
         typeof(self) owner = weakSelf;
         if (!owner) return;
         if (error) { [owner finishPublication:error]; return; }
+        [LBPostReaderViewController invalidatePrewarmedCache];
         [owner.navigationController popViewControllerAnimated:YES];
       });
     }];
@@ -890,5 +1732,53 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   if (error.code != NSURLErrorCancelled) [self showFailure:@"本地阅读器无法打开，请重试。"];
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView { [self showFailure:@"阅读器已释放内存，请点按重试。"]; }
-- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; [_web.configuration.userContentController removeScriptMessageHandlerForName:@"reader" contentWorld:_world]; }
+- (void)dealloc {
+  [NSNotificationCenter.defaultCenter removeObserver:self];
+  NSString *postId = LBReaderString(_post[@"id"]);
+  NSString *activeRoot = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+  BOOL canRecycle = NSThread.isMainThread && ![self memoPreview] && ![_post[@"isEditorPreview"] boolValue] &&
+      !_usedMermaidReader && _ready && _rendered && !_notice && _web && _bridge && _resources && _world &&
+      _token.length && postId.length && activeRoot.length &&
+      [_resourceRootPath isEqualToString:activeRoot];
+  if (canRecycle) {
+    [_web.scrollView.panGestureRecognizer removeTarget:self action:@selector(readerPanChanged:)];
+    if (_touchObserver) { [_web removeGestureRecognizer:_touchObserver]; _touchObserver = nil; }
+    _web.navigationDelegate = nil;
+    [_web removeFromSuperview];
+    _web.translatesAutoresizingMaskIntoConstraints = YES;
+    _web.frame = LBReaderViewportBounds();
+    UIEdgeInsets inset = _web.scrollView.adjustedContentInset;
+    [_web.scrollView setContentOffset:CGPointMake(-inset.left, -inset.top) animated:NO];
+    LBEnsurePreRenderedPool();
+    NSString *sig = LBReaderContentSignature(_post);
+    for (LBReaderPreRenderedEntry *existing in [LBReaderPreRenderedPool copy]) {
+      if ([existing.postId isEqualToString:postId] && [existing.rootPath isEqualToString:activeRoot]) {
+        [LBReaderPreRenderedPool removeObject:existing];
+        LBDisposePreRenderedEntry(existing);
+      }
+    }
+    while (LBReaderPreRenderedPool.count >= 4) {
+      LBReaderPreRenderedEntry *evict = LBReaderPreRenderedPool.firstObject;
+      [LBReaderPreRenderedPool removeObjectAtIndex:0];
+      LBDisposePreRenderedEntry(evict);
+    }
+    LBReaderPreRenderedEntry *recycled = [LBReaderPreRenderedEntry new];
+    recycled.webView = _web;
+    recycled.world = _world;
+    recycled.resources = _resources;
+    recycled.bridge = _bridge;
+    recycled.bridge.target = recycled;
+    recycled.token = _token;
+    recycled.rootPath = activeRoot;
+    recycled.postId = postId;
+    recycled.signature = sig;
+    recycled.fullPost = _post;
+    recycled.rendering = NO;
+    recycled.rendered = YES;
+    recycled.failed = NO;
+    [LBReaderPreRenderedPool addObject:recycled];
+    return;
+  }
+  [_web.configuration.userContentController removeScriptMessageHandlerForName:@"reader" contentWorld:_world];
+}
 @end

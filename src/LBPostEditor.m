@@ -359,7 +359,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   _summaryView = [UITextView new];
   _summaryView.translatesAutoresizingMaskIntoConstraints = NO;
   _summaryView.backgroundColor = UIColor.clearColor;
-  _summaryView.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+  _summaryView.font = [LBTheme textStyle:UIFontTextStyleFootnote];
   _summaryView.textColor = LBTheme.ink;
   _summaryView.tintColor = LBTheme.accent;
   _summaryView.delegate = self;
@@ -372,7 +372,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   _textView = [UITextView textViewUsingTextLayoutManager:NO];
   _textView.translatesAutoresizingMaskIntoConstraints = NO;
   _textView.backgroundColor = UIColor.clearColor;
-  _textView.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  _textView.font = [LBTheme textStyle:UIFontTextStyleBody];
   _textView.textColor = LBTheme.ink;
   _textView.tintColor = LBTheme.accent;
   _textView.delegate = self;
@@ -412,7 +412,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   [self.view addSubview:_dock];
 
   _operationStatusLabel = [UILabel new];
-  _operationStatusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+  _operationStatusLabel.font = [LBTheme textStyle:UIFontTextStyleFootnote];
   _operationStatusLabel.adjustsFontForContentSizeCategory = YES;
   _operationStatusLabel.textColor = LBTheme.muted;
   _operationStatusLabel.numberOfLines = 3;
@@ -434,7 +434,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   [self setupToolbarButtons];
 
   // Layout Constraints
-  _summaryHeight = [_summaryContainer.heightAnchor constraintEqualToConstant:32];
+  _summaryHeight = [_summaryContainer.heightAnchor constraintEqualToConstant:44];
   _summaryHeight.priority = UILayoutPriorityDefaultHigh;
   _summaryHeight.active = YES;
 
@@ -448,16 +448,16 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
     [_titleField.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
     [_titleField.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
     [_titleField.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
-    [_titleField.heightAnchor constraintEqualToConstant:40],
+    [_titleField.heightAnchor constraintEqualToConstant:44],
 
     [_summaryContainer.topAnchor constraintEqualToAnchor:_titleField.bottomAnchor constant:6],
     [_summaryContainer.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
     [_summaryContainer.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
 
     [_summaryToggle.topAnchor constraintEqualToAnchor:_summaryContainer.topAnchor],
-    [_summaryToggle.leadingAnchor constraintEqualToAnchor:_summaryContainer.leadingAnchor constant:10],
-    [_summaryToggle.trailingAnchor constraintEqualToAnchor:_summaryContainer.trailingAnchor constant:-10],
-    [_summaryToggle.heightAnchor constraintEqualToConstant:32],
+    [_summaryToggle.leadingAnchor constraintEqualToAnchor:_summaryContainer.leadingAnchor constant:12],
+    [_summaryToggle.trailingAnchor constraintEqualToAnchor:_summaryContainer.trailingAnchor constant:-12],
+    [_summaryToggle.heightAnchor constraintEqualToConstant:44],
 
     [_summaryView.topAnchor constraintEqualToAnchor:_summaryToggle.bottomAnchor constant:2],
     [_summaryView.leadingAnchor constraintEqualToAnchor:_summaryContainer.leadingAnchor constant:8],
@@ -571,9 +571,9 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   _summaryExpanded = !_summaryExpanded;
   _summaryView.hidden = !_summaryExpanded;
   [self updateSummaryToggle];
-  _summaryHeight.constant = _summaryExpanded ? 100 : 32;
+  _summaryHeight.constant = _summaryExpanded ? 112 : 44;
   if (!_summaryExpanded && _summaryView.isFirstResponder) [_textView becomeFirstResponder];
-  [UIView animateWithDuration:0.25 animations:^{
+  [UIView animateWithDuration:LBShouldAnimate(YES) ? 0.25 : 0.0 animations:^{
     [self.view layoutIfNeeded];
   }];
 }
@@ -586,12 +586,12 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   cfg.contentInsets = NSDirectionalEdgeInsetsZero;
   cfg.baseForegroundColor = filled ? LBTheme.accent : LBTheme.muted;
   cfg.image = [UIImage systemImageNamed:filled ? @"text.quote" : @"text.alignleft"
-      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightMedium]];
+      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightMedium]];
   cfg.imagePadding = 6;
   cfg.title = _summaryExpanded ? @"手写摘要" : (filled ? @"手写摘要 · 已填写" : @"手写摘要 · 可选");
   cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *in) {
     NSMutableDictionary *out = [in mutableCopy];
-    out[NSFontAttributeName] = [LBTheme rounded:12 weight:UIFontWeightMedium];
+    out[NSFontAttributeName] = [LBTheme rounded:13 weight:UIFontWeightMedium];
     return out;
   };
   _summaryToggle.configuration = cfg;
@@ -882,7 +882,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   cfg.contentInsets = NSDirectionalEdgeInsetsZero;
   cfg.image = [UIImage systemImageNamed:symbolName withConfiguration:
       [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightRegular]];
-  UIButton *b = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+  UIButton *b = [LBHitButton buttonWithConfiguration:cfg primaryAction:nil];
   b.accessibilityLabel = label;
   b.pointerInteractionEnabled = YES;
   if (sel) [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
@@ -932,10 +932,10 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 
 - (UIMenu *)attachmentMenu {
   __weak typeof(self) weakSelf = self;
-  UIAction *mPhoto = [UIAction actionWithTitle:@"照片" image:[UIImage systemImageNamed:@"photo.on.rectangle"] identifier:nil handler:^(UIAction *a) { [weakSelf pickPhoto]; }];
-  UIAction *mVideo = [UIAction actionWithTitle:@"视频" image:[UIImage systemImageNamed:@"video"] identifier:nil handler:^(UIAction *a) { [weakSelf pickVideo]; }];
-  UIAction *mAudio = [UIAction actionWithTitle:@"音频" image:[UIImage systemImageNamed:@"waveform"] identifier:nil handler:^(UIAction *a) { [weakSelf pickAudio]; }];
-  UIAction *mFile = [UIAction actionWithTitle:@"文件" image:[UIImage systemImageNamed:@"doc"] identifier:nil handler:^(UIAction *a) { [weakSelf pickDocument]; }];
+  UIAction *mPhoto = [UIAction actionWithTitle:@"照片…" image:[UIImage systemImageNamed:@"photo.on.rectangle"] identifier:nil handler:^(UIAction *a) { [weakSelf pickPhoto]; }];
+  UIAction *mVideo = [UIAction actionWithTitle:@"视频…" image:[UIImage systemImageNamed:@"video"] identifier:nil handler:^(UIAction *a) { [weakSelf pickVideo]; }];
+  UIAction *mAudio = [UIAction actionWithTitle:@"音频…" image:[UIImage systemImageNamed:@"waveform"] identifier:nil handler:^(UIAction *a) { [weakSelf pickAudio]; }];
+  UIAction *mFile = [UIAction actionWithTitle:@"文件…" image:[UIImage systemImageNamed:@"doc"] identifier:nil handler:^(UIAction *a) { [weakSelf pickDocument]; }];
   UIAction *mLink = [UIAction actionWithTitle:@"链接" image:[UIImage systemImageNamed:@"link"] identifier:nil handler:^(UIAction *a) { [weakSelf insertLink]; }];
   return [UIMenu menuWithTitle:@"" children:@[mPhoto, mVideo, mAudio, mFile, mLink]];
 }
@@ -999,19 +999,22 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   UIButtonConfiguration *closeCfg = [UIButtonConfiguration plainButtonConfiguration];
   closeCfg.image = [UIImage systemImageNamed:@"xmark.circle.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]];
   closeCfg.baseForegroundColor = LBTheme.muted;
-  UIButton *close = [UIButton buttonWithConfiguration:closeCfg primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [weakSelf toggleFormatPanel]; }]];
+  UIButton *close = [LBHitButton buttonWithConfiguration:closeCfg primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [weakSelf toggleFormatPanel]; }]];
   close.accessibilityLabel = @"关闭格式面板";
+  [close.widthAnchor constraintEqualToConstant:44].active = YES;
+  [close.heightAnchor constraintEqualToConstant:44].active = YES;
   UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[title, [UIView new], close]];
+  header.alignment = UIStackViewAlignmentCenter;
 
   // Paragraph styles: same order and naming spirit as Notes.
   NSArray *styles = @[ @[@"二级标题", @"## ", @19], @[@"三级标题", @"### ", @17], @[@"四级标题", @"#### ", @16], @[@"正文", @"", @15] ];
   NSMutableArray *styleButtons = [NSMutableArray array];
   for (NSArray *st in styles) {
     NSString *prefix = st[1];
-    [styleButtons addObject:[self panelButton:st[0] symbol:nil font:[UIFont systemFontOfSize:[st[2] doubleValue] weight:prefix.length ? UIFontWeightBold : UIFontWeightRegular]
+    [styleButtons addObject:[self panelButton:st[0] symbol:nil font:[LBTheme wenkai:[st[2] doubleValue] weight:prefix.length ? UIFontWeightBold : UIFontWeightRegular]
         action:^{ [weakSelf applyHeadingPrefix:prefix]; }]];
   }
-  UIButton *mono = [self panelButton:@"代码块" symbol:nil font:[UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular] action:^{ [weakSelf insertCode]; }];
+  UIButton *mono = [self panelButton:@"代码块" symbol:nil font:[LBTheme mono:15 weight:UIFontWeightRegular] action:^{ [weakSelf insertCode]; }];
   [styleButtons addObject:mono];
   _styleButtons = styleButtons;
   UIScrollView *styleScroll = [UIScrollView new];
@@ -1044,13 +1047,13 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
     [self panelButton:nil symbol:@"decrease.indent" font:nil action:^{ [weakSelf shiftIndent:NO]; }],
     [self panelButton:nil symbol:@"increase.indent" font:nil action:^{ [weakSelf shiftIndent:YES]; }] ] equal:YES];
 
-  UIButton *callout = [self panelButton:@"提示卡片" symbol:@"exclamationmark.bubble" font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] action:nil];
+  UIButton *callout = [self panelButton:@"提示卡片" symbol:@"exclamationmark.bubble" font:[LBTheme wenkai:13 weight:UIFontWeightMedium] action:nil];
   callout.menu = [self calloutMenu]; callout.showsMenuAsPrimaryAction = YES;
-  UIButton *formula = [self panelButton:@"公式" symbol:@"function" font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] action:nil];
+  UIButton *formula = [self panelButton:@"公式" symbol:@"function" font:[LBTheme wenkai:13 weight:UIFontWeightMedium] action:nil];
   formula.menu = [self formulaMenu]; formula.showsMenuAsPrimaryAction = YES;
   UIStackView *blockRow = [self panelRow:@[ callout, formula,
-    [self panelButton:@"折叠" symbol:@"chevron.down.square" font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] action:^{ [weakSelf insertDetails]; }],
-    [self panelButton:@"分割线" symbol:@"minus" font:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium] action:^{ [weakSelf insertTextAtCursor:@"\n---\n\n"]; }] ] equal:YES];
+    [self panelButton:@"折叠" symbol:@"chevron.down.square" font:[LBTheme wenkai:13 weight:UIFontWeightMedium] action:^{ [weakSelf insertDetails]; }],
+    [self panelButton:@"分割线" symbol:@"minus" font:[LBTheme wenkai:13 weight:UIFontWeightMedium] action:^{ [weakSelf insertTextAtCursor:@"\n---\n\n"]; }] ] equal:YES];
   for (UIButton *b in blockRow.arrangedSubviews) {
     UIButtonConfiguration *c = b.configuration; c.imagePlacement = NSDirectionalRectEdgeTop; c.imagePadding = 2; c.contentInsets = NSDirectionalEdgeInsetsMake(4, 4, 4, 4);
     c.image = [c.image imageByApplyingSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightMedium]];

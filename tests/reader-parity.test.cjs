@@ -74,9 +74,7 @@ test('initial render, deferred diagrams/images and font layout start at top; tru
  dom.window.close();
 });
 test('website CSS is reproducibly extracted with exact declarations and all bundled fonts remain local',()=>{
- if(process.env.LONGBLOG_SITE_ROOT){
-  cp.execFileSync('python3',[path.join(root,'tools/extract_reader_site_css.py'),'--check']);
- }
+ cp.execFileSync('python3',[path.join(root,'tools/extract_reader_site_css.py'),'--check']);
  const css=fs.readFileSync(path.join(dir,'site-article.css'),'utf8');
  for(const token of ['--leading-reading: 1.95','--font-sans: "LXGW WenKai Screen"','#content.site-content figure.table','white-space: pre','line-break: auto','--hl-keyword: #a626a4','details.trilium-collapsible','admonition.warning','@media (max-width: 640px)'])assert.ok(css.includes(token),token);
  assert.equal(css.includes('.post-sidebar'),false);assert.equal(css.includes('.mobile-toc'),false);

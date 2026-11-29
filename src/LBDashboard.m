@@ -31,7 +31,7 @@
   NSArray<NSNumber *> *_friendIndexes;
   NSInteger _enabledFriends;
   NSDate *_launchDate;
-  BOOL _visible, _transitioning, _needsUpdate, _updateScheduled, _initialRefreshStarted;
+  BOOL _visible, _transitioning, _needsUpdate, _updateScheduled;
   BOOL _refreshInFlight, _refreshNeedsEnding, _refreshSettling;
   CFTimeInterval _settleNotBefore;
   CGPoint _settleOffset;
@@ -41,6 +41,7 @@
   UIStackView *_navSubtitleStack;
   UIImageView *_navSyncIcon;
   UILabel *_navSubtitleLabel;
+  UIBarButtonItem *_themeItem;
 }
 - (void)viewDidLoad {
   [super viewDidLoad];
@@ -106,9 +107,14 @@
   ]];
   UIBarButtonItem *open = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"safari"] style:UIBarButtonItemStylePlain
                                                           target:self action:@selector(openSite)];
+  open.accessibilityLabel = @"在浏览器中打开站点";
   UIBarButtonItem *gear = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"] style:UIBarButtonItemStylePlain
                                                           target:self action:@selector(openSettings)];
-  self.navigationItem.rightBarButtonItems = @[ gear, open ];
+  gear.accessibilityLabel = @"连接与设置";
+  _themeItem = [[UIBarButtonItem alloc] initWithImage:[self themeSymbolImage] menu:[self themeMenu]];
+  _themeItem.accessibilityLabel = @"切换浅色或深色外观";
+  self.navigationItem.rightBarButtonItems = @[ gear, _themeItem, open ];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appearanceChanged) name:LBAppearanceDidChange object:nil];
   [self buildDashboard];
   for (NSString *n in @[ LBSiteDataDidChange, LBSyncDidChange ])
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestUpdate) name:n object:nil];
@@ -118,6 +124,7 @@
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:) name:UIApplicationWillResignActiveNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:) name:UISceneWillDeactivateNotification object:nil];
   [self requestUpdate];
+  [LBSiteData.shared refreshAll:nil];
 }
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
@@ -150,11 +157,6 @@
 }
 - (void)becameActive {
   if (![self isActiveDashboard]) return;
-  if (!_initialRefreshStarted) {
-    _initialRefreshStarted = YES;
-    // Do not start services while UIKit is still constructing the first view.
-    [LBSiteData.shared refreshAll:nil];
-  }
   if (!_tick) {
     __weak typeof(self) w = self;
     _tick = [NSTimer scheduledTimerWithTimeInterval:30 repeats:YES block:^(NSTimer *timer) {
@@ -273,6 +275,37 @@
   (void)scrollView;
   [self scheduleUpdate];
 }
+- (UIImage *)themeSymbolImage {
+  LBAppearanceMode mode = [LBTheme appearanceMode];
+  NSString *symbol = (mode == LBAppearanceDark) ? @"moon.stars" : (mode == LBAppearanceLight ? @"sun.max" : @"circle.lefthalf.filled");
+  return [UIImage systemImageNamed:symbol];
+}
+- (UIMenu *)themeMenu {
+  LBAppearanceMode current = [LBTheme appearanceMode];
+  UIAction *light = [UIAction actionWithTitle:@"浅色模式" image:[UIImage systemImageNamed:@"sun.max"] identifier:nil handler:^(UIAction *a) {
+    (void)a;
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [LBTheme setAppearanceMode:LBAppearanceLight];
+  }];
+  light.state = (current == LBAppearanceLight) ? UIMenuElementStateOn : UIMenuElementStateOff;
+  UIAction *dark = [UIAction actionWithTitle:@"深色模式" image:[UIImage systemImageNamed:@"moon.stars"] identifier:nil handler:^(UIAction *a) {
+    (void)a;
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [LBTheme setAppearanceMode:LBAppearanceDark];
+  }];
+  dark.state = (current == LBAppearanceDark) ? UIMenuElementStateOn : UIMenuElementStateOff;
+  UIAction *system = [UIAction actionWithTitle:@"跟随系统" image:[UIImage systemImageNamed:@"circle.lefthalf.filled"] identifier:nil handler:^(UIAction *a) {
+    (void)a;
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [LBTheme setAppearanceMode:LBAppearanceSystem];
+  }];
+  system.state = (current == LBAppearanceSystem) ? UIMenuElementStateOn : UIMenuElementStateOff;
+  return [UIMenu menuWithTitle:@"外观模式" children:@[ light, dark, system ]];
+}
+- (void)appearanceChanged {
+  _themeItem.image = [self themeSymbolImage];
+  _themeItem.menu = [self themeMenu];
+}
 - (void)openSite { LBOpenURL(self, [NSURL URLWithString:LBStore.siteURL]); }
 - (void)openSettings { LBPresentSettings(self); }
 
@@ -312,7 +345,7 @@
   v.minimumScaleFactor = 0.5;
   v.numberOfLines = 1;
   UILabel *t = [self label:title font:[LBTheme rounded:13 weight:UIFontWeightSemibold] color:LBTheme.ink];
-  UILabel *d = [self label:detail font:[UIFont systemFontOfSize:11] color:LBTheme.muted];
+  UILabel *d = [self label:detail font:[LBTheme wenkai:11 weight:UIFontWeightRegular] color:LBTheme.muted];
   d.numberOfLines = 2;
   UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:@[ iv, v, t, d ]];
   s.axis = UILayoutConstraintAxisVertical;
@@ -320,11 +353,16 @@
   s.spacing = 2;
   [s setCustomSpacing:8 afterView:iv];
   UIVisualEffectView *g = [self card:s tint:[color colorWithAlphaComponent:0.10] radius:24];
+  g.isAccessibilityElement = YES;
+  g.accessibilityLabel = title;
+  g.accessibilityValue = detail.length ? [NSString stringWithFormat:@"%@，%@", value, detail] : value;
   if (action) {
     UIGlassEffect *e = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
     e.interactive = YES;
     e.tintColor = [color colorWithAlphaComponent:0.10];
     g.effect = e;
+    g.accessibilityTraits = UIAccessibilityTraitButton;
+    g.accessibilityHint = @"轻点跳转到对应页面";
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(statTapped:)];
     [g addGestureRecognizer:tap];
     objc_setAssociatedObject(g, "action", action, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -393,7 +431,7 @@
   iv.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
   [iv setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
   [iv.widthAnchor constraintEqualToConstant:22].active = YES;
-  UILabel *t = [self label:title font:[UIFont systemFontOfSize:15 weight:UIFontWeightMedium] color:LBTheme.ink];
+  UILabel *t = [self label:title font:[LBTheme wenkai:15 weight:UIFontWeightMedium] color:LBTheme.ink];
   UILabel *d = [self label:detail font:[LBTheme rounded:13 weight:UIFontWeightMedium] color:color];
   d.textAlignment = NSTextAlignmentRight;
   [d setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
@@ -412,7 +450,7 @@
   icon.contentMode = UIViewContentModeScaleAspectFit; icon.tintColor = LBTheme.muted;
   [icon.widthAnchor constraintEqualToConstant:22].active = YES;
   [icon.heightAnchor constraintEqualToConstant:24].active = YES;
-  UILabel *domain = [self label:host font:[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold] color:LBTheme.ink];
+  UILabel *domain = [self label:host font:[LBTheme wenkai:15 weight:UIFontWeightSemibold] color:LBTheme.ink];
   domain.lineBreakMode = NSLineBreakByCharWrapping;
   UILabel *status = [self label:@"  检查中…  " font:[LBTheme rounded:11 weight:UIFontWeightSemibold] color:LBTheme.muted];
   status.textAlignment = NSTextAlignmentCenter;
@@ -423,7 +461,7 @@
   [status.heightAnchor constraintEqualToConstant:20].active = YES;
   [status setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
   [status setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-  UILabel *checked = [self label:@"尚未核验" font:[UIFont systemFontOfSize:11] color:LBTheme.muted];
+  UILabel *checked = [self label:@"尚未核验" font:[LBTheme wenkai:11 weight:UIFontWeightRegular] color:LBTheme.muted];
   UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[domain, status, checked]];
   text.axis = UILayoutConstraintAxisVertical; text.spacing = 4; // Compatible text reference
   (void)text;
@@ -486,7 +524,7 @@
   ]]];
   [_stack addArrangedSubview:[self sectionTitle:@"部署"]];
   _commitRow = (UIStackView *)[self line:@"arrow.triangle.branch" color:LBTheme.ink title:@"最新提交" detail:@""];
-  _commitMessage = [self label:@"" font:[UIFont systemFontOfSize:13] color:LBTheme.muted];
+  _commitMessage = [self label:@"" font:[LBTheme wenkai:13 weight:UIFontWeightRegular] color:LBTheme.muted];
   _commitMessage.numberOfLines = 2;
   _headErrorRow = (UIStackView *)[self line:@"exclamationmark.triangle" color:UIColor.systemRedColor title:@"GitHub" detail:@""];
   _buildRow = (UIStackView *)[self line:@"shippingbox" color:LBTheme.muted title:@"线上构建" detail:@"未知"];
@@ -549,6 +587,7 @@
 - (void)updateStat:(NSUInteger)index value:(NSString *)value detail:(NSString *)detail {
   [self setText:value label:_statValues[index]];
   [self setText:detail label:_statDetails[index]];
+  _statCards[index].accessibilityValue = detail.length ? [NSString stringWithFormat:@"%@，%@", value, detail] : value;
 }
 - (void)updateEnvCache:(LBSiteData *)data {
   // Content, not just SHA: didCommitEnv deliberately clears envSha, and reset
@@ -627,6 +666,8 @@
     [self updateLine:_headErrorRow icon:@"exclamationmark.triangle" color:UIColor.systemRedColor detail:d.errors[@"head"].localizedDescription];
   }
   _deployCard.userInteractionEnabled = d.head[@"url"] != nil;
+  _deployCard.accessibilityTraits = d.head[@"url"] ? UIAccessibilityTraitButton : UIAccessibilityTraitNone;
+  _deployCard.accessibilityHint = d.head[@"url"] ? @"轻点查看最新 GitHub 提交" : nil;
   NSString *builtAt = [d.build[@"builtAt"] isKindOfClass:NSString.class] ? d.build[@"builtAt"] : nil;
   if (_buildDateText != builtAt && ![_buildDateText isEqualToString:builtAt]) {
     _buildDateText = [builtAt copy];

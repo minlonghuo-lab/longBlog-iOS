@@ -15,10 +15,38 @@ NSString *LBMemoVisibility(NSString *value) {
   return @"公开";
 }
 NSString *LBMemoPlain(NSString *markdown) {
-  NSString *s = markdown ?: @"";
-  for (NSArray *pair in @[ @[ @"!\\[[^\\]]*\\]\\([^)]*\\)", @"[图片]" ], @[ @"\\[([^\\]]+)\\]\\([^)]*\\)", @"$1" ], @[ @"(?m)^#{1,6}\\s+", @"" ], @[ @"(\\*\\*|__|~~)", @"" ] ])
-    s = [s stringByReplacingOccurrencesOfString:pair[0] withString:pair[1] options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)];
-  return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if (![markdown isKindOfClass:NSString.class] || !markdown.length) return @"";
+  static NSCache<NSString *, NSString *> *cache;
+  static NSArray<NSRegularExpression *> *regexes;
+  static NSArray<NSString *> *replacements;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    cache = [NSCache new];
+    cache.countLimit = 256;
+    NSArray<NSArray<NSString *> *> *specs = @[
+      @[ @"!\\[[^\\]]*\\]\\([^)]*\\)", @"[图片]" ],
+      @[ @"\\[([^\\]]+)\\]\\([^)]*\\)", @"$1" ],
+      @[ @"(?m)^#{1,6}\\s+", @"" ],
+      @[ @"(\\*\\*|__|~~)", @"" ]
+    ];
+    NSMutableArray<NSRegularExpression *> *r = [NSMutableArray arrayWithCapacity:specs.count];
+    NSMutableArray<NSString *> *p = [NSMutableArray arrayWithCapacity:specs.count];
+    for (NSArray<NSString *> *pair in specs) {
+      NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pair[0] options:0 error:nil];
+      if (re) { [r addObject:re]; [p addObject:pair[1]]; }
+    }
+    regexes = [r copy];
+    replacements = [p copy];
+  });
+  NSString *cached = [cache objectForKey:markdown];
+  if (cached) return cached;
+  NSMutableString *s = [markdown mutableCopy];
+  for (NSUInteger i = 0; i < regexes.count; i++) {
+    [regexes[i] replaceMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:replacements[i]];
+  }
+  NSString *result = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if (markdown.length <= 4096) [cache setObject:result forKey:markdown];
+  return result;
 }
 UIViewController *LBMemoMarkdownPreview(NSDictionary *memo) {
   NSString *content = [memo[@"content"] isKindOfClass:NSString.class] ? memo[@"content"] : @"";
@@ -47,7 +75,9 @@ UIViewController *LBMemoMarkdownPreview(NSDictionary *memo) {
   self.view.backgroundColor = LBTheme.paper;
   self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
   _base = [UITextField new]; _base.text = LBMemosClient.shared.baseURL; _base.placeholder = @"https://shuoshuo.ssaw.top";
+  _base.accessibilityLabel = @"Memos 服务根地址"; _base.returnKeyType = UIReturnKeyNext;
   _token = [UITextField new]; _token.text = LBMemosClient.shared.token; _token.placeholder = @"Memos 访问令牌";
+  _token.accessibilityLabel = @"Memos 访问令牌"; _token.returnKeyType = UIReturnKeyDone;
   _token.secureTextEntry = YES; _token.textContentType = UITextContentTypePassword;
   for (UITextField *field in @[ _base, _token ]) {
     field.font = [LBTheme mono:14 weight:UIFontWeightRegular]; field.textColor = LBTheme.ink;
@@ -56,13 +86,15 @@ UIViewController *LBMemoMarkdownPreview(NSDictionary *memo) {
     [field.heightAnchor constraintEqualToConstant:44].active = YES;
   }
   _base.keyboardType = UIKeyboardTypeURL;
-  UILabel *info = [UILabel new]; info.numberOfLines = 0; info.font = [UIFont systemFontOfSize:14]; info.textColor = LBTheme.muted;
+  UILabel *info = [UILabel new]; info.numberOfLines = 0; info.font = [LBTheme wenkai:14 weight:UIFontWeightRegular]; info.textColor = LBTheme.muted;
   info.text = @"直连你的 Cloudflare Workers Memos。令牌仅存本机钥匙串，不进入博客公开镜像。\n\n支持本人普通/归档说说、Markdown、可见性、置顶和附件。新建默认仅自己可见。\n附件单个最多32 MiB；正文私密不等于外链附件服务受控。";
-  _status = [UILabel new]; _status.numberOfLines = 0; _status.font = [UIFont systemFontOfSize:14]; _status.textColor = LBTheme.accent;
+  _status = [UILabel new]; _status.numberOfLines = 0; _status.font = [LBTheme wenkai:14 weight:UIFontWeightRegular]; _status.textColor = LBTheme.accent;
   UIButtonConfiguration *c = [UIButtonConfiguration prominentGlassButtonConfiguration]; c.title = @"保存并验证身份"; c.baseBackgroundColor = LBTheme.accent;
   _connect = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [self connect]; }]];
-  UIButtonConfiguration *clearConfig = [UIButtonConfiguration glassButtonConfiguration]; clearConfig.title = @"断开并清除本机令牌";
+  [_connect.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+  UIButtonConfiguration *clearConfig = [UIButtonConfiguration glassButtonConfiguration]; clearConfig.title = @"断开并清除本机令牌…"; clearConfig.baseForegroundColor = UIColor.systemRedColor;
   UIButton *clear = [UIButton buttonWithConfiguration:clearConfig primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [self disconnect]; }]];
+  [clear.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
   UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[ _base, _token, _connect, _status, info, clear ]];
   stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = NO;
   UIScrollView *scroll = [UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints = NO; scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
@@ -82,12 +114,16 @@ UIViewController *LBMemoMarkdownPreview(NSDictionary *memo) {
   if (!key.length || [key rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) { _status.text = @"请填写有效的访问令牌"; return; }
   LBMemosClient *api = LBMemosClient.shared;
   if (![api configureBaseURL:_base.text token:key]) { _status.text = @"钥匙串保存失败，请检查签名权限"; return; }
-  _connect.enabled = NO; _status.text = @"正在验证账户…";
+  _connect.enabled = NO;
+  UIButtonConfiguration *busyCfg = _connect.configuration; busyCfg.showsActivityIndicator = YES; _connect.configuration = busyCfg;
+  _status.text = @"正在验证账户…";
   NSUInteger revision = api.generation;
   [api validate:^(NSDictionary *user, NSError *error) {
     self->_connect.enabled = YES;
+    UIButtonConfiguration *doneCfg = self->_connect.configuration; doneCfg.showsActivityIndicator = NO; self->_connect.configuration = doneCfg;
     if (revision != api.generation) { self->_status.text = @"连接已改变，请重新验证"; return; }
     self->_status.text = error ? error.localizedDescription : @"✓ 已连接。普通说说和归档均使用本人身份读取。";
+    [[UINotificationFeedbackGenerator new] notificationOccurred:error ? UINotificationFeedbackTypeError : UINotificationFeedbackTypeSuccess];
     if (user) [NSNotificationCenter.defaultCenter postNotificationName:LBMemosDidChange object:api];
   }];
 }

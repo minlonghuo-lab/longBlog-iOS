@@ -1,5 +1,6 @@
 // Independent UIKit Markdown composer; no MoeMemos source is incorporated.
 #import "LBMemos.h"
+#import "LBMemosOutbox.h"
 #import "LBLayout.h"
 #import "LBNavigationController.h"
 #import <PhotosUI/PhotosUI.h>
@@ -350,7 +351,7 @@ static UIImage *LBEditorThumbnail(NSURL *url) {
   _dock = [UIStackView new]; _dock.axis = UILayoutConstraintAxisVertical; _dock.spacing = 8;
   _dock.translatesAutoresizingMaskIntoConstraints = NO; _dock.accessibilityIdentifier = @"memos.editor.dock";
   [self.view addSubview:_dock];
-  _status = [UILabel new]; _status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+  _status = [UILabel new]; _status.font = [LBTheme textStyle:UIFontTextStyleFootnote];
   _status.adjustsFontForContentSizeCategory = YES; _status.textColor = LBTheme.muted;
   _status.numberOfLines = 2; _status.accessibilityIdentifier = @"memos.editor.status";
   [_dock addArrangedSubview:_status];
@@ -363,7 +364,7 @@ static UIImage *LBEditorThumbnail(NSURL *url) {
   _attachmentStack = [UIStackView new]; _attachmentStack.axis = UILayoutConstraintAxisHorizontal; _attachmentStack.spacing = 8;
   _attachmentStack.translatesAutoresizingMaskIntoConstraints = NO; [_strip addSubview:_attachmentStack];
   _text = [UITextView new]; _text.translatesAutoresizingMaskIntoConstraints = NO; _text.backgroundColor = UIColor.clearColor;
-  _text.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody]; _text.adjustsFontForContentSizeCategory = YES;
+  _text.font = [LBTheme textStyle:UIFontTextStyleBody]; _text.adjustsFontForContentSizeCategory = YES;
   _text.textColor = LBTheme.ink; _text.tintColor = LBTheme.accent; _text.delegate = self;
   _text.textContainerInset = UIEdgeInsetsMake(12, 16, 16, 16); _text.textContainer.lineFragmentPadding = 0;
   _text.contentInset = UIEdgeInsetsMake(0, 0, 72, 0); _text.automaticallyAdjustsScrollIndicatorInsets = NO;
@@ -813,21 +814,21 @@ static UIImage *LBEditorThumbnail(NSURL *url) {
     UILabel *name = [UILabel new]; name.text = a.filename; name.font = [LBTheme rounded:12 weight:UIFontWeightMedium]; name.textColor = LBTheme.ink;
     name.lineBreakMode = NSLineBreakByTruncatingMiddle; [row addArrangedSubview:image]; [row addArrangedSubview:name];
     __weak typeof(self) weakSelf = self;
-    UIButton *remove = [UIButton buttonWithType:UIButtonTypeSystem]; [remove setImage:[UIImage systemImageNamed:@"xmark.circle.fill"] forState:UIControlStateNormal];
+    UIButton *remove = [LBHitButton buttonWithType:UIButtonTypeSystem]; [remove setImage:[UIImage systemImageNamed:@"xmark.circle.fill"] forState:UIControlStateNormal];
     remove.accessibilityLabel = [@"移除附件 " stringByAppendingString:a.filename]; remove.enabled = !_saving;
-    [remove.widthAnchor constraintEqualToConstant:36].active = YES;
+    [remove.widthAnchor constraintEqualToConstant:36].active = YES; [remove.heightAnchor constraintEqualToConstant:36].active = YES;
     [remove addAction:[UIAction actionWithHandler:^(UIAction *action) { [weakSelf removeAttachment:a]; }] forControlEvents:UIControlEventTouchUpInside];
     [row addArrangedSubview:remove]; [column addArrangedSubview:row];
     NSString *state = a.resourceID ? @"已上传 · 保存后关联" : @"待上传 · 保存时上传";
     if ([a.state isEqual:@"importing"]) state = @"正在导入… 点 × 可取消";
     if ([a.state isEqual:@"uploading"]) state = [NSString stringWithFormat:@"正在上传 %.0f%%", a.fraction * 100];
     if ([a.state isEqual:@"failed"]) state = a.failure ?: @"失败";
-    UILabel *status = [UILabel new]; status.text = state; status.numberOfLines = 2; status.font = [UIFont systemFontOfSize:11];
+    UILabel *status = [UILabel new]; status.text = state; status.numberOfLines = 2; status.font = [LBTheme wenkai:11 weight:UIFontWeightRegular];
     status.textColor = [a.state isEqual:@"failed"] ? UIColor.systemRedColor : LBTheme.muted; [column addArrangedSubview:status];
     UIProgressView *progress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     progress.progress = (float)a.fraction; progress.hidden = ![a.state isEqual:@"uploading"]; [column addArrangedSubview:progress];
     if ([a.state isEqual:@"failed"] && a.file && LBEditorOwnFile(a.file)) {
-      UIButton *retry = [UIButton buttonWithType:UIButtonTypeSystem]; [retry setTitle:@"重试此文件上传" forState:UIControlStateNormal]; retry.titleLabel.font = [UIFont systemFontOfSize:11]; retry.enabled = !_saving && [self accountCurrent];
+      UIButton *retry = [LBHitButton buttonWithType:UIButtonTypeSystem]; [retry setTitle:@"重试此文件上传" forState:UIControlStateNormal]; retry.titleLabel.font = [LBTheme wenkai:12 weight:UIFontWeightMedium]; retry.enabled = !_saving && [self accountCurrent];
       [retry addAction:[UIAction actionWithHandler:^(UIAction *action) { [weakSelf retryAttachment:a]; }] forControlEvents:UIControlEventTouchUpInside]; [column addArrangedSubview:retry];
     }
     [NSLayoutConstraint activateConstraints:@[
@@ -864,6 +865,30 @@ static UIImage *LBEditorThumbnail(NSURL *url) {
 - (void)beginSave {
   if (_saving || _finished || _pendingImports || ![self accountCurrent]) return;
   if (_original && ![self hasContentChanges] && !_unknownOutcome) { [self closeEditor]; return; }
+  NSMutableArray<NSDictionary *> *specs = [NSMutableArray arrayWithCapacity:_attachments.count];
+  for (LBEditorAttachment *a in _attachments) {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"filename"] = a.filename ?: @"附件";
+    d[@"type"] = a.type ?: @"application/octet-stream";
+    if (a.resourceID) d[@"resourceID"] = a.resourceID;
+    if (a.file) d[@"file"] = a.file;
+    [specs addObject:d];
+  }
+  NSError *enqueueError = nil;
+  LBMemoOutboxJob *job = [LBMemoOutboxManager.shared enqueueContent:_text.text ?: @""
+                                                         visibility:_visibility
+                                                       originalMemo:_original
+                                                        attachments:specs
+                                                              error:&enqueueError];
+  if (job) {
+    _finished = YES; _ownsDraft = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(persistDraft) object:nil];
+    [LBMemosClient.shared removeDraftForMemo:[self memoID]];
+    for (LBEditorAttachment *a in _attachments) LBEditorRemoveFile(a.file);
+    [[UIImpactFeedbackGenerator feedbackGeneratorWithStyle:UIImpactFeedbackStyleLight forView:self.view] impactOccurred];
+    [self dismissEditor:nil];
+    return;
+  }
   [self persistDraft]; _saving = YES; [self renderAttachments]; [self refreshControls]; [self uploadNext];
 }
 - (void)uploadNext {

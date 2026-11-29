@@ -5,13 +5,11 @@
 4. Removal of top and bottom edge scroll masks on article reader.
 """
 from pathlib import Path
-import os
 import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-site_env = os.environ.get('LONGBLOG_SITE_ROOT')
-SITE_ROOT = Path(site_env).expanduser() if site_env else Path(__file__).resolve().parents[3]
+SITE_ROOT = Path(__file__).resolve().parents[3]
 READER = (ROOT / 'src/LBPostReader.m').read_text()
 CONTENT = (ROOT / 'src/LBContent.m').read_text().split('#pragma mark - Shuoshuo')[0]
 MD_STORE = (ROOT / 'src/LBMdStore.m').read_text()
@@ -93,8 +91,7 @@ class MediaAndUI213Tests(unittest.TestCase):
 
     def test_site_media_enhancement_and_math(self):
         enhance_path = SITE_ROOT / 'src/data/media-enhance.ts'
-        if not enhance_path.exists():
-            self.skipTest('Optional upstream site contract: set LONGBLOG_SITE_ROOT')
+        self.assertTrue(enhance_path.exists())
         content = enhance_path.read_text()
         self.assertIn('article-pdf-container', content)
         self.assertIn('article-video-player', content)
