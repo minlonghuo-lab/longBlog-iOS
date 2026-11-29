@@ -13,7 +13,7 @@ static NSDictionary *LBCachedParagraphAttrs(void) {
     style.lineBreakMode = NSLineBreakByWordWrapping;
     attrs = @{
       NSParagraphStyleAttributeName: style,
-      NSFontAttributeName: [UIFont systemFontOfSize:15],
+      NSFontAttributeName: [LBTheme wenkai:15 weight:UIFontWeightRegular],
       NSForegroundColorAttributeName: LBTheme.ink
     };
   });
@@ -31,6 +31,7 @@ static inline CGFloat LBChipWidth(UIView *view) {
 }
 
 @implementation LBCardCell {
+  UIView *_zoomHost;
   UIVisualEffectView *_glass;
   UIStackView *_stack, *_head;
   UIView *_trailingHost;
@@ -46,9 +47,18 @@ static inline CGFloat LBChipWidth(UIView *view) {
     // painting an opaque rectangle behind the rounded card while swiping.
     self.backgroundConfiguration = [UIBackgroundConfiguration clearConfiguration];
     self.automaticallyUpdatesBackgroundConfiguration = NO;
-    _glass = [LBTheme glassWithTint:[LBTheme.surface colorWithAlphaComponent:0.35] interactive:YES];
+    // Wrap _glass inside a plain UIView so UIZoomTransition portals a standard
+    // CALayer container rather than mutating UIGlassEffect's private capsule state.
+    _zoomHost = [UIView new];
+    _zoomHost.translatesAutoresizingMaskIntoConstraints = NO;
+    _zoomHost.backgroundColor = UIColor.clearColor;
+    _zoomHost.layer.cornerRadius = 24;
+    _zoomHost.layer.cornerCurve = kCACornerCurveContinuous;
+    _zoomHost.clipsToBounds = YES;
+    [self.contentView addSubview:_zoomHost];
+    _glass = [LBTheme glassWithTint:[LBTheme.surface colorWithAlphaComponent:0.50] interactive:NO];
     _glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:24]];
-    [self.contentView addSubview:_glass];
+    [_zoomHost addSubview:_glass];
     _titleLabel = [UILabel new];
     _titleLabel.font = [LBTheme rounded:17 weight:UIFontWeightSemibold];
     _titleLabel.textColor = LBTheme.ink;
@@ -64,7 +74,7 @@ static inline CGFloat LBChipWidth(UIView *view) {
     [_metaLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
 
     _bodyLabel = [UILabel new];
-    _bodyLabel.font = [UIFont systemFontOfSize:15];
+    _bodyLabel.font = [LBTheme wenkai:15 weight:UIFontWeightRegular];
     _bodyLabel.textColor = LBTheme.ink;
     _bodyLabel.numberOfLines = 3;
     [_bodyLabel setContentHuggingPriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisVertical];
@@ -96,15 +106,19 @@ static inline CGFloat LBChipWidth(UIView *view) {
     [_extraStack setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     // Content is never compressible; only the outer cell-bottom link may yield
     // (999) during a transient row height, so the card overflows, never cuts.
-    NSLayoutConstraint *glassBottom = [_glass.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-6];
+    NSLayoutConstraint *glassBottom = [_zoomHost.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-6];
     glassBottom.priority = UILayoutPriorityRequired - 1;
     NSLayoutConstraint *stackBottom = [_stack.bottomAnchor constraintEqualToAnchor:_glass.contentView.bottomAnchor constant:-16];
 
     [NSLayoutConstraint activateConstraints:@[
-      [_glass.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:6],
+      [_zoomHost.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:6],
       glassBottom,
-      [_glass.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
-      [_glass.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16],
+      [_zoomHost.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
+      [_zoomHost.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16],
+      [_glass.topAnchor constraintEqualToAnchor:_zoomHost.topAnchor],
+      [_glass.bottomAnchor constraintEqualToAnchor:_zoomHost.bottomAnchor],
+      [_glass.leadingAnchor constraintEqualToAnchor:_zoomHost.leadingAnchor],
+      [_glass.trailingAnchor constraintEqualToAnchor:_zoomHost.trailingAnchor],
       [_stack.topAnchor constraintEqualToAnchor:_glass.contentView.topAnchor constant:16],
       stackBottom,
       [_stack.leadingAnchor constraintEqualToAnchor:_glass.contentView.leadingAnchor constant:18],
@@ -142,6 +156,7 @@ static CGFloat LBScreenWidth(UIView *view) {
 }
 // Idempotent; also used before an in-place reconfigure (no prepareForReuse then).
 - (void)resetCardContent {
+  [self prepareForZoomTransition];
   for (UIView *v in _extraStack.arrangedSubviews) [v removeFromSuperview];
   _moreChip = nil; _lastChipAvailable = 0;
   for (UIView *v in _mediaStack.arrangedSubviews) [v removeFromSuperview];
@@ -159,7 +174,7 @@ static CGFloat LBScreenWidth(UIView *view) {
   _metaLabel.font = [LBTheme rounded:12 weight:UIFontWeightMedium];
   _bodyLabel.attributedText = nil;
   _bodyLabel.text = nil;
-  _bodyLabel.font = [UIFont systemFontOfSize:15];
+  _bodyLabel.font = [LBTheme wenkai:15 weight:UIFontWeightRegular];
   _bodyLabel.textColor = LBTheme.ink;
   _bodyLabel.numberOfLines = 3;
   _bodyLabel.hidden = NO;
@@ -179,10 +194,8 @@ static CGFloat LBScreenWidth(UIView *view) {
   if (_bodyLabel.text.length && _bodyLabel.numberOfLines != 1) {
     _bodyLabel.attributedText = [[NSAttributedString alloc] initWithString:_bodyLabel.text attributes:LBCachedParagraphAttrs()];
     _bodyLabel.lineBreakMode = NSLineBreakByTruncatingTail; // ellipsis on the last visible line
-    [_bodyLabel invalidateIntrinsicContentSize];
   }
   _bodyLabel.hidden = !_bodyLabel.text.length && !_bodyLabel.attributedText.length;
-  [self setNeedsLayout];
 
   _lastChipAvailable = 0; // configuration may have added badges at the same width
   [self fitChipsOnOneRow:available];
@@ -241,24 +254,36 @@ static CGFloat LBScreenWidth(UIView *view) {
     [v.leadingAnchor constraintEqualToAnchor:_trailingHost.leadingAnchor], [v.trailingAnchor constraintEqualToAnchor:_trailingHost.trailingAnchor],
   ]];
 }
+- (UIView *)zoomSourceView {
+  return _zoomHost;
+}
+- (void)prepareForZoomTransition {
+  [_zoomHost.layer removeAllAnimations];
+  _zoomHost.transform = CGAffineTransformIdentity;
+  _zoomHost.alpha = 1.0;
+  _zoomHost.hidden = NO;
+  _zoomHost.layer.cornerRadius = 24;
+  [_glass.layer removeAllAnimations];
+  _glass.transform = CGAffineTransformIdentity;
+  _glass.alpha = 1.0;
+  _glass.hidden = NO;
+}
 - (void)setCardTint:(UIColor *)tint {
   if (_currentTint == tint || [_currentTint isEqual:tint]) return;
   _currentTint = tint;
   UIGlassEffect *g = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
-  g.interactive = YES;
-  g.tintColor = tint ?: [LBTheme.surface colorWithAlphaComponent:0.35];
+  g.interactive = NO;
+  g.tintColor = tint ?: [LBTheme.surface colorWithAlphaComponent:0.50];
   _glass.effect = g;
 }
 - (void)setHighlighted:(BOOL)h animated:(BOOL)a {
   [super setHighlighted:h animated:LBShouldAnimate(a)];
-  if (!LBShouldAnimate(a)) { _glass.transform = CGAffineTransformIdentity; return; }
-  if (h) {
-    UIImpactFeedbackGenerator *f = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-    [f impactOccurredWithIntensity:0.65];
-  }
-  [UIView animateWithDuration:h ? 0.12 : 0.35 delay:0 usingSpringWithDamping:0.65 initialSpringVelocity:0
-                      options:UIViewAnimationOptionAllowUserInteraction animations:^{
-    self->_glass.transform = h ? CGAffineTransformMakeScale(0.975, 0.975) : CGAffineTransformIdentity;
+  if (!LBShouldAnimate(a)) { _zoomHost.transform = CGAffineTransformIdentity; return; }
+  // App Store Today style crisp press-down without fighting native zoom transition.
+  [UIView animateWithDuration:h ? 0.08 : 0.18 delay:0
+                      options:(UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut)
+                   animations:^{
+    self->_zoomHost.transform = h ? CGAffineTransformMakeScale(0.982, 0.982) : CGAffineTransformIdentity;
   } completion:nil];
 }
 @end
@@ -332,7 +357,7 @@ UIView *LBNotice(NSString *icon, NSString *title, NSString *body, NSString *_Nul
   t.text = title; t.font = [LBTheme rounded:20 weight:UIFontWeightBold]; t.textColor = LBTheme.ink;
   t.numberOfLines = 0; t.textAlignment = NSTextAlignmentCenter;
   UILabel *b = [UILabel new];
-  b.text = body; b.font = [UIFont systemFontOfSize:15]; b.textColor = LBTheme.muted;
+  b.text = body; b.font = [LBTheme wenkai:15 weight:UIFontWeightRegular]; b.textColor = LBTheme.muted;
   b.numberOfLines = 0; b.textAlignment = NSTextAlignmentCenter;
   NSMutableArray *views = [@[ iv, t, b ] mutableCopy];
   if (button && action) {
@@ -385,14 +410,14 @@ static void LBMaskSwipeViews(UIView *view, NSUInteger depth) {
   for (UIView *sub in view.subviews) {
     if ([NSStringFromClass(sub.class) containsString:@"SwipeActionPullView"]) {
       CGFloat h = sub.bounds.size.height;
+      CGFloat w = MAX(sub.bounds.size.width, 320.0);
       if (h <= 24) continue;
       CAShapeLayer *mask = [sub.layer.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)sub.layer.mask : [CAShapeLayer layer];
-      // Very wide so the strip may keep growing while the finger drags.
-      CGRect band = CGRectMake(0, 6, 4096, h - 12);
+      CGRect band = CGRectMake(0, 6, w + 240.0, h - 12);
       [CATransaction begin];
       [CATransaction setDisableActions:YES];
-      mask.frame = CGRectMake(-2048, 0, 8192, h);
-      mask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectOffset(band, 2048, 0) cornerRadius:MIN(24, (h - 12) / 2)].CGPath;
+      mask.frame = CGRectMake(0, 0, w + 240.0, h);
+      mask.path = [UIBezierPath bezierPathWithRoundedRect:band cornerRadius:MIN(24, (h - 12) / 2)].CGPath;
       sub.layer.mask = mask;
       [CATransaction commit];
     } else if (depth < 3) {
@@ -402,9 +427,5 @@ static void LBMaskSwipeViews(UIView *view, NSUInteger depth) {
 }
 void LBStyleSwipeActions(UITableView *table) {
   __weak UITableView *weakTable = table;
-  // UIKit inserts the action view right after the will-begin callback.
   dispatch_async(dispatch_get_main_queue(), ^{ if (weakTable) LBMaskSwipeViews(weakTable, 0); });
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-    if (weakTable) LBMaskSwipeViews(weakTable, 0);
-  });
 }

@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^openDiagram)(NSString *dataURL, NSUInteger generation);
 @property (nonatomic, copy, nullable) void (^resetDiagram)(void);
 - (void)displayMemo:(NSDictionary *)memo generation:(NSUInteger)generation;
++ (void)prewarmMemoImages:(NSDictionary *)memo generation:(NSUInteger)generation;
++ (void)prewarmMemoEngine;
 - (void)setPageVisible:(BOOL)visible;
 - (void)invalidateContent;
 @end

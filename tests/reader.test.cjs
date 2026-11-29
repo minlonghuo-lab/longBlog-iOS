@@ -7,16 +7,14 @@ const path = require('node:path');
 const {JSDOM} = require('jsdom');
 const root = path.resolve(__dirname, '..');
 const resources = path.join(root, 'resources/Reader');
-// Synthetic records keep default tests independent of personal blog exports.
-const posts = Array.from({length:18}, (_, i) => ({
-  id: i === 1 ? 'FixtureTarget' : (i === 2 ? '2epdE8sgosX8' : `Fixture${i}`),
-  slug: i === 1 ? 'fixture-target' : (i === 2 ? '2epdE8sgosX8' : `fixture-${i}`),
-  title: `合成文章 ${i}`, summary: `合成摘要 ${i}`,
-  contentHtml: '<p><span class="math-tex">$x^2$</span></p>' +
-    '<table><tr><td>合成表格</td></tr></table><pre><code>sample</code></pre>' +
-    '<img src="/trilium-assets/fixture.png">' +
-    (i === 0 ? '<a class="include-note-card" data-note-id="FixtureTarget" href="/blog/fixture-target/">合成关联</a>' : '')
-}));
+const repo = path.resolve(root, '../..');
+function generated(file, variable) {
+  const text = fs.readFileSync(path.join(repo, 'src/data', file), 'utf8');
+  return JSON.parse(text.slice(text.indexOf('= [', text.indexOf('export const ' + variable)) + 2).trim().replace(/;\s*$/, ''));
+}
+const records = generated('trilium-posts.content.generated.ts', 'triliumPostContents');
+const metas = generated('trilium-posts.meta.generated.ts', 'triliumPostMetas');
+const posts = records.map(p => ({...p, slug:metas.find(m => m.id === p.id)?.slug || p.id}));
 function setup(html, extra = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(resources,'index.html'),'utf8'), {url:'https://reader.invalid/index.html',runScripts:'outside-only'});
   for (const file of ['vendor/katex.min.js','reader.js']) dom.window.eval(fs.readFileSync(path.join(resources,file),'utf8'));

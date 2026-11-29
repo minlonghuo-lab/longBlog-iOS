@@ -32,7 +32,7 @@
     _time.textColor = LBTheme.muted;
     [_time setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     _preview = [UILabel new];
-    _preview.font = [UIFont systemFontOfSize:15];
+    _preview.font = [LBTheme wenkai:15 weight:UIFontWeightRegular];
     _preview.textColor = LBTheme.ink;
     _preview.numberOfLines = 2;
     _chip = [UILabel new];
@@ -87,7 +87,7 @@
   NSString *text = [s.last.text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
   _preview.text = mine ? [@"     " stringByAppendingString:text] : text;
   _preview.textColor = mine ? LBTheme.muted : LBTheme.ink;
-  _preview.font = unread ? [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold] : [UIFont systemFontOfSize:15];
+  _preview.font = unread ? [LBTheme wenkai:15 weight:UIFontWeightSemibold] : [LBTheme wenkai:15 weight:UIFontWeightRegular];
   _chip.text = [NSString stringWithFormat:@"%ld 条消息 · %@", (long)s.sequence, LBRemaining(s.expiresAt)];
   _dot.alpha = unread ? 1 : 0;
   if (unread && LBShouldAnimate(YES)) {
@@ -112,6 +112,10 @@
     g.tintColor = unread ? LBTheme.accentSoft : [LBTheme.surface colorWithAlphaComponent:0.35];
     _glass.effect = g;
   }
+  self.isAccessibilityElement = YES;
+  self.accessibilityTraits = UIAccessibilityTraitButton;
+  self.accessibilityLabel = [NSString stringWithFormat:@"%@会话 #%@，%@，%@",
+      unread ? @"未读，" : @"", s.shortId ?: @"", text ?: @"暂无内容", _chip.text ?: @""];
 }
 - (void)setHighlighted:(BOOL)h animated:(BOOL)a {
   // UIKit may repeat the same state while tracking; feedback belongs to edges.
@@ -144,7 +148,7 @@
   NSString *_pendingOpen;
   NSArray<LBSession *> *_displaySessions;
   NSString *_rowsSignature;
-  BOOL _visible, _needsReload, _returnToInitialPage;
+  BOOL _visible, _needsReload, _returnToInitialPage, _swipeActive;
   UIView *_navHeaderView;
   UILabel *_navTitleLabel;
   UIStackView *_navSubtitleStack;
@@ -209,6 +213,7 @@
 
   UIBarButtonItem *gear = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
                                                            style:UIBarButtonItemStylePlain target:self action:@selector(openSettings)];
+  gear.accessibilityLabel = @"连接与设置";
   UIBarButtonItem *archive = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"archivebox"] style:UIBarButtonItemStylePlain target:self action:@selector(openArchive)];
   archive.accessibilityLabel = @"过期留言归档";
   self.navigationItem.rightBarButtonItems = @[ gear, archive ];
@@ -264,7 +269,7 @@
   _emptyTitle.font = [LBTheme rounded:22 weight:UIFontWeightBold];
   _emptyTitle.textColor = LBTheme.ink;
   _emptyBody = [UILabel new];
-  _emptyBody.font = [UIFont systemFontOfSize:15];
+  _emptyBody.font = [LBTheme wenkai:15 weight:UIFontWeightRegular];
   _emptyBody.textColor = LBTheme.muted;
   _emptyBody.numberOfLines = 0;
   _emptyBody.textAlignment = NSTextAlignmentCenter;
@@ -295,6 +300,9 @@
 - (void)buildStatusPill {
   _statusPill = [LBTheme glassWithTint:nil interactive:YES];
   _statusPill.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+  _statusPill.isAccessibilityElement = YES;
+  _statusPill.accessibilityTraits = UIAccessibilityTraitButton;
+  _statusPill.accessibilityHint = @"轻点立即同步留言";
   [self.view addSubview:_statusPill];
   _statusLabel = [UILabel new];
   _statusLabel.font = [LBTheme rounded:13 weight:UIFontWeightSemibold];
@@ -309,7 +317,7 @@
     [_statusPill.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12],
     [_statusPill.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12],
     [_statusPill.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-10],
-    [_statusPill.heightAnchor constraintEqualToConstant:40],
+    [_statusPill.heightAnchor constraintEqualToConstant:44],
     [_statusLabel.leadingAnchor constraintEqualToAnchor:_statusPill.contentView.leadingAnchor constant:18],
     [_statusLabel.trailingAnchor constraintEqualToAnchor:_statusPill.contentView.trailingAnchor constant:-18],
     [_statusLabel.centerYAnchor constraintEqualToAnchor:_statusPill.contentView.centerYAnchor],
@@ -356,6 +364,8 @@
   else status = @"○ 同步中…";
   _statusLabel.text = status;
   _statusLabel.textColor = s.lastError ? UIColor.systemRedColor : LBTheme.ink;
+  _statusPill.accessibilityLabel = status;
+  if (_swipeActive) return;
   NSMutableArray *parts = [NSMutableArray array];
   for (LBSession *session in s.sessions) [parts addObject:[NSString stringWithFormat:@"%@:%ld:%d", session.sessionId, (long)session.sequence, [s isUnread:session]]];
   NSString *signature = [parts componentsJoinedByString:@"|"];
@@ -386,6 +396,18 @@
   a.backgroundColor = LBTheme.accent;
   return [UISwipeActionsConfiguration configurationWithActions:@[ a ]];
 }
+- (void)tableView:(UITableView *)tableView willBeginEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+  _swipeActive = YES;
+  LBStyleSwipeActions(tableView);
+}
+- (void)tableView:(UITableView *)tableView didEndEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+  _swipeActive = NO;
+  __weak typeof(self) weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    typeof(self) self = weakSelf;
+    if (self && !self->_swipeActive) [self reload];
+  });
+}
 - (UIContextMenuConfiguration *)tableView:(UITableView *)t contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)ip point:(CGPoint)point {
   if (ip.row >= (NSInteger)_displaySessions.count) return nil;
   LBSession *s = _displaySessions[ip.row];
@@ -405,6 +427,7 @@
     }]];
     [actions addObject:[UIAction actionWithTitle:@"拷贝会话编号" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
       UIPasteboard.generalPasteboard.string = s.shortId;
+      [[UISelectionFeedbackGenerator new] selectionChanged];
     }]];
     return [UIMenu menuWithChildren:actions];
   }];

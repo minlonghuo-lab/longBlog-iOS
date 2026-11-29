@@ -44,7 +44,7 @@
     
     NSString *summary = item[@"summary"];
     if (summary.length) {
-      NSDictionary *sumAttr = @{ NSFontAttributeName: [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2], NSForegroundColorAttributeName: LBTheme.muted };
+      NSDictionary *sumAttr = @{ NSFontAttributeName: [LBTheme textStyle:UIFontTextStyleCaption2], NSForegroundColorAttributeName: LBTheme.muted };
       [out appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"   %@\n", summary] attributes:sumAttr]];
     }
   }
@@ -71,13 +71,13 @@
 
   _message = [UITextField new];
   _message.text = [NSString stringWithFormat:@"content: 更新 %lu 篇文章发布与下架状态", (unsigned long)_staged.count];
-  _message.font = [UIFont systemFontOfSize:15];
+  _message.font = [LBTheme wenkai:15 weight:UIFontWeightRegular];
   _message.borderStyle = UITextBorderStyleRoundedRect;
   _message.clearButtonMode = UITextFieldViewModeWhileEditing;
 
   UILabel *note = [UILabel new];
   note.text = @"提交到 main 后 EdgeOne 会自动重新构建并部署，通常 1～3 分钟上线全站。";
-  note.font = [UIFont systemFontOfSize:12];
+  note.font = [LBTheme wenkai:12 weight:UIFontWeightRegular];
   note.textColor = LBTheme.muted;
   note.numberOfLines = 0;
 
@@ -148,12 +148,12 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     formatter = [NSDateFormatter new];
     formatter.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
     formatter.calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+    formatter.timeZone = NSTimeZone.localTimeZone; // auto-updating
     formatter.dateFormat = @"yyyy-MM-dd";
   });
-  formatter.timeZone = NSTimeZone.localTimeZone;
   return [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:milliseconds / 1000.0]];
 }
-@interface LBPostsViewController () <UITableViewDataSource, UITableViewDelegate, UISearchResultsUpdating, UISearchControllerDelegate, UIDocumentPickerDelegate>
+@interface LBPostsViewController () <UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UISearchResultsUpdating, UISearchControllerDelegate, UIDocumentPickerDelegate>
 @end
 
 @implementation LBPostsViewController {
@@ -188,14 +188,19 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   UIBarButtonItem *_reviewItem;
   UIBarButtonItem *_revertItem;
   NSArray *_rowSignatures; // per visible row: item + badge state, for in-place updates
+  NSMutableDictionary<NSString *, NSNumber *> *_rowHeights;
+  NSString *_lastMenuFilterMode;
   BOOL _swipeActive;       // a row's swipe actions are open or closing
   BOOL _pendingReload;     // data arrived during a swipe; apply once it ends
+  BOOL _openingDetail;     // prevents overlapping push/pop zoom transitions
 }
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.title = @"文章";
   _filterMode = @"ALL";
+  _rowHeights = [NSMutableDictionary dictionary];
   _table = LBGlassTable(self, self);
+  _table.prefetchDataSource = self;
   UIRefreshControl *rc = [UIRefreshControl new];
   [rc addTarget:self action:@selector(pull:) forControlEvents:UIControlEventValueChanged];
   _table.refreshControl = rc;
@@ -240,7 +245,9 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   _composeItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.pencil"] style:UIBarButtonItemStyleProminent target:self action:@selector(composePost)];
   _composeItem.accessibilityLabel = @"新建文章";
   _filterItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease"] menu:[self filterMenu]];
+  _filterItem.accessibilityLabel = @"筛选与目录菜单";
   _reviewItem = [[UIBarButtonItem alloc] initWithTitle:@"保存预览" style:UIBarButtonItemStyleProminent target:self action:@selector(reviewStaged)];
+  _reviewItem.accessibilityHint = @"查看变更摘要并提交部署";
   _revertItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.uturn.backward"] style:UIBarButtonItemStylePlain target:self action:@selector(promptRevertStaged)];
   _revertItem.accessibilityLabel = @"撤销所有未提交操作";
   [self updateRightBarButtons:NO];
@@ -265,35 +272,43 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 
 - (UIMenu *)filterMenu {
   __weak typeof(self) weakSelf = self;
+  NSString *mode = _filterMode ?: @"ALL";
   UIAction *all = [UIAction actionWithTitle:@"全部文章" image:[UIImage systemImageNamed:@"doc.richtext"] identifier:nil handler:^(UIAction *a) {
     typeof(self) strongSelf = weakSelf;
     if (!strongSelf) return;
     strongSelf->_filterMode = @"ALL";
     [strongSelf reload];
   }];
+  all.state = [mode isEqualToString:@"ALL"] ? UIMenuElementStateOn : UIMenuElementStateOff;
   UIAction *pub = [UIAction actionWithTitle:@"仅已发布" image:[UIImage systemImageNamed:@"checkmark.circle"] identifier:nil handler:^(UIAction *a) {
     typeof(self) strongSelf = weakSelf;
     if (!strongSelf) return;
     strongSelf->_filterMode = @"PUBLISHED";
     [strongSelf reload];
   }];
+  pub.state = [mode isEqualToString:@"PUBLISHED"] ? UIMenuElementStateOn : UIMenuElementStateOff;
   UIAction *draft = [UIAction actionWithTitle:@"草稿箱" image:[UIImage systemImageNamed:@"archivebox"] identifier:nil handler:^(UIAction *a) {
     typeof(self) strongSelf = weakSelf;
     if (!strongSelf) return;
     strongSelf->_filterMode = @"DRAFT";
     [strongSelf reload];
   }];
-  UIAction *folder = [UIAction actionWithTitle:@"选择文章目录" image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(UIAction *a) {
+  draft.state = [mode isEqualToString:@"DRAFT"] ? UIMenuElementStateOn : UIMenuElementStateOff;
+  UIAction *folder = [UIAction actionWithTitle:@"选择文章目录…" image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(UIAction *a) {
     [weakSelf chooseFolder];
   }];
-  UIAction *forceSync = [UIAction actionWithTitle:@"云端强制覆盖" image:[UIImage systemImageNamed:@"arrow.triangle.2.circlepath.circle"] identifier:nil handler:^(UIAction *a) {
+  UIAction *forceSync = [UIAction actionWithTitle:@"云端强制覆盖…" image:[UIImage systemImageNamed:@"arrow.triangle.2.circlepath.circle"] identifier:nil handler:^(UIAction *a) {
     [weakSelf promptForceSyncArticles];
   }];
-  UIAction *conn = [UIAction actionWithTitle:@"连接与设置" image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a) {
+  forceSync.attributes = UIMenuElementAttributesDestructive;
+  UIAction *conn = [UIAction actionWithTitle:@"连接与设置…" image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a) {
     LBPresentSettings(weakSelf);
   }];
 
-  return [UIMenu menuWithChildren:@[ all, pub, draft, folder, forceSync, conn ]];
+  UIMenu *filterGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ all, pub, draft ]];
+  UIMenu *manageGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ folder, conn ]];
+  UIMenu *dangerGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ forceSync ]];
+  return [UIMenu menuWithChildren:@[ filterGroup, manageGroup, dangerGroup ]];
 }
 
 - (BOOL)organizeArticleFolder {
@@ -321,6 +336,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   NSError *err = nil;
   BOOL ok = [LBMdStore.shared setFolderURL:url error:&err];
   if (ok) {
+    [LBPostReaderViewController invalidatePrewarmedCache];
     if (![self organizeArticleFolder]) return;
     [self syncArticles:nil];
   } else {
@@ -345,6 +361,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     return;
   }
   _articlesDirty = YES;
+  [LBPostReaderViewController invalidatePrewarmedCache];
   if (_syncingArticles || _articleOperation || !_visible || _articleLoadScheduled) return;
   _articleLoadScheduled = YES;
   NSUInteger generation = ++_articleLoadGeneration;
@@ -558,8 +575,16 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
   _visible = YES;
-  if (_articlesDirty || !_articles) [self loadArticles]; else [self reload];
-  [self updateArticleFeedback];
+  _openingDetail = NO;
+  for (UITableViewCell *cell in _table.visibleCells) {
+    if ([cell isKindOfClass:LBCardCell.class]) [(LBCardCell *)cell prepareForZoomTransition];
+  }
+  if (_articlesDirty || !_articles) {
+    [self loadArticles];
+    [self updateArticleFeedback];
+  } else if (_pendingReload || !_renderKey) {
+    [self reload];
+  }
 }
 - (void)viewWillDisappear:(BOOL)animated {
   [super viewWillDisappear:animated];
@@ -652,6 +677,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     [weakSelf loadArticles];
   }];
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:rev];
+  nav.sheetPresentationController.prefersGrabberVisible = YES;
   [self presentViewController:nav animated:YES completion:nil];
 }
 
@@ -660,6 +686,10 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   _stagedDict = [NSMutableDictionary dictionary];
   for (NSDictionary *s in _stagedArticles) {
     if (s[@"id"]) _stagedDict[s[@"id"]] = s[@"action"];
+  }
+  if (![_lastMenuFilterMode isEqualToString:_filterMode ?: @"ALL"]) {
+    _lastMenuFilterMode = [_filterMode ?: @"ALL" copy];
+    _filterItem.menu = [self filterMenu];
   }
   [self updateRightBarButtons:YES];
   [self updateArticleFeedback];
@@ -727,6 +757,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   }
   _table.backgroundView = _notice;
   [_table reloadData];
+  if (_items.count) [LBPostReaderViewController prewarmArticles:_items];
   if (!_table.isTracking && !_table.isDragging && !_table.isDecelerating) {
     CGFloat targetTop = -_table.adjustedContentInset.top;
     if (_table.contentOffset.y > targetTop && _table.contentOffset.y < targetTop + 100) {
@@ -735,6 +766,44 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   }
 }
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return _items.count; }
+- (CGFloat)tableView:(UITableView *)t estimatedHeightForRowAtIndexPath:(NSIndexPath *)ip {
+  (void)t;
+  if (ip.row < (NSInteger)_items.count) {
+    NSString *key = _items[ip.row][@"id"];
+    NSNumber *cached = key.length ? _rowHeights[key] : nil;
+    if (cached && cached.doubleValue > 44.0) return cached.doubleValue;
+  }
+  return 136.0;
+}
+- (void)tableView:(UITableView *)t willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+  (void)t;
+  if (ip.row < (NSInteger)_items.count) {
+    NSString *key = _items[ip.row][@"id"];
+    if (key.length && cell.frame.size.height > 44.0) _rowHeights[key] = @(cell.frame.size.height);
+  }
+}
+- (void)tableView:(UITableView *)t prefetchRowsAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths {
+  (void)t;
+  NSMutableArray<NSDictionary *> *batch = [NSMutableArray arrayWithCapacity:indexPaths.count];
+  for (NSIndexPath *ip in indexPaths) {
+    if (ip.row >= 0 && ip.row < (NSInteger)_items.count) [batch addObject:_items[ip.row]];
+  }
+  if (batch.count) [LBPostReaderViewController prewarmBodyOnly:batch];
+}
+- (void)prewarmTopVisibleArticle {
+  NSIndexPath *first = _table.indexPathsForVisibleRows.firstObject;
+  if (first && first.row >= 0 && first.row < (NSInteger)_items.count) {
+    [LBPostReaderViewController prewarmPost:_items[first.row]];
+  }
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+  (void)scrollView;
+  [self prewarmTopVisibleArticle];
+}
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+  (void)scrollView;
+  if (!decelerate) [self prewarmTopVisibleArticle];
+}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
   LBCardCell *c = [t dequeueReusableCellWithIdentifier:@"card" forIndexPath:ip];
   [c resetCardContent]; // reconfigure hands back the live cell without prepareForReuse
@@ -826,6 +895,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     [self presentViewController:nav animated:YES completion:nil];
     done(YES);
   }];
+  edit.image = [UIImage systemImageNamed:@"square.and.pencil"];
   edit.backgroundColor = LBTheme.accent;
   [actions addObject:edit];
 
@@ -862,6 +932,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     // returns and the row updates in place once the swipe has closed.
     [self loadArticles];
   }];
+  transition.image = [UIImage systemImageNamed:(isStagedUnpublish || isStagedPublish) ? @"arrow.uturn.backward" : (published ? @"archivebox" : @"paperplane")];
   transition.backgroundColor = actionColor;
   [actions addObject:transition];
 
@@ -878,11 +949,77 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     }]];
     [self presentViewController:a animated:YES completion:nil];
   }];
+  del.image = [UIImage systemImageNamed:@"trash"];
   if (!published) [actions addObject:del];
 
   UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:actions];
   cfg.performsFirstActionWithFullSwipe = NO;
   return cfg;
+}
+
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)ip point:(CGPoint)point {
+  if (ip.row >= (NSInteger)_items.count) return nil;
+  NSDictionary *p = _items[ip.row];
+  NSString *noteId = p[@"id"];
+  if (!noteId.length || _syncingArticles || _articleOperation) return nil;
+  BOOL published = [p[@"publish"] boolValue];
+  NSString *stagedOp = _stagedDict[noteId];
+  BOOL isStagedUnpublish = [stagedOp isEqualToString:@"unpublish"];
+  BOOL isStagedPublish = [stagedOp isEqualToString:@"publish"];
+  NSString *title = [p[@"title"] isKindOfClass:NSString.class] && [p[@"title"] length] ? p[@"title"] : (p[@"slug"] ?: @"未命名文章");
+  __weak typeof(self) weakSelf = self;
+  return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) {
+    typeof(self) self = weakSelf;
+    if (!self) return nil;
+    UIAction *read = [UIAction actionWithTitle:@"阅读文章" image:[UIImage systemImageNamed:@"book"] identifier:nil handler:^(UIAction *a) {
+      [self openPost:p];
+    }];
+    UIAction *edit = [UIAction actionWithTitle:@"编辑文章" image:[UIImage systemImageNamed:@"square.and.pencil"] identifier:nil handler:^(UIAction *a) {
+      if (self->_syncingArticles || self->_articleOperation) return;
+      NSDictionary *full = [LBMdStore.shared loadArticle:noteId] ?: p;
+      LBPostEditor *editor = [[LBPostEditor alloc] initWithPost:full saved:^(NSDictionary *savedPost) { [self loadArticles]; }];
+      LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:editor];
+      [self presentViewController:nav animated:YES completion:nil];
+    }];
+    NSString *stageTitle = isStagedUnpublish ? @"撤回下架" : (isStagedPublish ? @"撤回发布" : (published ? @"下架文章" : @"发布文章"));
+    NSString *stageIcon = (isStagedUnpublish || isStagedPublish) ? @"arrow.uturn.backward" : (published ? @"archivebox" : @"paperplane");
+    UIAction *stage = [UIAction actionWithTitle:stageTitle image:[UIImage systemImageNamed:stageIcon] identifier:nil handler:^(UIAction *a) {
+      NSDictionary *current = [LBMdStore.shared loadArticle:noteId];
+      if (self->_syncingArticles || self->_articleOperation || !current ||
+          [current[@"publish"] boolValue] != published ||
+          ![(self->_stagedDict[noteId] ?: @"") isEqualToString:(stagedOp ?: @"")]) return;
+      NSError *err = nil;
+      BOOL ok = (isStagedUnpublish || (!isStagedPublish && !published))
+          ? [LBMdStore.shared stagePublishArticle:noteId error:&err]
+          : [LBMdStore.shared stageUnpublishArticle:noteId error:&err];
+      if (!ok) {
+        [self showArticleError:err ?: [NSError errorWithDomain:@"LBContent" code:500 userInfo:@{NSLocalizedDescriptionKey:@"本地暂存失败，文章未改动"}]];
+        return;
+      }
+      [[UISelectionFeedbackGenerator new] selectionChanged];
+      [self loadArticles];
+    }];
+    UIAction *copyTitle = [UIAction actionWithTitle:@"拷贝标题" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
+      UIPasteboard.generalPasteboard.string = title;
+      [[UISelectionFeedbackGenerator new] selectionChanged];
+    }];
+    UIMenu *openGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ read, edit ]];
+    UIMenu *actGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ stage, copyTitle ]];
+    if (published) return [UIMenu menuWithChildren:@[ openGroup, actGroup ]];
+    UIAction *del = [UIAction actionWithTitle:@"删除草稿…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
+      UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"删除草稿？" message:@"将从本地目录删除该草稿文件。" preferredStyle:UIAlertControllerStyleAlert];
+      [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+      [confirm addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
+        NSDictionary *current = [LBMdStore.shared loadArticle:noteId];
+        if (self->_syncingArticles || self->_articleOperation || !current || [current[@"publish"] boolValue]) return;
+        [self deletePost:noteId done:^(BOOL ok) { [self loadArticles]; }];
+      }]];
+      [self presentViewController:confirm animated:YES completion:nil];
+    }];
+    del.attributes = UIMenuElementAttributesDestructive;
+    UIMenu *dangerGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ del ]];
+    return [UIMenu menuWithChildren:@[ openGroup, actGroup, dangerGroup ]];
+  }];
 }
 
 - (BOOL)swipeStillShowing {
@@ -913,12 +1050,90 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   else [LBMdStore.shared publishArticle:noteId done:finished];
 }
 
+- (BOOL)canNavigateToDetail {
+  UINavigationController *nav = self.navigationController;
+  if (!nav || nav.topViewController != self || nav.transitionCoordinator != nil) return NO;
+  if (self.presentedViewController != nil || _openingDetail || _swipeActive) return NO;
+  return YES;
+}
+
+- (void)openPost:(NSDictionary *)p {
+  if (![self canNavigateToDetail]) return;
+  _openingDetail = YES;
+  NSString *postId = [p[@"id"] isKindOfClass:NSString.class] ? p[@"id"] : nil;
+  if (postId.length) {
+    NSInteger currentIdx = [_items indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
+      (void)i; (void)stop;
+      return [row[@"id"] isEqual:postId];
+    }];
+    if (currentIdx != NSNotFound) {
+      LBCardCell *cell = (LBCardCell *)[_table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:currentIdx inSection:0]];
+      if ([cell isKindOfClass:LBCardCell.class]) [cell prepareForZoomTransition];
+    }
+  }
+  LBPostReaderViewController *reader = [[LBPostReaderViewController alloc] initWithPost:p];
+  if (!UIAccessibilityIsReduceMotionEnabled() && postId.length) {
+    __weak typeof(self) weakSelf = self;
+    UIZoomTransitionOptions *opts = [UIZoomTransitionOptions new];
+    // Avoid stacking a second full-screen Gaussian blur on top of Liquid Glass + aurora
+    // during 120Hz zoom open/return; destination already shares the warm aurora surface.
+    opts.dimmingVisualEffect = nil;
+    opts.dimmingColor = [LBTheme.paper colorWithAlphaComponent:0.18];
+    opts.interactiveDismissShouldBegin = ^BOOL(UIZoomTransitionInteractionContext *ctx) {
+      if (!ctx.willBegin) return NO;
+      CGFloat dx = ctx.velocity.dx;
+      CGFloat ady = fabs(ctx.velocity.dy);
+      if (ctx.location.x <= 44.0) return dx >= 0 && dx + 20.0 >= ady;
+      return dx > 80.0 && dx > ady * 1.35;
+    };
+    reader.preferredTransition = [UIViewControllerTransition zoomWithOptions:opts sourceViewProvider:^UIView *(UIZoomTransitionSourceViewProviderContext *ctx) {
+      (void)ctx;
+      typeof(self) owner = weakSelf;
+      if (!owner) return nil;
+      NSInteger idx = [owner->_items indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
+        (void)i; (void)stop;
+        return [row[@"id"] isEqual:postId];
+      }];
+      if (idx == NSNotFound) return nil;
+      LBCardCell *cell = (LBCardCell *)[owner->_table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:idx inSection:0]];
+      return [cell isKindOfClass:LBCardCell.class] ? cell.zoomSourceView : nil;
+    }];
+  }
+  [self.navigationController pushViewController:reader animated:YES];
+  __weak typeof(self) weakOwner = self;
+  id<UIViewControllerTransitionCoordinator> coord = self.navigationController.transitionCoordinator;
+  if (coord) {
+    [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+      (void)ctx;
+      typeof(self) strongOwner = weakOwner;
+      if (strongOwner) strongOwner->_openingDetail = NO;
+    }];
+  } else {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      typeof(self) strongOwner = weakOwner;
+      if (strongOwner) strongOwner->_openingDetail = NO;
+    });
+  }
+}
+
+- (BOOL)tableView:(UITableView *)t shouldHighlightRowAtIndexPath:(NSIndexPath *)ip {
+  (void)t;
+  if (![self canNavigateToDetail]) return NO;
+  if (ip.row < (NSInteger)_items.count) {
+    // Speculatively pre-render the touched article on finger-down (~100ms before
+    // finger-up) so Frame 1 of the zoom transition already shows full formatted text.
+    [LBPostReaderViewController prewarmPost:_items[ip.row]];
+  }
+  return YES;
+}
+
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
-  if (ip.row >= (NSInteger)_items.count) return;
+  [t deselectRowAtIndexPath:ip animated:NO];
+  if (![self canNavigateToDetail] || ip.row >= (NSInteger)_items.count) return;
   NSDictionary *p = _items[ip.row];
   // Avoid synchronously loading the full article on the main thread; the reader's
   // initializer and background loader already do that cleanly.
-  [self.navigationController pushViewController:[[LBPostReaderViewController alloc] initWithPost:p] animated:YES];
+  [self openPost:p];
 }
 @end
 
@@ -1083,7 +1298,10 @@ static NSString *plain(NSString *md) {
   NSString *text = _items[ip.row][@"content"];
   return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray *s) {
     return [UIMenu menuWithChildren:@[ [UIAction actionWithTitle:@"拷贝文字" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
-                                                          handler:^(UIAction *a) { UIPasteboard.generalPasteboard.string = text; }] ]];
+                                                          handler:^(UIAction *a) {
+                                                            UIPasteboard.generalPasteboard.string = text;
+                                                            [[UISelectionFeedbackGenerator new] selectionChanged];
+                                                          }] ]];
   }];
 }
 @end

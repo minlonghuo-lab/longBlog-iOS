@@ -1,5 +1,8 @@
 /* Native glass owns the frame and padding; this document never scrolls vertically. */
-html,body{background:transparent!important;min-width:0;width:100%;max-width:100%;overflow-x:hidden;overflow-y:hidden}
+:root{color-scheme:light dark;--paper:#faf7f1;--ink:#302b25;--muted:#80766a;--accent:#98583e;--line:#e4dccf;--code:#f1ebe1;--surface:#fffaf4}
+@media(prefers-color-scheme:dark){:root{--paper:#1e1c19;--ink:#efe8dc;--muted:#b6ab9c;--accent:#d5a182;--line:#494238;--code:#2b2823;--surface:#28241f}}
+html,body{background:transparent!important;min-width:0;width:100%;max-width:100%;overflow-x:hidden;overflow-y:hidden;font-family:"LXGW WenKai Screen","LXGW WenKai","Kaiti SC","STKaiti",sans-serif}
+#content,#content h1,#content h2,#content h3,#content h4,#content h5,#content h6,#content p,#content li,#content blockquote,#content pre,#content code,button{font-family:"LXGW WenKai Screen","LXGW WenKai","Kaiti SC","STKaiti",sans-serif}
 #reader{width:100%;max-width:none;min-width:0;padding:0!important;margin:0;display:flow-root}
 #title,#meta,#status:empty{display:none}
 #content{min-width:0;max-width:100%;overflow-wrap:anywhere;display:flow-root}

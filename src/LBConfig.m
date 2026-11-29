@@ -31,7 +31,7 @@
   _text = [UITextView new];
   _text.translatesAutoresizingMaskIntoConstraints = NO;
   _text.backgroundColor = UIColor.clearColor;
-  _text.font = [UIFont systemFontOfSize:17];
+  _text.font = [LBTheme wenkai:17 weight:UIFontWeightRegular];
   _text.textColor = LBTheme.ink;
   _text.text = [_file valueFor:_key] ?: @"";
   _text.delegate = self;
@@ -42,7 +42,7 @@
   [g.contentView addSubview:_text];
   UILabel *help = [UILabel new];
   help.text = _help.length ? _help : @"修改后点“完成”，回到配置页统一预览并提交。";
-  help.font = [UIFont systemFontOfSize:13];
+  help.font = [LBTheme wenkai:13 weight:UIFontWeightRegular];
   help.textColor = LBTheme.muted;
   help.numberOfLines = 0;
   _error = [UILabel new];
@@ -141,12 +141,12 @@
   [g.contentView addSubview:diff];
   _message = [UITextField new];
   _message.text = @"chore: 通过站长 App 更新站点配置";
-  _message.font = [UIFont systemFontOfSize:15];
+  _message.font = [LBTheme wenkai:15 weight:UIFontWeightRegular];
   _message.borderStyle = UITextBorderStyleRoundedRect;
   _message.clearButtonMode = UITextFieldViewModeWhileEditing;
   UILabel *note = [UILabel new];
   note.text = @"提交到 main 后 EdgeOne 会自动重新构建，通常 1～3 分钟上线，可在仪表盘查看进度。";
-  note.font = [UIFont systemFontOfSize:12];
+  note.font = [LBTheme wenkai:12 weight:UIFontWeightRegular];
   note.textColor = LBTheme.muted;
   note.numberOfLines = 0;
   UIButtonConfiguration *bc = [UIButtonConfiguration prominentGlassButtonConfiguration];
@@ -299,8 +299,10 @@
   _table.refreshControl = rc;
   if (_selectedSection) { [self rebuild]; return; } // root alone observes/syncs/reviews
   _review = [[UIBarButtonItem alloc] initWithTitle:@"保存预览" style:UIBarButtonItemStyleProminent target:self action:@selector(review)];
+  _review.accessibilityHint = @"查看 .env 差异并提交部署";
   _revert = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.uturn.backward"] style:UIBarButtonItemStylePlain
                                             target:self action:@selector(revert)];
+  _revert.accessibilityLabel = @"放弃未提交修改";
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dataChanged) name:LBSiteDataDidChange object:nil];
   [self dataChanged];
   if (!LBSiteData.shared.envText && LBGitHub.shared.configured) [LBSiteData.shared refreshEnv:nil];
@@ -348,6 +350,7 @@
     if (dirty) {
       UIBarButtonItem *rev = [[UIBarButtonItem alloc] initWithTitle:@"保存预览" style:UIBarButtonItemStyleProminent target:self action:@selector(subReview)];
       UIBarButtonItem *undo = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.uturn.backward"] style:UIBarButtonItemStylePlain target:self action:@selector(subRevert)];
+      undo.accessibilityLabel = @"放弃未提交修改";
       self.navigationItem.rightBarButtonItems = @[ rev, undo ];
     } else {
       self.navigationItem.rightBarButtonItems = @[];
@@ -439,6 +442,7 @@
     [s rebuild];
   }];
   UINavigationController *n = [[LBNavigationController alloc] initWithRootViewController:r];
+  n.sheetPresentationController.prefersGrabberVisible = YES;
   [self presentViewController:n animated:YES completion:nil];
 }
 
@@ -476,7 +480,7 @@
       : [NSString stringWithFormat:@"%lu 项设置", (unsigned long)count];
   c.bodyLabel.text = labels.count ? [labels componentsJoinedByString:@" · "] : (friends ? @"友链展示与管理" : nil);
   c.bodyLabel.numberOfLines = 2;
-  c.bodyLabel.font = [UIFont systemFontOfSize:13];
+  c.bodyLabel.font = [LBTheme wenkai:13 weight:UIFontWeightRegular];
   c.bodyLabel.textColor = LBTheme.muted;
   UIImageView *arrow = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
   arrow.tintColor = LBTheme.muted;
@@ -502,11 +506,12 @@
     c.titleLabel.text = [LBEnvFile labelFor:key];
     c.titleLabel.font = [LBTheme rounded:15 weight:UIFontWeightSemibold];
     c.metaLabel.text = key;
-    c.metaLabel.font = [LBTheme mono:10 weight:UIFontWeightRegular];
+    c.metaLabel.font = [LBTheme mono:11 weight:UIFontWeightRegular];
     if ([LBEnvFile isBoolean:key]) {
       UISwitch *sw = [UISwitch new];
       sw.on = ![[v lowercaseString] isEqualToString:@"false"];
       sw.onTintColor = LBTheme.accent;
+      sw.accessibilityLabel = [LBEnvFile labelFor:key];
       __weak typeof(self) w = self;
       [sw addAction:[UIAction actionWithHandler:^(UIAction *a) {
         UISwitch *sender = (UISwitch *)a.sender;
@@ -530,7 +535,7 @@
     c.titleLabel.text = @"＋ 添加友链";
     c.titleLabel.textColor = LBTheme.accent;
     c.metaLabel.text = @"新友链默认不展示，填好名称和链接后再打开“启用”";
-    c.metaLabel.font = [UIFont systemFontOfSize:12];
+    c.metaLabel.font = [LBTheme wenkai:12 weight:UIFontWeightRegular];
     c.bodyLabel.text = nil;
     [c finishConfiguration];
     return c;
@@ -588,13 +593,13 @@
     vc.image = [UIImage systemImageNamed:@"arrow.up.right" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold]];
     vc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     __weak typeof(self) weakOwner = self;
-    UIButton *visit = [UIButton buttonWithConfiguration:vc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+    UIButton *visit = [LBHitButton buttonWithConfiguration:vc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
       NSURL *link = [NSURL URLWithString:friendURL];
       if (link) LBOpenURL(weakOwner, link);
     }]];
     [visit.widthAnchor constraintEqualToConstant:28].active = YES;
     [visit.heightAnchor constraintEqualToConstant:28].active = YES;
-    visit.accessibilityLabel = @"访问友链网站";
+    visit.accessibilityLabel = name.length ? [@"访问友链网站：" stringByAppendingString:name] : @"访问友链网站";
     [trailing addArrangedSubview:visit];
   }
   c.trailingView = trailing;
@@ -660,5 +665,42 @@
   [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
   a.popoverPresentationController.sourceView = cell;
   [self presentViewController:a animated:YES completion:nil];
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)t contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)ip point:(CGPoint)point {
+  if (!_selectedSection || ip.section >= (NSInteger)_sections.count) return nil;
+  NSArray *keys = _sections[ip.section][@"keys"];
+  if (ip.row >= (NSInteger)keys.count) return nil;
+  NSString *key = keys[ip.row][@"key"];
+  NSString *value = [[self file] valueFor:key] ?: @"";
+  NSString *before = [[LBEnvFile parse:[self baseline]] valueFor:key];
+  BOOL isModified = [self changedMark:key] != nil;
+  __weak typeof(self) weakSelf = self;
+  return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) {
+    NSMutableArray *items = [NSMutableArray array];
+    [items addObject:[UIAction actionWithTitle:@"拷贝配置键名" image:[UIImage systemImageNamed:@"tag"] identifier:nil handler:^(UIAction *a) {
+      UIPasteboard.generalPasteboard.string = key;
+      [[UISelectionFeedbackGenerator new] selectionChanged];
+    }]];
+    if (value.length) {
+      [items addObject:[UIAction actionWithTitle:@"拷贝当前值" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
+        UIPasteboard.generalPasteboard.string = value;
+        [[UISelectionFeedbackGenerator new] selectionChanged];
+      }]];
+    }
+    if (isModified) {
+      UIAction *restore = [UIAction actionWithTitle:@"还原此项修改" image:[UIImage systemImageNamed:@"arrow.uturn.backward"] identifier:nil handler:^(UIAction *a) {
+        typeof(self) owner = weakSelf;
+        if (!owner) return;
+        [[owner file] updateValue:before ?: @"" forKey:key];
+        [owner draftChanged];
+        [[UISelectionFeedbackGenerator new] selectionChanged];
+      }];
+      restore.attributes = UIMenuElementAttributesDestructive;
+      UIMenu *copyGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:items];
+      UIMenu *restoreGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ restore ]];
+      return [UIMenu menuWithChildren:@[ copyGroup, restoreGroup ]];
+    }
+    return [UIMenu menuWithChildren:items];
+  }];
 }
 @end

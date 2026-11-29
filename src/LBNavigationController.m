@@ -1,4 +1,5 @@
 #import "LBNavigationController.h"
+#import "LB.h"
 
 // UIKit owns the title, native bar background, scroll-edge transition and
 // overlap blur. No additional visual-effect view, mask, offset observer or tint.
@@ -10,6 +11,11 @@
   UINavigationBarAppearance *standard = [UINavigationBarAppearance new];
   [standard configureWithDefaultBackground];
   standard.shadowColor = UIColor.clearColor;
+  standard.titleTextAttributes = @{ NSFontAttributeName: [LBTheme wenkai:17 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: LBTheme.ink };
+  standard.largeTitleTextAttributes = @{ NSFontAttributeName: [LBTheme wenkai:28 weight:UIFontWeightBold], NSForegroundColorAttributeName: LBTheme.ink };
+  NSDictionary *btnAttrs = @{ NSFontAttributeName: [LBTheme wenkai:16 weight:UIFontWeightRegular] };
+  standard.buttonAppearance.normal.titleTextAttributes = btnAttrs;
+  standard.prominentButtonAppearance.normal.titleTextAttributes = @{ NSFontAttributeName: [LBTheme wenkai:16 weight:UIFontWeightSemibold] };
   self.navigationBar.standardAppearance = standard;
   self.navigationBar.compactAppearance = standard;
   // Leave scroll-edge selection to UIKit rather than installing a second

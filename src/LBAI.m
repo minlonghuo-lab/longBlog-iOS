@@ -365,7 +365,7 @@ static size_t LBAINextLineBreak(const uint8_t *bytes, size_t length, size_t star
   _status.numberOfLines = 0;
 
   _text = [UITextView new];
-  _text.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+  _text.font = [LBTheme textStyle:UIFontTextStyleBody];
   _text.adjustsFontForContentSizeCategory = YES;
   _text.textColor = LBTheme.ink;
   _text.tintColor = LBTheme.accent;

@@ -8,6 +8,13 @@ extern NSString *const LBDefaultAPIBase;
 extern NSString *const LBRefreshTaskID;
 extern NSString *const LBSyncDidChange;        // posted on main queue after every sync
 extern NSString *const LBOpenSessionRequest;   // userInfo[@"sessionId"]
+extern NSString *const LBAppearanceDidChange;  // posted on main queue when light/dark/system mode changes
+
+typedef NS_ENUM(NSInteger, LBAppearanceMode) {
+  LBAppearanceSystem = 0,
+  LBAppearanceLight = 1,
+  LBAppearanceDark = 2,
+};
 
 #pragma mark - Theme (blog palette: paper + terracotta)
 @interface LBTheme : NSObject
@@ -19,6 +26,14 @@ extern NSString *const LBOpenSessionRequest;   // userInfo[@"sessionId"]
 + (UIColor *)muted;
 + (UIFont *)mono:(CGFloat)size weight:(UIFontWeight)w;
 + (UIFont *)rounded:(CGFloat)size weight:(UIFontWeight)w;
++ (UIFont *)wenkai:(CGFloat)size weight:(UIFontWeight)w;
++ (UIFont *)textStyle:(UIFontTextStyle)style;
++ (void)registerAppFonts;
++ (LBAppearanceMode)appearanceMode;
++ (void)setAppearanceMode:(LBAppearanceMode)mode;
++ (UIUserInterfaceStyle)resolvedInterfaceStyle;
++ (void)applyAppearanceToWindow:(nullable UIWindow *)window;
++ (void)applyAppearanceToAllWindows;
 /// Stable warm gradient per session, so avatars stay recognisable.
 + (NSArray *)gradientForSession:(NSString *)sid;
 + (UIVisualEffectView *)glassWithTint:(nullable UIColor *)tint interactive:(BOOL)interactive;
@@ -30,6 +45,11 @@ extern NSString *const LBOpenSessionRequest;   // userInfo[@"sessionId"]
 
 @interface LBAvatarView : UIView
 - (void)setSession:(NSString *)sid;
+@end
+
+/// Button that guarantees at least a 44x44 pt touch hit region per Apple HIG,
+/// even when its visual pill/icon bounds are more compact.
+@interface LBHitButton : UIButton
 @end
 
 #pragma mark - Data
@@ -226,6 +246,8 @@ extern NSString *const LBSiteDataDidChange;
 @property (nonatomic, readonly) UIStackView *extraStack;   // thumbnails / chips
 @property (nonatomic, readonly) UIStackView *mediaStack;   // thumbnail grid / media host
 @property (nonatomic, strong, nullable) UIView *trailingView;
+@property (nonatomic, readonly) UIView *zoomSourceView;    // Liquid Glass card for iOS 26 zoom transitions
+- (void)prepareForZoomTransition;
 - (void)setCardTint:(nullable UIColor *)tint;
 - (void)finishConfiguration; // Set arranged-view visibility BEFORE automatic row sizing.
 - (void)resetCardContent;    // Clear content before an in-place reconfigure.

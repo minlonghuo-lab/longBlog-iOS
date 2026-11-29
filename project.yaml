@@ -2,16 +2,17 @@
 name: LongBlogInbox
 display_name: longBlog
 bundle_id: com.huowenlong.longblog.inbox
-version: "1.0.1"
-build: "2"
+version: "2.15.8"
+build: "56"
 min_ios: "26.0"
 sdk: ~/.ios-sdk/iPhoneOS26.5.sdk
 sources: [src/*.m]
-frameworks: [UIKit, Foundation, CoreGraphics, QuartzCore, Security, UserNotifications, BackgroundTasks, WebKit, ImageIO, PhotosUI, UniformTypeIdentifiers, QuickLook, AVFoundation, AVKit, CoreMedia, MediaPlayer, Symbols]
+frameworks: [UIKit, Foundation, CoreGraphics, CoreText, QuartzCore, Security, UserNotifications, BackgroundTasks, WebKit, ImageIO, PhotosUI, UniformTypeIdentifiers, QuickLook, AVFoundation, AVKit, CoreMedia, MediaPlayer, Symbols, Network]
 cflags: [-Wall, -Wextra, -Werror, -Wno-unused-parameter, -Wno-nullability-completeness]
-resources: [resources/*.png, resources/Reader]
+resources: [resources/*.png, resources/Reader, resources/Fonts]
 info:
   UILaunchScreen: {}
+  UIAppFonts: [Fonts/LXGWWenKaiLite-Regular.ttf, Fonts/LXGWWenKaiLite-Medium.ttf]
   UIApplicationSceneManifest:
     UIApplicationSupportsMultipleScenes: false
     UISceneConfigurations:
@@ -22,6 +23,7 @@ info:
   BGTaskSchedulerPermittedIdentifiers: [com.huowenlong.longblog.inbox.refresh]
   CFBundleIcons:
     CFBundlePrimaryIcon:
+      CFBundleIconName: AppIcon
       CFBundleIconFiles: [AppIcon60x60]
   ITSAppUsesNonExemptEncryption: false
 sign:

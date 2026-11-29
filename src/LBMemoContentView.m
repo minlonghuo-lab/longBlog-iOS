@@ -1,9 +1,54 @@
 #import "LBMemoContentView.h"
 #import "LBMemosCache.h"
+#import "LBMemosDiskCache.h"
 #import <WebKit/WebKit.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <math.h>
+
+static NSCache<NSString *, UIImage *> *LBMemoDetailImageCache(void) {
+  static NSCache<NSString *, UIImage *> *cache;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    cache = [NSCache new];
+    cache.countLimit = 48;
+    cache.totalCostLimit = 48 * 1024 * 1024;
+  });
+  return cache;
+}
+
+static NSString *LBMemoDetailImageCacheKey(NSUInteger generation, NSDictionary *resource) {
+  NSString *fp = [LBMemosDiskCache fingerprint:resource];
+  return fp.length ? [NSString stringWithFormat:@"%lu:%@", (unsigned long)generation, fp] : nil;
+}
+
+static CGSize LBMemoImagePixelSize(NSURL *file) {
+  if (!file.isFileURL) return CGSizeZero;
+  CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)file, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
+  if (!source) return CGSizeZero;
+  NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+  CFRelease(source);
+  if (![props isKindOfClass:NSDictionary.class]) return CGSizeZero;
+  CGFloat w = [props[(id)kCGImagePropertyPixelWidth] doubleValue];
+  CGFloat h = [props[(id)kCGImagePropertyPixelHeight] doubleValue];
+  NSInteger orientation = [props[(id)kCGImagePropertyOrientation] integerValue];
+  if (orientation >= 5 && orientation <= 8) { CGFloat tmp = w; w = h; h = tmp; }
+  return (w > 0 && h > 0) ? CGSizeMake(w, h) : CGSizeZero;
+}
+
+static CGFloat LBMemoEstimatedContentWidth(UIView *view) {
+  UIWindowScene *ws = view.window.windowScene;
+  if (!ws) {
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+      if (s.activationState == UISceneActivationStateForegroundActive && [s isKindOfClass:UIWindowScene.class]) {
+        ws = (UIWindowScene *)s;
+        break;
+      }
+    }
+  }
+  CGFloat screenW = ([ws respondsToSelector:@selector(screen)] && ws.screen.bounds.size.width > 60) ? ws.screen.bounds.size.width : 390.0;
+  return MAX(200.0, screenW - 68.0);
+}
 
 static BOOL LBMemoIsImage(NSDictionary *resource) {
   NSString *mime = [resource[@"type"] lowercaseString] ?: @"";
@@ -30,6 +75,89 @@ static BOOL LBMemoPlayable(NSDictionary *resource) {
 }
 @end
 
+@interface LBMemoWarmWeb : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
+@property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, strong) WKContentWorld *world;
+@property (nonatomic, strong) LBMemoBridge *bridge;
+@property (nonatomic, strong) NSURL *entry;
+@property (nonatomic, copy) NSString *nonce;
+@property (nonatomic) BOOL ready;
+@end
+
+static LBMemoWarmWeb *LBMemoSharedWarmWeb = nil;
+static BOOL LBMemoWarmScheduled = NO;
+static NSUInteger LBMemoGlobalRevision = 0;
+static void LBMemoReplenishWarmWeb(void);
+static void LBMemoScheduleWarmReplenish(void);
+
+static NSString *LBMemoCachedCoreScript(NSURL *directory) {
+  static NSString *cachedCore = nil;
+  static dispatch_once_t coreOnce;
+  dispatch_once(&coreOnce, ^{
+    NSMutableString *joined = [NSMutableString string]; BOOL ok = YES;
+    for (NSString *name in @[@"vendor/marked.umd.js", @"vendor/katex.min.js", @"reader-mermaid.js", @"reader.js", @"memo-detail.js"]) {
+      NSString *part = [NSString stringWithContentsOfURL:[directory URLByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:NULL];
+      if (!part) { ok = NO; break; }
+      [joined appendFormat:@"\n%@\n;", part];
+    }
+    if (ok) cachedCore = [joined copy];
+  });
+  return cachedCore;
+}
+
+static void LBMemoReplenishWarmWeb(void) {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{ LBMemoReplenishWarmWeb(); });
+    return;
+  }
+  if (LBMemoSharedWarmWeb) return;
+  NSURL *directory = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Reader" isDirectory:YES];
+  NSURL *entry = [directory URLByAppendingPathComponent:@"memo-detail.html"];
+  if (![NSFileManager.defaultManager fileExistsAtPath:entry.path]) return;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    NSString *core = LBMemoCachedCoreScript(directory);
+    if (!core.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (LBMemoSharedWarmWeb) return;
+      LBMemoWarmWeb *warm = [LBMemoWarmWeb new];
+      warm.entry = entry;
+      warm.world = [WKContentWorld worldWithName:@"LongBlogMemoDetail"];
+      warm.nonce = NSUUID.UUID.UUIDString;
+      warm.bridge = [LBMemoBridge new];
+      warm.bridge.target = warm;
+      NSMutableString *source = [core mutableCopy];
+      [source appendFormat:@"\nwindow.LBMemoDetail.install(document,b=>window.webkit.messageHandlers.memoDetail.postMessage({...b,nonce:'%@'}));", warm.nonce];
+      WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+      configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+      configuration.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+      [configuration.userContentController addScriptMessageHandler:warm.bridge contentWorld:warm.world name:@"memoDetail"];
+      [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:source injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:warm.world]];
+      WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 340, 120) configuration:configuration];
+      web.navigationDelegate = warm;
+      web.opaque = NO;
+      web.backgroundColor = UIColor.clearColor;
+      web.scrollView.backgroundColor = UIColor.clearColor;
+      web.scrollView.scrollEnabled = NO;
+      web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+      web.scrollView.bounces = NO;
+      web.translatesAutoresizingMaskIntoConstraints = NO;
+      web.hidden = YES;
+      warm.webView = web;
+      LBMemoSharedWarmWeb = warm;
+      [web loadFileURL:entry allowingReadAccessToURL:directory];
+    });
+  });
+}
+
+static void LBMemoScheduleWarmReplenish(void) {
+  if (LBMemoWarmScheduled) return;
+  LBMemoWarmScheduled = YES;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    LBMemoWarmScheduled = NO;
+    LBMemoReplenishWarmWeb();
+  });
+}
+
 @interface LBMemoAttachmentView : UIStackView
 @property (nonatomic, copy) NSDictionary *resource;
 @property (nonatomic, strong) NSURL *file;
@@ -37,15 +165,18 @@ static BOOL LBMemoPlayable(NSDictionary *resource) {
 @property (nonatomic, strong) UILabel *status;
 @property (nonatomic, strong) UIButton *button;
 @property (nonatomic, strong) NSLayoutConstraint *imageHeight;
+@property (nonatomic) CGSize knownImageSize;
 @property (nonatomic, copy) void (^action)(void);
 @property (nonatomic) BOOL imageResource, loading, failed, layoutEnabled, wantsPreview;
 - (instancetype)initWithResource:(NSDictionary *)resource action:(void (^)(void))action;
+- (void)applyKnownSize:(CGSize)size targetWidth:(CGFloat)width;
 - (void)updateImageHeight;
 @end
 @implementation LBMemoAttachmentView
 - (instancetype)initWithResource:(NSDictionary *)resource action:(void (^)(void))action {
   if ((self = [super initWithFrame:CGRectZero])) {
     _resource = [resource copy]; _action = [action copy]; self.axis = UILayoutConstraintAxisVertical; self.spacing = 6;
+    _layoutEnabled = YES;
     NSString *type = resource[@"type"] ?: @""; _imageResource = LBMemoIsImage(resource);
     UILabel *name = [UILabel new]; name.text = resource[@"filename"] ?: @"附件";
     name.font = [LBTheme rounded:14 weight:UIFontWeightSemibold]; name.textColor = LBTheme.ink; name.numberOfLines = 0;
@@ -53,14 +184,18 @@ static BOOL LBMemoPlayable(NSDictionary *resource) {
     if (_imageResource) {
       _imageView = [UIImageView new]; _imageView.contentMode = UIViewContentModeScaleAspectFit;
       _imageView.clipsToBounds = YES; _imageView.layer.cornerRadius = 12;
+      _imageView.layer.cornerCurve = kCACornerCurveContinuous;
       _imageView.backgroundColor = [LBTheme.muted colorWithAlphaComponent:.08];
       _imageView.userInteractionEnabled = YES; _imageView.isAccessibilityElement = YES;
       _imageView.accessibilityLabel = [NSString stringWithFormat:@"%@；点按预览原图", name.text];
       _imageView.accessibilityTraits = UIAccessibilityTraitImage | UIAccessibilityTraitButton;
       [_imageView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(activate)]];
-      [self addArrangedSubview:_imageView]; _imageHeight = [_imageView.heightAnchor constraintEqualToConstant:120]; _imageHeight.active = YES;
+      [self addArrangedSubview:_imageView];
+      // Start at a realistic expanded height (refined immediately from cached image header)
+      // so opening a memo never visibly pops/grows from a cramped 120pt strip.
+      _imageHeight = [_imageView.heightAnchor constraintEqualToConstant:240]; _imageHeight.active = YES;
     }
-    _status = [UILabel new]; _status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    _status = [UILabel new]; _status.font = [LBTheme textStyle:UIFontTextStyleCaption1];
     _status.textColor = LBTheme.muted; _status.numberOfLines = 0;
     _status.text = [NSString stringWithFormat:@"%@ · %@", type, [NSByteCountFormatter stringFromByteCount:[resource[@"size"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile]];
     _status.hidden = _imageResource;
@@ -73,9 +208,18 @@ static BOOL LBMemoPlayable(NSDictionary *resource) {
 }
 - (void)activate { if (!_loading && _action) _action(); }
 - (void)layoutSubviews { [super layoutSubviews]; [self updateImageHeight]; }
+- (void)applyKnownSize:(CGSize)size targetWidth:(CGFloat)width {
+  if (size.width <= 0 || size.height <= 0) return;
+  _knownImageSize = size;
+  CGFloat w = self.bounds.size.width > 0 ? self.bounds.size.width : width;
+  if (w > 0) {
+    CGFloat height = MAX(44, MIN(320, w * size.height / size.width));
+    if (fabs(_imageHeight.constant - height) > .5) _imageHeight.constant = height;
+  }
+}
 - (void)updateImageHeight {
   if (!_layoutEnabled) return;
-  CGSize size = _imageView.image.size;
+  CGSize size = (_imageView.image.size.width > 0 && _imageView.image.size.height > 0) ? _imageView.image.size : _knownImageSize;
   if (size.width > 0 && size.height > 0 && self.bounds.size.width > 0) {
     CGFloat height = MAX(44, MIN(320, self.bounds.size.width * size.height / size.width));
     if (fabs(_imageHeight.constant - height) > .5) _imageHeight.constant = height;
@@ -100,18 +244,60 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
   UILabel *_metadata, *_notice, *_initialBody;
   WKWebView *_web;
   WKContentWorld *_world;
+  LBMemoBridge *_bridge;
   NSURL *_entry;
   NSLayoutConstraint *_webHeight;
   NSDictionary *_memo;
   NSUInteger _generation, _revision, _active;
   NSString *_nonce;
-  BOOL _visible, _ready, _invalidated, _preparing;
+  BOOL _visible, _ready, _invalidated, _preparing, _usedMermaidWeb;
   NSUInteger _webEpoch;
   CGFloat _pendingHeight;
   NSMutableArray<LBMemoAttachmentView *> *_queue;
   NSMutableArray<NSURLSessionTask *> *_tasks;
   NSMutableSet<NSURL *> *_files;
   void (^_preview)(NSURL *);
+}
++ (void)prewarmMemoEngine {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    [NSNotificationCenter.defaultCenter addObserverForName:LBAppearanceDidChange object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+      (void)n;
+      if (LBMemoSharedWarmWeb) {
+        LBMemoSharedWarmWeb.bridge.target = nil;
+        [LBMemoSharedWarmWeb.webView stopLoading];
+        [LBMemoSharedWarmWeb.webView.configuration.userContentController removeScriptMessageHandlerForName:@"memoDetail" contentWorld:LBMemoSharedWarmWeb.world];
+        LBMemoSharedWarmWeb = nil;
+        LBMemoScheduleWarmReplenish();
+      }
+    }];
+  });
+  LBMemoReplenishWarmWeb();
+}
++ (void)prewarmMemoImages:(NSDictionary *)memo generation:(NSUInteger)generation {
+  if (![memo isKindOfClass:NSDictionary.class] || generation != LBMemosClient.shared.generation) return;
+  NSArray *resources = [memo[@"resourceList"] isKindOfClass:NSArray.class] ? memo[@"resourceList"] : nil;
+  if (!resources.count) return;
+  NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
+  for (NSDictionary *res in resources) {
+    if (!LBMemoIsImage(res)) continue;
+    NSString *key = LBMemoDetailImageCacheKey(generation, res);
+    if (!key.length || [LBMemoDetailImageCache() objectForKey:key]) continue;
+    NSURL *file = [LBMemosClient.shared cachedResource:res];
+    if (file.isFileURL) [targets addObject:@{ @"key": key, @"file": file }];
+    if (targets.count >= 4) break;
+  }
+  if (!targets.count) return;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    for (NSDictionary *entry in targets) {
+      if (generation != LBMemosClient.shared.generation) return;
+      UIImage *img = LBMemoThumbnail(entry[@"file"]);
+      if (img) {
+        NSUInteger cost = (NSUInteger)(img.size.width * img.size.height * 4);
+        [LBMemoDetailImageCache() setObject:img forKey:entry[@"key"] cost:cost];
+      }
+    }
+  });
 }
 - (instancetype)initWithPreview:(void (^)(NSURL *))preview {
   if ((self = [super initWithFrame:CGRectZero])) {
@@ -131,10 +317,10 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
     // Synchronous, untruncated local text while the isolated WebKit renderer
     // starts. This view is replaced, never appended to the rendered Markdown.
     _initialBody = [UILabel new]; _initialBody.numberOfLines = 0;
-    _initialBody.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody]; _initialBody.textColor = LBTheme.ink;
+    _initialBody.font = [LBTheme textStyle:UIFontTextStyleBody]; _initialBody.textColor = LBTheme.ink;
     _initialBody.adjustsFontForContentSizeCategory = YES; _initialBody.hidden = YES;
     [_stack addArrangedSubview:_initialBody];
-    _notice = [UILabel new]; _notice.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody]; _notice.textColor = LBTheme.muted; _notice.numberOfLines = 0;
+    _notice = [UILabel new]; _notice.font = [LBTheme textStyle:UIFontTextStyleBody]; _notice.textColor = LBTheme.muted; _notice.numberOfLines = 0;
     [_stack addArrangedSubview:_notice];
     _attachments = [UIStackView new]; _attachments.axis = UILayoutConstraintAxisVertical; _attachments.spacing = 20;
     [_stack addArrangedSubview:_attachments];
@@ -143,18 +329,48 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
 }
 - (void)prepareWebView {
   if (_web || _preparing || _invalidated || ![self currentRevision:_revision]) return;
-  _preparing = YES; NSUInteger epoch = ++_webEpoch;
   NSURL *directory = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Reader" isDirectory:YES];
-  // Bundle assets are large (notably Mermaid). Read off-main so a cold engine
-  // cannot hold up the push's first frame. No memo/account data is cached here.
+  NSString *md = [_memo[@"content"] isKindOfClass:NSString.class] ? _memo[@"content"] : @"";
+  BOOL needsMermaid = md.length && [md rangeOfString:@"mermaid" options:NSCaseInsensitiveSearch].location != NSNotFound;
+  if (!needsMermaid && LBMemoSharedWarmWeb && LBMemoSharedWarmWeb.ready) {
+    LBMemoWarmWeb *warm = LBMemoSharedWarmWeb;
+    LBMemoSharedWarmWeb = nil;
+    _web = warm.webView;
+    _world = warm.world;
+    _bridge = warm.bridge;
+    _entry = warm.entry;
+    _nonce = warm.nonce;
+    _bridge.target = self;
+    _web.navigationDelegate = self;
+    _web.hidden = YES;
+    _usedMermaidWeb = NO;
+    _ready = YES;
+    _preparing = NO;
+    [_stack insertArrangedSubview:_web atIndex:2];
+    _webHeight = [_web.heightAnchor constraintEqualToConstant:44];
+    _webHeight.priority = 999;
+    _webHeight.active = YES;
+    LBMemoScheduleWarmReplenish();
+    return;
+  }
+  _preparing = YES; _usedMermaidWeb = needsMermaid; NSUInteger epoch = ++_webEpoch;
+  // Bundle assets are large (notably Mermaid). Read off-main and cache static
+  // bundle text once; skip 5.5 MB Mermaid entirely when the memo has no diagram.
   __weak typeof(self) weakSelf = self;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    NSMutableString *source = [NSMutableString string]; BOOL complete = YES;
-    for (NSString *name in @[@"vendor/marked.umd.js", @"vendor/katex.min.js", @"vendor/mermaid.min.js", @"reader-mermaid.js", @"reader.js", @"memo-detail.js"]) {
-      NSString *part = [NSString stringWithContentsOfURL:[directory URLByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:NULL];
-      if (!part) { complete = NO; break; }
-      [source appendFormat:@"\n%@\n;", part];
+    NSString *cachedCore = LBMemoCachedCoreScript(directory);
+    static NSString *cachedMermaid = nil;
+    NSMutableString *source = [NSMutableString string];
+    BOOL complete = cachedCore.length > 0;
+    if (complete && needsMermaid) {
+      static dispatch_once_t mermaidOnce;
+      dispatch_once(&mermaidOnce, ^{
+        cachedMermaid = [NSString stringWithContentsOfURL:[directory URLByAppendingPathComponent:@"vendor/mermaid.min.js"] encoding:NSUTF8StringEncoding error:NULL];
+      });
+      if (cachedMermaid.length) [source appendFormat:@"\n%@\n;", cachedMermaid];
+      else complete = NO;
     }
+    if (complete) [source appendString:cachedCore];
     dispatch_async(dispatch_get_main_queue(), ^{
       typeof(self) self = weakSelf;
       if (!self || epoch != self->_webEpoch || self->_invalidated) return;
@@ -172,8 +388,8 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
   WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
   configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
   configuration.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-  LBMemoBridge *bridge = [LBMemoBridge new]; bridge.target = self;
-  [configuration.userContentController addScriptMessageHandler:bridge contentWorld:_world name:@"memoDetail"];
+  _bridge = [LBMemoBridge new]; _bridge.target = self;
+  [configuration.userContentController addScriptMessageHandler:_bridge contentWorld:_world name:@"memoDetail"];
   [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:source injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:_world]];
   _web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration];
   _web.navigationDelegate = self; _web.opaque = NO; _web.backgroundColor = UIColor.clearColor;
@@ -182,6 +398,7 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
   _web.scrollView.bounces = NO; _web.translatesAutoresizingMaskIntoConstraints = NO; _web.hidden = YES;
   [_stack insertArrangedSubview:_web atIndex:2]; _webHeight = [_web.heightAnchor constraintEqualToConstant:44]; _webHeight.priority = 999; _webHeight.active = YES;
   [_web loadFileURL:_entry allowingReadAccessToURL:directory];
+  LBMemoScheduleWarmReplenish();
 }
 - (void)displayMemo:(NSDictionary *)memo generation:(NSUInteger)generation {
   if (generation != LBMemosClient.shared.generation) { [self invalidateContent]; return; }
@@ -213,7 +430,8 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
       }
       self.installMedia(host, resource); continue;
     }
-    LBMemoAttachmentView *row = [[LBMemoAttachmentView alloc] initWithResource:resource action:^{}]; row.layoutEnabled = _visible;
+    LBMemoAttachmentView *row = [[LBMemoAttachmentView alloc] initWithResource:resource action:^{}];
+    row.layoutEnabled = YES;
     __weak LBMemoAttachmentView *weakRow = row;
     row.action = ^{
       typeof(self) self = weakSelf; LBMemoAttachmentView *item = weakRow;
@@ -225,7 +443,28 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
       [self pumpDownloads];
     };
     [_attachments addArrangedSubview:row];
-    if (row.imageResource) [_queue addObject:row];
+    if (row.imageResource) {
+      NSURL *cachedFile = [LBMemosClient.shared cachedResource:resource];
+      NSString *cacheKey = LBMemoDetailImageCacheKey(generation, resource);
+      UIImage *memImg = cacheKey ? [LBMemoDetailImageCache() objectForKey:cacheKey] : nil;
+      if (cachedFile.isFileURL) {
+        // Read image dimensions from header (<0.05 ms, zero pixel decode) so the
+        // image container is ALREADY at its final expanded height on Frame 1!
+        CGSize pixelSize = memImg ? memImg.size : LBMemoImagePixelSize(cachedFile);
+        [row applyKnownSize:pixelSize targetWidth:LBMemoEstimatedContentWidth(self)];
+        row.button.hidden = YES;
+        row.status.hidden = YES;
+        if (memImg) {
+          row.file = cachedFile;
+          row.imageView.image = memImg;
+          [_files addObject:cachedFile];
+        } else {
+          [_queue addObject:row];
+        }
+      } else {
+        [_queue addObject:row];
+      }
+    }
   }
   _attachments.hidden = resources.count == 0;
   [self renderMarkdown]; [self pumpDownloads];
@@ -248,12 +487,15 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
 }
 - (void)setPageVisible:(BOOL)visible {
   _visible = visible;
-  for (UIView *view in _attachments.arrangedSubviews) if ([view isKindOfClass:LBMemoAttachmentView.class]) ((LBMemoAttachmentView *)view).layoutEnabled = visible;
   if (_generation != LBMemosClient.shared.generation) { [self invalidateContent]; return; }
   if (visible && !_invalidated) {
     if (_pendingHeight > 0) _webHeight.constant = _pendingHeight;
-    for (UIView *view in _attachments.arrangedSubviews) if ([view isKindOfClass:LBMemoAttachmentView.class]) [(LBMemoAttachmentView *)view updateImageHeight];
-    [self setNeedsLayout];
+    [UIView performWithoutAnimation:^{
+      for (UIView *view in self->_attachments.arrangedSubviews) {
+        if ([view isKindOfClass:LBMemoAttachmentView.class]) [(LBMemoAttachmentView *)view updateImageHeight];
+      }
+      [self setNeedsLayout];
+    }];
   }
 }
 - (void)invalidateContent {
@@ -268,7 +510,10 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
 }
 - (void)clearContentState {
   if (self.resetDiagram) self.resetDiagram();
-  _invalidated = YES; ++_revision; _memo = nil; _active = 0; _pendingHeight = 0;
+  _invalidated = YES; ++_revision;
+  if (_revision <= LBMemoGlobalRevision) _revision = ++LBMemoGlobalRevision;
+  else LBMemoGlobalRevision = _revision;
+  _memo = nil; _active = 0; _pendingHeight = 0;
   [_queue removeAllObjects]; for (NSURLSessionTask *task in _tasks) [task cancel]; [_tasks removeAllObjects];
   // Immediate native concealment is independent of visibility or JS completion.
   _web.hidden = YES; _initialBody.hidden = YES; _initialBody.text = nil;
@@ -311,11 +556,18 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
       if (file) [self->_files addObject:file];
       if (error || !file) { [self finishRow:row file:nil image:nil revision:revision]; return; }
       if (!row.imageResource) { [self finishRow:row file:file image:nil revision:revision]; return; }
-      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         UIImage *thumbnail = LBMemoThumbnail(file);
         dispatch_async(dispatch_get_main_queue(), ^{
           typeof(self) owner = weakSelf;
           if (!owner || ![owner currentRevision:revision]) { return; }
+          if (thumbnail) {
+            NSString *key = LBMemoDetailImageCacheKey(owner->_generation, row.resource);
+            if (key) {
+              NSUInteger cost = (NSUInteger)(thumbnail.size.width * thumbnail.size.height * 4);
+              [LBMemoDetailImageCache() setObject:thumbnail forKey:key cost:cost];
+            }
+          }
           [owner finishRow:row file:file image:thumbnail revision:revision];
         });
       });
@@ -338,7 +590,7 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
     row.button.hidden = row.imageResource;
     row.status.text = row.imageResource ? nil : @"已就绪";
     [row.button setTitle:row.imageResource ? @"" : @"打开附件" forState:UIControlStateNormal];
-    if (_visible) [row updateImageHeight];
+    [UIView performWithoutAnimation:^{ [row updateImageHeight]; }];
     if (row.wantsPreview && _visible && _preview) _preview(file);
   }
   row.wantsPreview = NO;
@@ -401,6 +653,39 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
   for (NSURLSessionTask *task in _tasks) [task cancel];
   // Client owns disk cache lifetime; dropping this view must not redownload.
   [_files removeAllObjects];
+  if (_ready && !_usedMermaidWeb && !_invalidated && _web && _bridge && _world && _entry && _nonce.length && !LBMemoSharedWarmWeb) {
+    NSUInteger clearRev = ++LBMemoGlobalRevision;
+    [_web callAsyncJavaScript:@"window.LBMemoDetail.clear(revision);" arguments:@{@"revision":@(clearRev)} inFrame:nil inContentWorld:_world completionHandler:nil];
+    _webHeight.active = NO;
+    [_stack removeArrangedSubview:_web];
+    [_web removeFromSuperview];
+    _web.hidden = YES;
+    LBMemoWarmWeb *warm = [LBMemoWarmWeb new];
+    warm.webView = _web;
+    warm.world = _world;
+    warm.bridge = _bridge;
+    warm.entry = _entry;
+    warm.nonce = _nonce;
+    warm.ready = YES;
+    _bridge.target = warm;
+    _web.navigationDelegate = warm;
+    LBMemoSharedWarmWeb = warm;
+    return;
+  }
   [_web.configuration.userContentController removeScriptMessageHandlerForName:@"memoDetail" contentWorld:_world];
+}
+@end
+
+@implementation LBMemoWarmWeb
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+  (void)controller;
+  if (message.webView != _webView || !message.frameInfo.mainFrame || ![message.name isEqual:@"memoDetail"] ||
+      ![message.body isKindOfClass:NSDictionary.class]) return;
+  NSDictionary *body = message.body;
+  if ([body[@"nonce"] isEqual:_nonce] && [body[@"type"] isEqual:@"ready"]) _ready = YES;
+}
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+  (void)webView;
+  decisionHandler(action.targetFrame.mainFrame && [action.request.URL isEqual:_entry] && action.navigationType == WKNavigationTypeOther ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 @end

@@ -43,7 +43,7 @@ class NativeNavigation19(unittest.TestCase):
         self.assertIn('[scroll.topAnchor constraintEqualToAnchor:vc.view.topAnchor]',layout)
         self.assertIn('setContentScrollView:scroll forEdge:',layout)
         self.assertIn('memoPreview]) reader = NO',app)
-        self.assertEqual(app.count('UITabBarMinimizeBehaviorOnScrollDown'),1)
+        self.assertNotIn('UITabBarMinimizeBehaviorOnScrollDown',app)
         self.assertIn('animateAlongsideTransition:',app)
     def test_category_arrow_has_bounded_aspect_fit_geometry(self):
         config=read('LBConfig.m')

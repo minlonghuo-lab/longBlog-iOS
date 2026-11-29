@@ -5,13 +5,15 @@
 #import "LBAI.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface LBSettingsViewController () <UITextFieldDelegate, UIDocumentPickerDelegate>
+@interface LBSettingsViewController () <UITextFieldDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
 @end
 
 void LBPresentSettings(UIViewController *from) {
   UIViewController *top = from;
   while (top.presentedViewController) top = top.presentedViewController;
-  UINavigationController *n = [[LBNavigationController alloc] initWithRootViewController:[LBSettingsViewController new]];
+  LBSettingsViewController *settings = [LBSettingsViewController new];
+  UINavigationController *n = [[LBNavigationController alloc] initWithRootViewController:settings];
+  n.presentationController.delegate = settings;
   n.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
   n.sheetPresentationController.prefersGrabberVisible = YES;
   [top presentViewController:n animated:YES completion:nil];
@@ -23,9 +25,10 @@ void LBPresentSettings(UIViewController *from) {
   UILabel *_result;
   UIView *_resultCard;
   UILabel *_githubStatus, *_workspaceStatus, *_memosStatus, *_chatStatus, *_aiStatus;
+  UISegmentedControl *_appearanceControl;
   UIButton *_test;
   NSUInteger _saveGeneration;
-  BOOL _testing;
+  BOOL _testing, _unsavedEdits;
 }
 static UIVisualEffectView *card(UIView *content) {
   UIVisualEffectView *g = [LBTheme glassWithTint:[LBTheme.surface colorWithAlphaComponent:0.3] interactive:NO];
@@ -47,7 +50,7 @@ static UILabel *label(NSString *t, UIFont *f, UIColor *c) {
 }
 // Field caption (small, muted) — the card header carries the section identity.
 static UILabel *heading(NSString *t) { return label(t, [LBTheme rounded:12 weight:UIFontWeightSemibold], LBTheme.muted); }
-static UILabel *help(NSString *t) { return label(t, [UIFont systemFontOfSize:12], LBTheme.muted); }
+static UILabel *help(NSString *t) { return label(t, [LBTheme wenkai:12 weight:UIFontWeightRegular], LBTheme.muted); }
 static UIStackView *vstack(NSArray *views) {
   UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:views];
   s.axis = UILayoutConstraintAxisVertical;
@@ -122,15 +125,18 @@ static UIView *sectionHeader(NSString *symbol, UIColor *tint, NSString *title, U
     eye.baseForegroundColor = LBTheme.muted;
     eye.contentInsets = NSDirectionalEdgeInsetsMake(0, 10, 0, 12);
     __weak UITextField *weakField = f;
-    UIButton *toggle = [UIButton buttonWithConfiguration:eye primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+    UIButton *toggle = [LBHitButton buttonWithConfiguration:eye primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
       UITextField *field = weakField; if (!field) return;
       field.secureTextEntry = !field.secureTextEntry;
       UIButtonConfiguration *c = ((UIButton *)a.sender).configuration;
       c.image = [UIImage systemImageNamed:field.secureTextEntry ? @"eye" : @"eye.slash"
           withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightMedium]];
-      ((UIButton *)a.sender).configuration = c;
+      UIButton *button = (UIButton *)a.sender;
+      button.configuration = c;
+      button.accessibilityLabel = field.secureTextEntry ? @"显示密钥" : @"隐藏密钥";
     }]];
-    toggle.accessibilityLabel = @"显示或隐藏";
+    toggle.accessibilityLabel = @"显示密钥";
+    toggle.frame = CGRectMake(0, 0, 44, 44);
     f.rightView = toggle;
     f.rightViewMode = UITextFieldViewModeAlways;
   } else {
@@ -138,7 +144,7 @@ static UIView *sectionHeader(NSString *symbol, UIColor *tint, NSString *title, U
   }
   f.delegate = self;
   [f addTarget:self action:@selector(settingsEdited:) forControlEvents:UIControlEventEditingChanged];
-  [f.heightAnchor constraintEqualToConstant:42].active = YES;
+  [f.heightAnchor constraintEqualToConstant:44].active = YES;
   return f;
 }
 - (UIButton *)linkButton:(NSString *)title symbol:(NSString *)symbol color:(UIColor *)color action:(SEL)action {
@@ -151,7 +157,8 @@ static UIView *sectionHeader(NSString *symbol, UIColor *tint, NSString *title, U
   c.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *in) {
     NSMutableDictionary *out = [in mutableCopy]; out[NSFontAttributeName] = [LBTheme rounded:13 weight:UIFontWeightSemibold]; return out;
   };
-  UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:nil];
+  UIButton *b = [LBHitButton buttonWithConfiguration:c primaryAction:nil];
+  [b.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
   [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
   return b;
 }
@@ -260,10 +267,18 @@ static UIView *sectionHeader(NSString *symbol, UIColor *tint, NSString *title, U
           @"• 退到后台后，由 iOS 后台刷新唤醒检查新留言并推送本地通知；时机由系统决定，可能延迟数分钟到数小时。\n"
           @"• 请在 设置 → 通用 → 后台 App 刷新 中保持本 App 开启，并允许通知。\n"
           @"• 通知横幅可直接下拉输入回复。企业微信通知仍照常发送，作为兜底。",
-          [UIFont systemFontOfSize:13], LBTheme.ink) ]));
+          [LBTheme wenkai:13 weight:UIFontWeightRegular], LBTheme.ink) ]));
+
+  _appearanceControl = [[UISegmentedControl alloc] initWithItems:@[ @"浅色", @"深色", @"跟随系统" ]];
+  _appearanceControl.selectedSegmentIndex = [self segmentIndexForAppearanceMode:[LBTheme appearanceMode]];
+  _appearanceControl.accessibilityLabel = @"外观模式切换";
+  [_appearanceControl addTarget:self action:@selector(appearanceSegmentChanged:) forControlEvents:UIControlEventValueChanged];
+  UIView *appearanceCard = card(vstack(@[ sectionHeader(@"circle.lefthalf.filled", LBTheme.accent, @"外观与主题", nil),
+    _appearanceControl,
+    help(@"支持浅色、深色或跟随系统自动切换，切换后全应用与阅读器即时生效。") ]));
 
   // The result sits at the top so it is visible right after tapping the pinned button.
-  NSMutableArray *cards = [@[ _resultCard, github, workspace, memos, chat, ai, site, notes ] mutableCopy];
+  NSMutableArray *cards = [@[ _resultCard, appearanceCard, github, workspace, memos, chat, ai, site, notes ] mutableCopy];
   UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:cards];
   st.axis = UILayoutConstraintAxisVertical;
   st.spacing = 14;
@@ -287,6 +302,17 @@ static UIView *sectionHeader(NSString *symbol, UIColor *tint, NSString *title, U
   ]];
   [self refreshStatus];
 }
+- (NSInteger)segmentIndexForAppearanceMode:(LBAppearanceMode)mode {
+  if (mode == LBAppearanceDark) return 1;
+  if (mode == LBAppearanceSystem) return 2;
+  return 0;
+}
+- (void)appearanceSegmentChanged:(UISegmentedControl *)seg {
+  LBAppearanceMode mode = (seg.selectedSegmentIndex == 1) ? LBAppearanceDark
+      : ((seg.selectedSegmentIndex == 2) ? LBAppearanceSystem : LBAppearanceLight);
+  [[UISelectionFeedbackGenerator new] selectionChanged];
+  [LBTheme setAppearanceMode:mode];
+}
 - (void)viewDidDisappear:(BOOL)animated {
   [super viewDidDisappear:animated];
   if (self.isBeingDismissed || self.navigationController.isBeingDismissed) {
@@ -295,9 +321,36 @@ static UIView *sectionHeader(NSString *symbol, UIColor *tint, NSString *title, U
   }
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)f { [f resignFirstResponder]; return YES; }
-- (void)close { _saveGeneration++; [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)close {
+  if (_unsavedEdits && !_testing) { [self confirmDiscardSettings]; return; }
+  _saveGeneration++;
+  [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)presentationControllerDidAttemptToDismiss:(UIPresentationController *)presentationController {
+  [self confirmDiscardSettings];
+}
+- (void)confirmDiscardSettings {
+  [self.view endEditing:YES];
+  UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"放弃未保存的连接修改？"
+      message:@"尚未点按「保存并测试连接」，当前修改不会生效。" preferredStyle:UIAlertControllerStyleAlert];
+  [confirm addAction:[UIAlertAction actionWithTitle:@"继续填写" style:UIAlertActionStyleCancel handler:nil]];
+  __weak typeof(self) weakSelf = self;
+  [confirm addAction:[UIAlertAction actionWithTitle:@"放弃修改" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+    typeof(self) self = weakSelf;
+    if (!self) return;
+    self->_unsavedEdits = NO;
+    self.modalInPresentation = NO;
+    self.navigationController.modalInPresentation = NO;
+    self->_saveGeneration++;
+    [self dismissViewControllerAnimated:YES completion:nil];
+  }]];
+  [self presentViewController:confirm animated:YES completion:nil];
+}
 - (void)settingsEdited:(UITextField *)field {
   _saveGeneration++;
+  _unsavedEdits = YES;
+  self.modalInPresentation = YES;
+  self.navigationController.modalInPresentation = YES;
   [self setTesting:NO];
   [self show:@"配置已修改，请保存并重新测试" ok:YES];
 }
@@ -394,6 +447,9 @@ static NSString *memosFailure(NSError *error) {
   LBStore.repo = repo;
   LBStore.siteURL = site;
   LBStore.certHosts = _hosts.text;
+  _unsavedEdits = NO;
+  self.modalInPresentation = NO;
+  self.navigationController.modalInPresentation = NO;
   if (siteChanged) [LBSiteData.shared resetConnection];
 
   [self setTesting:YES];

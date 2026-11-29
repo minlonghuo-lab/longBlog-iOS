@@ -1,4 +1,3 @@
-import os
 import unittest
 from pathlib import Path
 
@@ -6,9 +5,7 @@ ROOT = Path(__file__).resolve().parent.parent
 STORE = (ROOT / 'src/LBMdStore.m').read_text()
 CONTENT = (ROOT / 'src/LBContent.m').read_text()
 READER_JS = (ROOT / 'resources/Reader/reader.js').read_text()
-site_env = os.environ.get('LONGBLOG_SITE_ROOT')
-site_path = (Path(site_env).expanduser() / 'src/data/md-posts.ts') if site_env else (ROOT / '../../src/data/md-posts.ts')
-SITE_TS = site_path.read_text() if site_path.exists() else None
+SITE_TS = (ROOT / '../../src/data/md-posts.ts').read_text()
 EDITOR = (ROOT / 'src/LBPostEditor.m').read_text()
 
 
@@ -18,8 +15,6 @@ class TableAndTaskList2141Tests(unittest.TestCase):
         self.assertIn("replace(/[—–－]/g, '-')", READER_JS)
 
     def test_table_em_dash_normalization_in_site(self):
-        if not SITE_TS:
-            self.skipTest('Optional upstream site contract: set LONGBLOG_SITE_ROOT')
         self.assertIn("[-—–－]{1,}", SITE_TS)
         self.assertIn("replace(/[—–－]/g, '-')", SITE_TS)
 

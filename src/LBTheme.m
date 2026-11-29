@@ -1,4 +1,8 @@
 #import "LB.h"
+#import <CoreText/CoreText.h>
+
+NSString *const LBAppearanceDidChange = @"LBAppearanceDidChange";
+static NSString *const LBAppearanceModeKey = @"lb_appearance_mode";
 
 @interface LBGlassCardView : UIVisualEffectView
 @end
@@ -36,11 +40,98 @@ static UIColor *dyn(UInt32 light, UInt32 dark) {
 + (UIColor *)surface { return dyn(0xfcfaf6, 0x2b2823); }
 + (UIColor *)ink { return dyn(0x302b25, 0xefe8dc); }
 + (UIColor *)muted { return dyn(0x80766a, 0xa69c8e); }
-+ (UIFont *)mono:(CGFloat)s weight:(UIFontWeight)w { return [UIFont monospacedSystemFontOfSize:s weight:w]; }
-+ (UIFont *)rounded:(CGFloat)s weight:(UIFontWeight)w {
-  UIFont *f = [UIFont monospacedDigitSystemFontOfSize:s weight:w];
-  UIFontDescriptor *d = [f.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
-  return d ? [UIFont fontWithDescriptor:d size:s] : f;
++ (void)ensureFontsRegistered {
+  static dispatch_once_t fontOnce;
+  dispatch_once(&fontOnce, ^{
+    NSURL *fontsDir = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Fonts" isDirectory:YES];
+    for (NSString *file in @[ @"LXGWWenKaiLite-Regular.ttf", @"LXGWWenKaiLite-Medium.ttf" ]) {
+      NSURL *url = [fontsDir URLByAppendingPathComponent:file];
+      if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) {
+        CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, NULL);
+      }
+    }
+  });
+}
++ (void)registerAppFonts {
+  [self ensureFontsRegistered];
+  static dispatch_once_t appearanceOnce;
+  dispatch_once(&appearanceOnce, ^{
+    UIFont *navTitle = [self wenkai:17 weight:UIFontWeightSemibold];
+    UIFont *barBtn = [self wenkai:16 weight:UIFontWeightRegular];
+    UIFont *tabItem = [self wenkai:10 weight:UIFontWeightMedium];
+    UIFont *searchFont = [self wenkai:15 weight:UIFontWeightRegular];
+    UINavigationBar.appearance.titleTextAttributes = @{ NSFontAttributeName: navTitle, NSForegroundColorAttributeName: self.ink };
+    [UIBarButtonItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: barBtn } forState:UIControlStateNormal];
+    [UIBarButtonItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: barBtn } forState:UIControlStateHighlighted];
+    [UITabBarItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: tabItem } forState:UIControlStateNormal];
+    [UITabBarItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: [self wenkai:10 weight:UIFontWeightSemibold] } forState:UIControlStateSelected];
+    [UISegmentedControl.appearance setTitleTextAttributes:@{ NSFontAttributeName: [self wenkai:13 weight:UIFontWeightMedium] } forState:UIControlStateNormal];
+    UITextField *searchField = [UITextField appearanceWhenContainedInInstancesOfClasses:@[ UISearchBar.class ]];
+    searchField.font = searchFont;
+  });
+}
++ (UIFont *)wenkai:(CGFloat)s weight:(UIFontWeight)w {
+  [self ensureFontsRegistered];
+  NSString *name = (w >= UIFontWeightMedium) ? @"LXGWWenKaiLite-Medium" : @"LXGWWenKaiLite-Regular";
+  UIFont *f = [UIFont fontWithName:name size:s];
+  if (!f) f = [UIFont fontWithName:@"LXGWWenKaiLite-Regular" size:s];
+  return f ?: [UIFont systemFontOfSize:s weight:w];
+}
++ (UIFont *)textStyle:(UIFontTextStyle)style {
+  UIFontDescriptor *desc = [UIFontDescriptor preferredFontDescriptorWithTextStyle:style];
+  CGFloat size = desc.pointSize > 0 ? desc.pointSize : 17.0;
+  BOOL boldish = [style isEqualToString:UIFontTextStyleHeadline] ||
+                 [style isEqualToString:UIFontTextStyleTitle1] ||
+                 [style isEqualToString:UIFontTextStyleTitle2] ||
+                 [style isEqualToString:UIFontTextStyleTitle3];
+  UIFont *base = [self wenkai:size weight:boldish ? UIFontWeightSemibold : UIFontWeightRegular];
+  return [[UIFontMetrics metricsForTextStyle:style] scaledFontForFont:base];
+}
++ (UIFont *)mono:(CGFloat)s weight:(UIFontWeight)w { return [self wenkai:s weight:w]; }
++ (UIFont *)rounded:(CGFloat)s weight:(UIFontWeight)w { return [self wenkai:s weight:w]; }
++ (LBAppearanceMode)appearanceMode {
+  id stored = [NSUserDefaults.standardUserDefaults objectForKey:LBAppearanceModeKey];
+  if (!stored) return LBAppearanceLight;
+  NSInteger v = [stored integerValue];
+  if (v == LBAppearanceSystem || v == LBAppearanceLight || v == LBAppearanceDark) return (LBAppearanceMode)v;
+  return LBAppearanceLight;
+}
++ (UIUserInterfaceStyle)resolvedInterfaceStyle {
+  switch ([self appearanceMode]) {
+    case LBAppearanceLight: return UIUserInterfaceStyleLight;
+    case LBAppearanceDark: return UIUserInterfaceStyleDark;
+    case LBAppearanceSystem:
+    default: return UIUserInterfaceStyleUnspecified;
+  }
+}
++ (void)applyAppearanceToWindow:(UIWindow *)window {
+  if (!window) return;
+  UIUserInterfaceStyle style = [self resolvedInterfaceStyle];
+  if (window.overrideUserInterfaceStyle == style) return;
+  window.overrideUserInterfaceStyle = style;
+}
++ (void)applyAppearanceToAllWindows {
+  UIUserInterfaceStyle style = [self resolvedInterfaceStyle];
+  BOOL animate = !UIAccessibilityIsReduceMotionEnabled();
+  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+    if (![scene isKindOfClass:UIWindowScene.class]) continue;
+    for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+      if (window.overrideUserInterfaceStyle == style) continue;
+      if (animate) {
+        [UIView transitionWithView:window duration:0.24 options:(UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction) animations:^{
+          window.overrideUserInterfaceStyle = style;
+        } completion:nil];
+      } else {
+        window.overrideUserInterfaceStyle = style;
+      }
+    }
+  }
+}
++ (void)setAppearanceMode:(LBAppearanceMode)mode {
+  if (mode != LBAppearanceSystem && mode != LBAppearanceLight && mode != LBAppearanceDark) mode = LBAppearanceLight;
+  [NSUserDefaults.standardUserDefaults setInteger:mode forKey:LBAppearanceModeKey];
+  [self applyAppearanceToAllWindows];
+  [NSNotificationCenter.defaultCenter postNotificationName:LBAppearanceDidChange object:nil];
 }
 + (NSArray *)gradientForSession:(NSString *)sid {
   unsigned h = 5381;
@@ -68,6 +159,7 @@ static UIColor *dyn(UInt32 light, UInt32 dark) {
 - (instancetype)initWithFrame:(CGRect)frame {
   if ((self = [super initWithFrame:frame])) {
     self.userInteractionEnabled = NO;
+    self.opaque = YES;
     self.backgroundColor = LBTheme.paper;
     NSMutableArray *a = [NSMutableArray array];
     UInt32 colors[] = {0xe9a27c, 0xc9785a, 0xf1cf9a, 0x9fb7a5};
@@ -182,6 +274,15 @@ static UIColor *dyn(UInt32 light, UInt32 dark) {
   _g.frame = self.bounds;
   _l.frame = self.bounds;
   self.layer.cornerRadius = self.bounds.size.width / 2;
+}
+@end
+
+@implementation LBHitButton
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+  if (self.hidden || !self.userInteractionEnabled || self.alpha < 0.01) return NO;
+  CGFloat dx = MIN(0.0, (self.bounds.size.width - 44.0) * 0.5);
+  CGFloat dy = MIN(0.0, (self.bounds.size.height - 44.0) * 0.5);
+  return CGRectContainsPoint(CGRectInset(self.bounds, dx, dy), point);
 }
 @end
 

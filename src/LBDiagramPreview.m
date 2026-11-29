@@ -96,9 +96,9 @@ static NSString *LBDiagramCheckedURL(NSString *url, CGSize *size) {
   UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
   [close setTitle:@"关闭" forState:UIControlStateNormal]; [close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
   close.accessibilityLabel = @"关闭图表预览"; close.tintColor = LBTheme.accent;
-  close.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody]; close.titleLabel.adjustsFontForContentSizeCategory = YES;
+  close.titleLabel.font = [LBTheme textStyle:UIFontTextStyleBody]; close.titleLabel.adjustsFontForContentSizeCategory = YES;
   [close addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-  UILabel *title = [UILabel new]; title.text = @"图表预览"; title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+  UILabel *title = [UILabel new]; title.text = @"图表预览"; title.font = [LBTheme textStyle:UIFontTextStyleHeadline];
   title.adjustsFontForContentSizeCategory = YES; title.textColor = LBTheme.ink;
   UIButton *fit = [UIButton buttonWithType:UIButtonTypeSystem]; [fit setTitle:@"适合屏幕" forState:UIControlStateNormal];
   fit.tintColor = LBTheme.accent; fit.accessibilityLabel = @"还原图表，适合屏幕";
@@ -119,7 +119,7 @@ static NSString *LBDiagramCheckedURL(NSString *url, CGSize *size) {
   [_scroll addSubview:_image];
   UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(doubleTap:)]; doubleTap.numberOfTapsRequired = 2; [_scroll addGestureRecognizer:doubleTap];
   _status = [UILabel new]; _status.text = @"双指缩放 · 双击放大 · 下滑关闭";
-  _status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; _status.adjustsFontForContentSizeCategory = YES;
+  _status.font = [LBTheme textStyle:UIFontTextStyleFootnote]; _status.adjustsFontForContentSizeCategory = YES;
   _status.textColor = LBTheme.muted; _status.textAlignment = NSTextAlignmentCenter; _status.numberOfLines = 0;
   for (UIView *v in @[bar, _scroll, _status]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:v]; }
   UILayoutGuide *safeArea = self.view.safeAreaLayoutGuide;
@@ -148,12 +148,12 @@ static NSString *LBDiagramCheckedURL(NSString *url, CGSize *size) {
   CGSize bounds = _scroll.bounds.size, image = _image.frame.size;
   _scroll.contentInset = UIEdgeInsetsMake(MAX(0, (bounds.height-image.height)/2), MAX(0, (bounds.width-image.width)/2), 0, 0);
 }
-- (void)resetZoom { [_scroll setZoomScale:1 animated:YES]; }
+- (void)resetZoom { [_scroll setZoomScale:1 animated:!UIAccessibilityIsReduceMotionEnabled()]; }
 - (void)doubleTap:(UITapGestureRecognizer *)gesture {
   if (_scroll.zoomScale > 1.05) { [self resetZoom]; return; }
   CGPoint point = [gesture locationInView:_image]; CGFloat scale = 2.5;
   CGSize size = CGSizeMake(_scroll.bounds.size.width/scale, _scroll.bounds.size.height/scale);
-  [_scroll zoomToRect:CGRectMake(point.x-size.width/2, point.y-size.height/2, size.width, size.height) animated:YES];
+  [_scroll zoomToRect:CGRectMake(point.x-size.width/2, point.y-size.height/2, size.width, size.height) animated:!UIAccessibilityIsReduceMotionEnabled()];
 }
 - (BOOL)accessibilityPerformEscape { [self close]; return YES; }
 - (void)accountChanged:(NSNotification *)note {

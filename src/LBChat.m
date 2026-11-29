@@ -37,7 +37,7 @@
     [_bubble.layer addSublayer:_fill];
     _text = [UILabel new];
     _text.numberOfLines = 0;
-    _text.font = [UIFont systemFontOfSize:16];
+    _text.font = [LBTheme wenkai:16 weight:UIFontWeightRegular];
     for (UIView *v in @[ _meta, _bubble ]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self.contentView addSubview:v]; }
     _text.translatesAutoresizingMaskIntoConstraints = NO;
     [_bubble addSubview:_text];
@@ -66,7 +66,10 @@
   NSString *t = _text.text;
   return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray *s) {
     return [UIMenu menuWithChildren:@[ [UIAction actionWithTitle:@"拷贝" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
-                                                          handler:^(UIAction *a) { UIPasteboard.generalPasteboard.string = t; }] ]];
+                                                          handler:^(UIAction *a) {
+                                                            UIPasteboard.generalPasteboard.string = t;
+                                                            [[UISelectionFeedbackGenerator new] selectionChanged];
+                                                          }] ]];
   }];
 }
 - (void)updateBubbleShape {
@@ -129,6 +132,10 @@
   _metaH.constant = meta.length ? 18 : 0;
   _bubbleTop.constant = isFollowup ? 1.0 : 3.0;
   _bubbleBottom.constant = isFollowup ? -1.0 : -3.0;
+  self.isAccessibilityElement = YES;
+  self.accessibilityTraits = m.failed ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText;
+  self.accessibilityLabel = [NSString stringWithFormat:@"%@：%@%@", visitor ? @"访客" : @"我", m.text ?: @"",
+      meta.length ? [NSString stringWithFormat:@"（%@）", meta] : @""];
   [self updateBubbleShape];
 }
 @end
@@ -196,7 +203,11 @@
   LBInstallContentScrollView(self, _table, _composer.topAnchor);
   UIBarButtonItem *copy = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"number"] menu:
       [UIMenu menuWithChildren:@[ [UIAction actionWithTitle:@"拷贝会话编号" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
-                                                    handler:^(UIAction *a) { UIPasteboard.generalPasteboard.string = self->_session.shortId; }] ]]];
+                                                    handler:^(UIAction *a) {
+                                                      UIPasteboard.generalPasteboard.string = self->_session.shortId;
+                                                      [[UISelectionFeedbackGenerator new] selectionChanged];
+                                                    }] ]]];
+  copy.accessibilityLabel = @"会话菜单";
   self.navigationItem.rightBarButtonItem = copy;
   [self load:YES];
   [self loadContact];
@@ -238,13 +249,16 @@
   NSString *delivery = _contact[@"delivery"];
   if ([delivery isEqual:@"failed"] || [delivery isEqual:@"bounced"]) state = [state stringByAppendingString:@" · 最近投递失败"];
   status.text = state;
-  status.font = [UIFont systemFontOfSize:12]; status.textColor = LBTheme.muted; status.numberOfLines = 0;
+  status.font = [LBTheme wenkai:12 weight:UIFontWeightRegular]; status.textColor = LBTheme.muted; status.numberOfLines = 0;
   UIButtonConfiguration *config = [UIButtonConfiguration glassButtonConfiguration];
   config.image = [UIImage systemImageNamed:@"doc.on.doc"];
   __weak typeof(self) weakSelf = self;
-  UIButton *copy = [UIButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
+  UIButton *copy = [LBHitButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
     typeof(self) self = weakSelf;
-    if (self && self->_connectionRevision == LBAPI.shared.connectionRevision) UIPasteboard.generalPasteboard.string = email;
+    if (self && self->_connectionRevision == LBAPI.shared.connectionRevision) {
+      UIPasteboard.generalPasteboard.string = email;
+      [[UISelectionFeedbackGenerator new] selectionChanged];
+    }
   }]];
   copy.accessibilityLabel = @"复制访客邮箱";
   UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[ title, address, status ]];
@@ -285,7 +299,7 @@
   UIView *c = _composer.contentView;
   _input = [UITextView new];
   _input.backgroundColor = UIColor.clearColor;
-  _input.font = [UIFont systemFontOfSize:16];
+  _input.font = [LBTheme wenkai:16 weight:UIFontWeightRegular];
   _input.textColor = LBTheme.ink;
   _input.delegate = self;
   _input.textContainerInset = UIEdgeInsetsMake(10, 4, 10, 4);
@@ -294,13 +308,14 @@
   _placeholder.font = _input.font;
   _placeholder.textColor = LBTheme.muted;
   _counter = [UILabel new];
-  _counter.font = [LBTheme mono:10 weight:UIFontWeightMedium];
+  _counter.font = [LBTheme mono:11 weight:UIFontWeightMedium];
   _counter.textColor = LBTheme.muted;
   UIButtonConfiguration *bc = [UIButtonConfiguration prominentGlassButtonConfiguration];
   bc.image = [UIImage systemImageNamed:@"arrow.up" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightBold]];
   bc.baseBackgroundColor = LBTheme.accent;
   bc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  _send = [UIButton buttonWithConfiguration:bc primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [self sendTapped]; }]];
+  _send = [LBHitButton buttonWithConfiguration:bc primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [self sendTapped]; }]];
+  _send.accessibilityLabel = @"发送回复";
   _send.enabled = NO;
 
   UIButtonConfiguration *qc = [UIButtonConfiguration glassButtonConfiguration];
@@ -308,7 +323,7 @@
   qc.baseForegroundColor = LBTheme.accent;
   qc.baseBackgroundColor = [LBTheme.accent colorWithAlphaComponent:0.12];
   qc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  UIButton *quick = [UIButton buttonWithConfiguration:qc primaryAction:nil];
+  UIButton *quick = [LBHitButton buttonWithConfiguration:qc primaryAction:nil];
   quick.showsMenuAsPrimaryAction = YES;
   quick.accessibilityLabel = @"常用短语";
   NSArray *phrases = @[

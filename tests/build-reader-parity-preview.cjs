@@ -36,9 +36,9 @@ const payload={title:'文章详情 · 顶部与单源验收',meta:'2026年11月0
 `};
 let html=fs.readFileSync(path.join(dir,'index.html'),'utf8');
 html=html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/,'');
-html=html.replace('<head>','<head><base href="../resources/Reader/">');
+html=html.replace('<head>','<head><base href="minis://workspace/longBlog/ios/LongBlogInbox/resources/Reader/">');
 const files=['vendor/marked.umd.js','vendor/katex.min.js','vendor/site-highlight.js','vendor/mermaid.min.js','reader-mermaid.js','reader.js'];
 html=html.replace('</body>',files.map(file=>`<script src="${file}"></script>`).join('\n')+`<script>window.previewMessages=[];window.previewResult=LBReader.render(${JSON.stringify(payload).replace(/</g,'\\u003c')},document,message=>previewMessages.push(message));window.previewDone=LBReaderDiagramsComplete;</script></body>`);
 const hash=file=>require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(dir,file))).digest('hex').slice(0,12);
 html=html.replace(/(href|src)="([^":]+\.(?:css|js))"/g,(_,attr,file)=>`${attr}="${file}?v=${hash(file)}"`);
-const output=process.argv[2]||path.join(__dirname,'reader-parity-preview.html');fs.writeFileSync(output,html);console.log(output);
+const output=process.argv[2]||'/var/minis/workspace/reader-parity-preview.html';fs.writeFileSync(output,html);console.log(output);

@@ -1,13 +1,15 @@
 #import "LBMemos.h"
+#import "LBMemosOutbox.h"
 #import "LBMemosCache.h"
 #import "LBMemosDiskCache.h"
+#import "LBMemoContentView.h"
 #import <ImageIO/ImageIO.h>
 #import "LBNavigationController.h"
 #import "LBPostReader.h"
 #import <Symbols/NSSymbolEffect.h>
 #import <objc/runtime.h>
 
-@interface LBMemosTimelineController () <UITableViewDataSource, UITableViewDelegate, UISearchResultsUpdating, UISearchControllerDelegate>
+@interface LBMemosTimelineController () <UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UISearchResultsUpdating, UISearchControllerDelegate>
 @end
 @implementation LBMemosTimelineController {
   UITableView *_table;
@@ -29,14 +31,20 @@
   UIImageView *_navSyncIcon;
   NSString *_navSyncSymbol;
   UILabel *_navSubtitleLabel;
+  UIBarButtonItem *_filterItem;
   BOOL _swipeActive; // swipe actions open/closing: reloadData would tear the row
   BOOL _checkingCloud;
   NSCache<NSString *, UIImage *> *_thumbnails;
   NSMutableDictionary<NSString *, NSHashTable<UIImageView *> *> *_thumbnailWaiters;
   NSOperationQueue *_thumbnailQueue;
+  NSArray<LBMemoOutboxJob *> *_outboxJobs;
+  NSArray<NSString *> *_lastOutboxSignature;
+  NSMutableDictionary<id, NSNumber *> *_rowHeights;
+  NSString *_lastMenuTag;
+  BOOL _openingDetail;
 }
 - (instancetype)initWithArchived:(BOOL)archived {
-  if ((self = [super init])) { _state = archived ? @"ARCHIVED" : @"NORMAL"; _rows = @[]; _display = @[]; _query = @""; _tag = @""; }
+  if ((self = [super init])) { _state = archived ? @"ARCHIVED" : @"NORMAL"; _rows = @[]; _display = @[]; _query = @""; _tag = @""; _rowHeights = [NSMutableDictionary dictionary]; }
   return self;
 }
 - (void)viewDidLoad {
@@ -47,6 +55,7 @@
   _thumbnailQueue.qualityOfService = NSQualityOfServiceUserInitiated;
   self.title = [_state isEqual:@"NORMAL"] ? @"说说" : @"说说归档";
   _table = LBGlassTable(self, self);
+  _table.prefetchDataSource = self;
   UIRefreshControl *rc = [UIRefreshControl new]; [rc addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged]; _table.refreshControl = rc;
 
   // Header Title View with Animated SF Symbol Micro-icon (Matching Articles Tab)
@@ -94,25 +103,52 @@
   self.navigationItem.searchBarPlacementAllowsToolbarIntegration = NO;
   UIBarButtonItem *compose = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.pencil"] style:UIBarButtonItemStyleProminent target:self action:@selector(compose)];
   compose.accessibilityLabel = @"新建说说";
-  self.navigationItem.rightBarButtonItems = @[ compose, [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease"] menu:[self filters]] ];
+  _filterItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease"] menu:[self filters]];
+  _filterItem.accessibilityLabel = @"筛选与连接菜单";
+  self.navigationItem.rightBarButtonItems = @[ compose, _filterItem ];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed:) name:LBMemosDidChange object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cacheChanged:) name:LBMemosCacheDidChange object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outboxChanged:) name:LBMemoOutboxDidChangeNotification object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outboxProgress:) name:LBMemoOutboxProgressNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:) name:UIApplicationWillResignActiveNotification object:nil];
 }
 - (UIMenu *)filters {
   __weak typeof(self) weakSelf = self;
-  UIAction *connection = [UIAction actionWithTitle:@"Memos连接与令牌" image:[UIImage systemImageNamed:@"key.horizontal"] identifier:nil handler:^(UIAction *a) { LBMemosPresentConnection(weakSelf); }];
-  UIAction *tags = [UIAction actionWithTitle:@"按标签筛选" image:[UIImage systemImageNamed:@"number"] identifier:nil handler:^(UIAction *a) { [weakSelf pickTag]; }];
+  UIAction *connection = [UIAction actionWithTitle:@"Memos连接与令牌…" image:[UIImage systemImageNamed:@"key.horizontal"] identifier:nil handler:^(UIAction *a) { LBMemosPresentConnection(weakSelf); }];
+  UIAction *tags = [UIAction actionWithTitle:@"按标签筛选…" image:[UIImage systemImageNamed:@"number"] identifier:nil handler:^(UIAction *a) { [weakSelf pickTag]; }];
+  if (_tag.length) {
+    tags.state = UIMenuElementStateOn;
+    tags.subtitle = [@"#" stringByAppendingString:_tag];
+  }
   UIAction *clear = [UIAction actionWithTitle:@"清除标签筛选" image:[UIImage systemImageNamed:@"xmark.circle"] identifier:nil handler:^(UIAction *a) { typeof(self) self = weakSelf; if (!self) return; self->_tag = @""; [self refresh]; }];
   UIAction *archives = [UIAction actionWithTitle:@"归档说说" image:[UIImage systemImageNamed:@"archivebox"] identifier:nil handler:^(UIAction *a) { [weakSelf.navigationController pushViewController:[[LBMemosTimelineController alloc] initWithArchived:YES] animated:YES]; }];
-  return [UIMenu menuWithChildren:[_state isEqual:@"NORMAL"] ? @[ tags, clear, archives, connection ] : @[ tags, clear, connection ]];
+  NSArray<UIMenuElement *> *filterChildren = _tag.length ? @[ tags, clear ] : @[ tags ];
+  UIMenu *filterGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:filterChildren];
+  UIMenu *manageGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+      children:[_state isEqual:@"NORMAL"] ? @[ archives, connection ] : @[ connection ]];
+  return [UIMenu menuWithChildren:@[ filterGroup, manageGroup ]];
 }
 - (void)viewDidAppear:(BOOL)animated {
-  [super viewDidAppear:animated]; _visible = YES;
-  [self loadCachedRows]; [self startSyncTimer];
+  [super viewDidAppear:animated]; _visible = YES; _openingDetail = NO;
+  for (UITableViewCell *cell in _table.visibleCells) {
+    if ([cell isKindOfClass:LBCardCell.class]) [(LBCardCell *)cell prepareForZoomTransition];
+  }
+  // Avoid redundant full array diff + menu reconstruction when popping back
+  // from memo detail untouched; keeps zoom-back locked at 120Hz.
+  if (!_hasLocalSeed || _needsRender || !_rows.count || _context != LBMemosClient.shared.generation) {
+    [self loadCachedRows];
+  }
+  [self startSyncTimer];
   if (!_rows.count && !_loading) [self refresh];
-  else [self checkCloudChangesAndSyncIfNeeded];
+  else {
+    // Let zoom-back transitions settle before pinging the server so pop frames stay locked at 120Hz.
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      typeof(self) owner = weakSelf;
+      if (owner && owner->_visible) [owner checkCloudChangesAndSyncIfNeeded];
+    });
+  }
 }
 - (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; _visible = NO; [_syncTimer invalidate]; _syncTimer = nil; }
 - (void)startSyncTimer {
@@ -281,6 +317,10 @@
   if (_display.count && _loading) status = [counts stringByAppendingString:@" · 同步中"];
   self.navigationItem.subtitle = nil;
   _navSubtitleLabel.text = status;
+  if (!_lastMenuTag || ![_lastMenuTag isEqualToString:_tag ?: @""]) {
+    _lastMenuTag = [_tag ?: @"" copy];
+    _filterItem.menu = [self filters];
+  }
 
   BOOL busy = _loading;
   NSString *symbol = busy ? @"arrow.triangle.2.circlepath"
@@ -304,7 +344,13 @@
       [_navSyncIcon addSymbolEffect:[NSSymbolBounceEffect effect] options:[NSSymbolEffectOptions optionsWithNonRepeating]];
     }
   }
-  if (!_display.count) {
+  BOOL showOutbox = [_state isEqualToString:@"NORMAL"] && !_query.length && !_tag.length;
+  _outboxJobs = showOutbox ? [LBMemoOutboxManager.shared jobsForCurrentAccount] : @[];
+  NSMutableArray<NSString *> *outboxSig = [NSMutableArray arrayWithCapacity:_outboxJobs.count];
+  for (LBMemoOutboxJob *j in _outboxJobs) {
+    [outboxSig addObject:[NSString stringWithFormat:@"%@:%ld:%@", j.jobID, (long)j.state, j.lastError ?: @""]];
+  }
+  if (!_display.count && !_outboxJobs.count) {
     __weak typeof(self) weakSelf = self;
     BOOL configured = LBMemosClient.shared.configured;
     _table.backgroundView = LBNotice(configured ? @"text.bubble" : @"key.horizontal", !configured ? @"连接Memos开始管理" : _loading ? @"正在读取…" : _error ? @"读取失败" : @"没有匹配的说说",
@@ -316,7 +362,7 @@
   if (caching && _display.count) {
     if (!_cacheProgressLabel) {
       _cacheProgressLabel = [UILabel new]; _cacheProgressLabel.numberOfLines = 0; _cacheProgressLabel.textAlignment = NSTextAlignmentCenter;
-      _cacheProgressLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1]; _cacheProgressLabel.textColor = LBTheme.muted;
+      _cacheProgressLabel.font = [LBTheme textStyle:UIFontTextStyleCaption1]; _cacheProgressLabel.textColor = LBTheme.muted;
     }
     UILabel *label = _cacheProgressLabel;
     NSString *text = [NSString stringWithFormat:@"附件本地缓存 %@/%@ · 失败%@（下拉重试）", progress[@"completed"] ?: @0, progress[@"total"] ?: @0, progress[@"failed"] ?: @0];
@@ -332,9 +378,34 @@
     b.enabled = !_loading; b.frame = CGRectMake(16, 8, MAX(1, _table.bounds.size.width-32), 44); b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, _table.bounds.size.width, 60)]; [footer addSubview:b]; _table.tableFooterView = footer;
   } else _table.tableFooterView = nil;
-  if (![_lastRenderedRows isEqual:_display]) {
+  if (![_lastRenderedRows isEqual:_display] || ![_lastOutboxSignature isEqual:outboxSig]) {
     _lastRenderedRows = [_display copy];
+    _lastOutboxSignature = [outboxSig copy];
     [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
+  }
+}
+- (void)outboxChanged:(NSNotification *)note {
+  (void)note;
+  [self render];
+}
+- (void)outboxProgress:(NSNotification *)note {
+  NSString *jobID = note.userInfo[@"jobID"];
+  if (!jobID.length) return;
+  double progress = [note.userInfo[@"progress"] doubleValue];
+  LBMemoOutboxState state = [note.userInfo[@"state"] integerValue];
+  NSString *statusText = note.userInfo[@"statusText"];
+  for (UITableViewCell *cell in _table.visibleCells) {
+    if (![cell isKindOfClass:LBCardCell.class]) continue;
+    NSString *cellJobID = objc_getAssociatedObject(cell, "outboxJobID");
+    if (![cellJobID isEqualToString:jobID]) continue;
+    LBCardCell *card = (LBCardCell *)cell;
+    if (statusText.length) card.titleLabel.text = statusText;
+    if ([card.trailingView isKindOfClass:LBRingProgressView.class]) {
+      LBRingProgressView *ring = (LBRingProgressView *)card.trailingView;
+      ring.state = state;
+      [ring setProgress:progress animated:YES];
+    }
+    break;
   }
 }
 - (NSArray<NSDictionary *> *)ordered:(NSArray<NSDictionary *> *)rows {
@@ -346,8 +417,10 @@
   }];
 }
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
-  if (path.row >= (NSInteger)_display.count) return nil;
-  NSDictionary *memo = _display[path.row]; BOOL archived = [memo[@"rowStatus"] isEqual:@"ARCHIVED"];
+  if (path.row < (NSInteger)_outboxJobs.count) return nil;
+  NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
+  if (memoIndex < 0 || memoIndex >= (NSInteger)_display.count) return nil;
+  NSDictionary *memo = _display[memoIndex]; BOOL archived = [memo[@"rowStatus"] isEqual:@"ARCHIVED"];
   __weak typeof(self) weakSelf = self;
   UIContextualAction *action = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:archived ? @"永久删除" : @"删除" handler:^(UIContextualAction *action, UIView *view, void (^finish)(BOOL)) {
     typeof(self) self = weakSelf; if (!self) { finish(NO); return; }
@@ -370,12 +443,78 @@
     }]];
     [self presentViewController:confirm animated:YES completion:nil];
   }];
+  action.image = [UIImage systemImageNamed:archived ? @"trash" : @"archivebox"];
   UIContextualAction *edit = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"编辑" handler:^(UIContextualAction *a, UIView *view, void (^finish)(BOOL)) {
     finish(YES);
     [weakSelf editMemo:memo];
   }];
+  edit.image = [UIImage systemImageNamed:@"square.and.pencil"];
   edit.backgroundColor = LBTheme.accent;
   UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:@[edit, action]]; actions.performsFirstActionWithFullSwipe = NO; return actions;
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)path point:(CGPoint)point {
+  if (path.row < (NSInteger)_outboxJobs.count) return nil;
+  NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
+  if (memoIndex < 0 || memoIndex >= (NSInteger)_display.count) return nil;
+  NSDictionary *memo = _display[memoIndex];
+  NSUInteger generation = _context;
+  BOOL archived = [memo[@"rowStatus"] isEqual:@"ARCHIVED"];
+  BOOL pinned = [memo[@"pinned"] boolValue];
+  __weak typeof(self) weakSelf = self;
+  return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) {
+    typeof(self) self = weakSelf;
+    if (!self || generation != LBMemosClient.shared.generation) return nil;
+    UIAction *open = [UIAction actionWithTitle:@"查看详情" image:[UIImage systemImageNamed:@"text.bubble"] identifier:nil handler:^(UIAction *a) {
+      if (generation != LBMemosClient.shared.generation) return;
+      [self openMemoDetail:memo];
+    }];
+    UIAction *edit = [UIAction actionWithTitle:@"编辑说说" image:[UIImage systemImageNamed:@"square.and.pencil"] identifier:nil handler:^(UIAction *a) {
+      if (generation != LBMemosClient.shared.generation) return;
+      [self editMemo:memo];
+    }];
+    UIAction *copy = [UIAction actionWithTitle:@"拷贝正文" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
+      if (generation != LBMemosClient.shared.generation) return;
+      UIPasteboard.generalPasteboard.string = [memo[@"content"] isKindOfClass:NSString.class] ? memo[@"content"] : @"";
+      [[UISelectionFeedbackGenerator new] selectionChanged];
+    }];
+    NSMutableArray *stateItems = [NSMutableArray array];
+    if (!archived) {
+      [stateItems addObject:[UIAction actionWithTitle:pinned ? @"取消置顶" : @"置顶" image:[UIImage systemImageNamed:pinned ? @"pin.slash" : @"pin"] identifier:nil handler:^(UIAction *a) {
+        if (generation != LBMemosClient.shared.generation) return;
+        [LBMemosClient.shared updateMemo:memo fields:@{@"pinned":@(!pinned)} done:^(NSDictionary *row, NSError *error) {
+          if (error) LBMemosShowError(self, error);
+        }];
+      }]];
+    }
+    [stateItems addObject:[UIAction actionWithTitle:archived ? @"恢复到说说列表" : @"归档说说" image:[UIImage systemImageNamed:archived ? @"arrow.uturn.backward" : @"archivebox"] identifier:nil handler:^(UIAction *a) {
+      if (generation != LBMemosClient.shared.generation) return;
+      [LBMemosClient.shared updateMemo:memo fields:@{@"rowStatus":archived ? @"NORMAL" : @"ARCHIVED"} done:^(NSDictionary *row, NSError *error) {
+        if (error) LBMemosShowError(self, error);
+      }];
+    }]];
+    UIAction *del = [UIAction actionWithTitle:@"永久删除…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
+      if (generation != LBMemosClient.shared.generation) return;
+      UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"永久删除说说？" message:@"正文无法恢复。不会自动删除可能被其他说说引用的附件文件。" preferredStyle:UIAlertControllerStyleAlert];
+      [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+      [confirm addAction:[UIAlertAction actionWithTitle:@"永久删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
+        if (generation != LBMemosClient.shared.generation) return;
+        if (archived) {
+          [LBMemosClient.shared deleteArchived:memo done:^(NSError *error) { if (error) LBMemosShowError(self, error); }];
+        } else {
+          [LBMemosClient.shared updateMemo:memo fields:@{@"rowStatus":@"ARCHIVED"} done:^(NSDictionary *row, NSError *error) {
+            if (error || generation != LBMemosClient.shared.generation) { if (error) LBMemosShowError(self, error); return; }
+            [LBMemosClient.shared deleteArchived:row done:^(NSError *deletionError) { if (deletionError) LBMemosShowError(self, deletionError); }];
+          }];
+        }
+      }]];
+      [self presentViewController:confirm animated:YES completion:nil];
+    }];
+    del.attributes = UIMenuElementAttributesDestructive;
+    UIMenu *openGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ open, edit, copy ]];
+    UIMenu *stateGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:stateItems];
+    UIMenu *dangerGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ del ]];
+    return [UIMenu menuWithChildren:@[ openGroup, stateGroup, dangerGroup ]];
+  }];
 }
 // Same gate as the detail page: a verified user of the current connection.
 - (void)editMemo:(NSDictionary *)memo {
@@ -413,34 +552,71 @@
   });
 }
 - (void)thumbnailTapped:(UITapGestureRecognizer *)tap {
+  NSArray<NSURL *> *localFiles = objc_getAssociatedObject(tap.view, "outboxLocalFiles");
+  if (localFiles.count) {
+    NSUInteger idx = [objc_getAssociatedObject(tap.view, "imageIndex") unsignedIntegerValue];
+    if (self.presentedViewController) return;
+    [[UIImpactFeedbackGenerator feedbackGeneratorWithStyle:UIImpactFeedbackStyleLight forView:self.view] impactOccurred];
+    LBImageGalleryController *gallery = [[LBImageGalleryController alloc] initWithLocalFiles:localFiles initialIndex:idx];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:gallery];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self attachThumbnailZoomTransition:nav sourceView:tap.view];
+    [self presentViewController:nav animated:YES completion:nil];
+    return;
+  }
+  NSArray<NSDictionary *> *allImages = objc_getAssociatedObject(tap.view, "allImages");
+  NSUInteger imageIndex = [objc_getAssociatedObject(tap.view, "imageIndex") unsignedIntegerValue];
+  NSUInteger generation = LBMemosClient.shared.generation;
+  if (allImages.count > 1) {
+    if (self.presentedViewController || !_visible || generation != LBMemosClient.shared.generation) return;
+    [[UIImpactFeedbackGenerator feedbackGeneratorWithStyle:UIImpactFeedbackStyleLight forView:self.view] impactOccurred];
+    LBImageGalleryController *gallery = [[LBImageGalleryController alloc] initWithMemoResources:allImages initialIndex:imageIndex generation:generation];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:gallery];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self attachThumbnailZoomTransition:nav sourceView:tap.view];
+    [self presentViewController:nav animated:YES completion:nil];
+    return;
+  }
   NSDictionary *resource = objc_getAssociatedObject(tap.view, "resource");
   if (!resource) return;
   NSURL *file = [LBMemosClient.shared cachedResource:resource];
   if (file.isFileURL) {
-    [self openImagePreview:file];
+    [self openImagePreview:file sourceView:tap.view];
     return;
   }
   __weak typeof(self) weakOwner = self;
-  NSUInteger generation = LBMemosClient.shared.generation;
+  __weak UIView *weakSource = tap.view;
   [LBMemosClient.shared downloadResource:resource done:^(NSURL *downloaded, NSError *error) {
     if (downloaded) {
       dispatch_async(dispatch_get_main_queue(), ^{
         typeof(self) owner = weakOwner;
-        if (owner && owner->_visible && generation == LBMemosClient.shared.generation) [owner openImagePreview:downloaded];
+        if (owner && owner->_visible && generation == LBMemosClient.shared.generation) [owner openImagePreview:downloaded sourceView:weakSource];
       });
     }
   }];
 }
+- (void)attachThumbnailZoomTransition:(UIViewController *)vc sourceView:(UIView *)sourceView {
+  if (UIAccessibilityIsReduceMotionEnabled() || !sourceView) return;
+  __weak UIView *weakSource = sourceView;
+  vc.preferredTransition = [UIViewControllerTransition zoomWithOptions:nil sourceViewProvider:^UIView *(UIZoomTransitionSourceViewProviderContext *ctx) {
+    (void)ctx;
+    return weakSource;
+  }];
+}
 - (void)openImagePreview:(NSURL *)file {
+  [self openImagePreview:file sourceView:nil];
+}
+- (void)openImagePreview:(NSURL *)file sourceView:(UIView *)sourceView {
   if (self.presentedViewController || !file.isFileURL) return;
   [[UIImpactFeedbackGenerator feedbackGeneratorWithStyle:UIImpactFeedbackStyleLight forView:self.view] impactOccurred];
   LBReaderImageController *img = [[LBReaderImageController alloc] initWithLocalFile:file];
   UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:img];
   nav.modalPresentationStyle = UIModalPresentationFullScreen;
+  [self attachThumbnailZoomTransition:nav sourceView:sourceView];
   [self presentViewController:nav animated:YES completion:nil];
 }
 
-- (UIView *)buildThumbnailItem:(NSDictionary *)resource width:(CGFloat)w height:(CGFloat)h {
+- (UIView *)buildThumbnailItem:(NSDictionary *)resource allImages:(NSArray<NSDictionary *> *)allImages index:(NSUInteger)index width:(CGFloat)w height:(CGFloat)h {
   UIImageView *iv = [UIImageView new];
   iv.contentMode = UIViewContentModeScaleAspectFill;
   iv.clipsToBounds = YES;
@@ -451,9 +627,16 @@
   iv.backgroundColor = LBTheme.accentSoft;
   iv.translatesAutoresizingMaskIntoConstraints = NO;
   iv.userInteractionEnabled = YES;
+  iv.isAccessibilityElement = YES;
+  iv.accessibilityTraits = UIAccessibilityTraitImage | UIAccessibilityTraitButton;
+  iv.accessibilityLabel = allImages.count > 1
+      ? [NSString stringWithFormat:@"说说配图 %lu/%lu，轻点预览并左右滑动切换", (unsigned long)(index + 1), (unsigned long)allImages.count]
+      : @"说说配图，轻点预览大图";
   UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(thumbnailTapped:)];
   [iv addGestureRecognizer:tap];
   objc_setAssociatedObject(iv, "resource", resource, OBJC_ASSOCIATION_COPY_NONATOMIC);
+  objc_setAssociatedObject(iv, "allImages", allImages, OBJC_ASSOCIATION_COPY_NONATOMIC);
+  objc_setAssociatedObject(iv, "imageIndex", @(index), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   [NSLayoutConstraint activateConstraints:@[
     [iv.widthAnchor constraintEqualToConstant:w],
     [iv.heightAnchor constraintEqualToConstant:h]
@@ -524,15 +707,15 @@
   if (!images.count) return;
 
   if (images.count == 1) {
-    UIView *item = [self buildThumbnailItem:images.firstObject width:180 height:120];
+    UIView *item = [self buildThumbnailItem:images.firstObject allImages:images index:0 width:180 height:120];
     [cell.mediaStack addArrangedSubview:item];
   } else if (images.count <= 3) {
     UIStackView *row = [UIStackView new];
     row.axis = UILayoutConstraintAxisHorizontal;
     row.spacing = 6;
     row.alignment = UIStackViewAlignmentCenter;
-    for (NSDictionary *img in images) {
-      [row addArrangedSubview:[self buildThumbnailItem:img width:76 height:76]];
+    for (NSUInteger i = 0; i < images.count; i++) {
+      [row addArrangedSubview:[self buildThumbnailItem:images[i] allImages:images index:i width:76 height:76]];
     }
     [row addArrangedSubview:[UIView new]];
     [cell.mediaStack addArrangedSubview:row];
@@ -546,7 +729,26 @@
       row.axis = UILayoutConstraintAxisHorizontal;
       row.spacing = 6;
       for (int c = 0; c < 2; c++) {
-        [row addArrangedSubview:[self buildThumbnailItem:images[r * 2 + c] width:76 height:76]];
+        NSUInteger idx = (NSUInteger)(r * 2 + c);
+        [row addArrangedSubview:[self buildThumbnailItem:images[idx] allImages:images index:idx width:76 height:76]];
+      }
+      [row addArrangedSubview:[UIView new]];
+      [col addArrangedSubview:row];
+    }
+    [cell.mediaStack addArrangedSubview:col];
+  } else if (images.count == 8) {
+    // Even count 8 -> symmetric 4x2 grid (zero orphan row)
+    UIStackView *col = [UIStackView new];
+    col.axis = UILayoutConstraintAxisVertical;
+    col.spacing = 6;
+    col.alignment = UIStackViewAlignmentLeading;
+    for (NSUInteger r = 0; r < 2; r++) {
+      UIStackView *row = [UIStackView new];
+      row.axis = UILayoutConstraintAxisHorizontal;
+      row.spacing = 6;
+      for (NSUInteger c = 0; c < 4; c++) {
+        NSUInteger idx = r * 4 + c;
+        [row addArrangedSubview:[self buildThumbnailItem:images[idx] allImages:images index:idx width:62 height:62]];
       }
       [row addArrangedSubview:[UIView new]];
       [col addArrangedSubview:row];
@@ -563,7 +765,7 @@
       row.axis = UILayoutConstraintAxisHorizontal;
       row.spacing = 6;
       for (NSUInteger j = i; j < MIN(i + 3, total); j++) {
-        UIView *item = [self buildThumbnailItem:images[j] width:68 height:68];
+        UIView *item = [self buildThumbnailItem:images[j] allImages:images index:j width:68 height:68];
         if (j == 8 && images.count > 9) {
           UILabel *more = [UILabel new];
           more.text = [NSString stringWithFormat:@"+%lu", (unsigned long)(images.count - 9)];
@@ -589,11 +791,200 @@
   }
 }
 
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return _display.count; }
+- (void)populateLocalThumbnails:(NSArray<NSURL *> *)files inCell:(LBCardCell *)cell {
+  if (!files.count) return;
+  UIStackView *col = [UIStackView new];
+  col.axis = UILayoutConstraintAxisVertical;
+  col.spacing = 6;
+  col.alignment = UIStackViewAlignmentLeading;
+  NSUInteger total = MIN(4, files.count);
+  NSUInteger cols = (total == 1) ? 1 : (total == 2 || total == 4 ? 2 : 3);
+  CGFloat side = (total == 1) ? 120 : 72;
+  for (NSUInteger i = 0; i < total; i += cols) {
+    UIStackView *row = [UIStackView new];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.spacing = 6;
+    for (NSUInteger j = i; j < MIN(i + cols, total); j++) {
+      NSURL *fileURL = files[j];
+      UIImageView *iv = [UIImageView new];
+      iv.contentMode = UIViewContentModeScaleAspectFill;
+      iv.clipsToBounds = YES;
+      iv.layer.cornerRadius = 10;
+      iv.layer.cornerCurve = kCACornerCurveContinuous;
+      iv.backgroundColor = LBTheme.accentSoft;
+      iv.translatesAutoresizingMaskIntoConstraints = NO;
+      iv.userInteractionEnabled = YES;
+      UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(thumbnailTapped:)];
+      [iv addGestureRecognizer:tap];
+      objc_setAssociatedObject(iv, "outboxLocalFiles", files, OBJC_ASSOCIATION_COPY_NONATOMIC);
+      objc_setAssociatedObject(iv, "imageIndex", @(j), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      [NSLayoutConstraint activateConstraints:@[
+        [iv.widthAnchor constraintEqualToConstant:(total == 1 ? 160 : side)],
+        [iv.heightAnchor constraintEqualToConstant:side]
+      ]];
+      NSString *key = [@"outbox:" stringByAppendingString:fileURL.path];
+      UIImage *cached = [_thumbnails objectForKey:key];
+      if (cached) {
+        iv.image = cached;
+      } else {
+        __weak typeof(self) weakSelf = self;
+        __weak UIImageView *weakIV = iv;
+        [_thumbnailQueue addOperationWithBlock:^{
+          @autoreleasepool {
+            CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)fileURL, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
+            UIImage *img = nil; NSUInteger cost = 0;
+            if (src) {
+              CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
+                (id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
+                (id)kCGImageSourceThumbnailMaxPixelSize:@(360),
+                (id)kCGImageSourceCreateThumbnailWithTransform:@YES,
+                (id)kCGImageSourceShouldCacheImmediately:@YES
+              });
+              if (thumb) {
+                cost = CGImageGetBytesPerRow(thumb) * CGImageGetHeight(thumb);
+                img = [UIImage imageWithCGImage:thumb]; CGImageRelease(thumb);
+              }
+              CFRelease(src);
+            }
+            if (!img) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+              typeof(self) owner = weakSelf;
+              if (owner) [owner->_thumbnails setObject:img forKey:key cost:cost];
+              weakIV.image = img;
+            });
+          }
+        }];
+      }
+      [row addArrangedSubview:iv];
+    }
+    [row addArrangedSubview:[UIView new]];
+    [col addArrangedSubview:row];
+  }
+  [cell.mediaStack addArrangedSubview:col];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return _outboxJobs.count + _display.count; }
+- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForRowAtIndexPath:(NSIndexPath *)path {
+  (void)tableView;
+  NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
+  if (memoIndex >= 0 && memoIndex < (NSInteger)_display.count) {
+    id key = _display[memoIndex][@"id"];
+    NSNumber *cached = key ? _rowHeights[key] : nil;
+    if (cached && cached.doubleValue > 44.0) return cached.doubleValue;
+  }
+  return 132.0;
+}
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+  (void)tableView;
+  NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
+  if (memoIndex >= 0 && memoIndex < (NSInteger)_display.count) {
+    id key = _display[memoIndex][@"id"];
+    if (key && cell.frame.size.height > 44.0) _rowHeights[key] = @(cell.frame.size.height);
+  }
+}
+- (void)prefetchCachedThumbnail:(NSDictionary *)resource {
+  NSURL *file = [LBMemosClient.shared cachedResource:resource];
+  if (!file.isFileURL) return;
+  NSUInteger generation = LBMemosClient.shared.generation;
+  NSString *fingerprint = [LBMemosDiskCache fingerprint:resource];
+  if (!fingerprint.length) return;
+  NSString *key = [NSString stringWithFormat:@"%lu:%@", (unsigned long)generation, fingerprint];
+  if ([_thumbnails objectForKey:key] || _thumbnailWaiters[key]) return;
+  _thumbnailWaiters[key] = [NSHashTable weakObjectsHashTable];
+  __weak typeof(self) weakSelf = self;
+  [_thumbnailQueue addOperationWithBlock:^{
+    @autoreleasepool {
+      CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)file,
+          (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
+      UIImage *img = nil; NSUInteger cost = 0;
+      if (src) {
+        NSDictionary *opts = @{
+          (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+          (id)kCGImageSourceThumbnailMaxPixelSize: @(360),
+          (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+          (id)kCGImageSourceShouldCacheImmediately: @YES
+        };
+        CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+        if (thumb) {
+          cost = CGImageGetBytesPerRow(thumb) * CGImageGetHeight(thumb);
+          img = [UIImage imageWithCGImage:thumb]; CGImageRelease(thumb);
+        }
+        CFRelease(src);
+      }
+      dispatch_async(dispatch_get_main_queue(), ^{
+        typeof(self) self = weakSelf;
+        if (!self || generation != LBMemosClient.shared.generation) return;
+        if (img) {
+          [self->_thumbnails setObject:img forKey:key cost:cost];
+          for (UIImageView *view in self->_thumbnailWaiters[key]) view.image = img;
+        }
+        [self->_thumbnailWaiters removeObjectForKey:key];
+      });
+    }
+  }];
+}
+- (void)tableView:(UITableView *)tableView prefetchRowsAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths {
+  (void)tableView;
+  for (NSIndexPath *path in indexPaths) {
+    NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
+    if (memoIndex < 0 || memoIndex >= (NSInteger)_display.count) continue;
+    NSArray *resources = _display[memoIndex][@"resourceList"];
+    if (![resources isKindOfClass:NSArray.class] || !resources.count) continue;
+    NSUInteger prefetched = 0;
+    for (NSDictionary *r in resources) {
+      if (![[r[@"type"] lowercaseString] hasPrefix:@"image/"]) continue;
+      [self prefetchCachedThumbnail:r];
+      if (++prefetched >= 9) break;
+    }
+  }
+}
+- (BOOL)canNavigateToDetail {
+  UINavigationController *nav = self.navigationController;
+  if (!nav || nav.topViewController != self || nav.transitionCoordinator != nil) return NO;
+  if (self.presentedViewController != nil || _openingDetail || _swipeActive) return NO;
+  return YES;
+}
+- (BOOL)tableView:(UITableView *)tableView shouldHighlightRowAtIndexPath:(NSIndexPath *)path {
+  (void)tableView;
+  if (![self canNavigateToDetail]) return NO;
+  NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
+  if (memoIndex >= 0 && memoIndex < (NSInteger)_display.count) {
+    // Decode cached detail images on finger-down (~100ms before finger-up) so
+    // Frame 1 of the zoom transition already shows crisp decoded photos.
+    [LBMemoContentView prewarmMemoImages:_display[memoIndex] generation:_context];
+  }
+  return YES;
+}
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
   LBCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"card" forIndexPath:path];
-  if (path.row >= (NSInteger)_display.count) { [cell finishConfiguration]; return cell; }
-  NSDictionary *memo = _display[path.row];
+  if (path.row < (NSInteger)_outboxJobs.count) {
+    LBMemoOutboxJob *job = _outboxJobs[path.row];
+    objc_setAssociatedObject(cell, "outboxJobID", job.jobID, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    cell.titleLabel.text = job.statusText;
+    cell.titleLabel.font = [LBTheme rounded:13 weight:UIFontWeightSemibold];
+    cell.titleLabel.textColor = (job.state == LBMemoOutboxStateFailed) ? UIColor.systemRedColor
+        : ((job.state == LBMemoOutboxStateWaitingNetwork || job.state == LBMemoOutboxStateUnknownOutcome) ? UIColor.systemOrangeColor : LBTheme.accent);
+    cell.metaLabel.text = nil;
+    NSString *plain = LBMemoPlain(job.content);
+    cell.bodyLabel.text = plain.length ? plain : @"（附件说说）";
+    cell.bodyLabel.numberOfLines = 5;
+    LBRingProgressView *ring = [LBRingProgressView new];
+    ring.state = job.state;
+    [ring setProgress:job.progress animated:NO];
+    cell.trailingView = ring;
+    [self populateLocalThumbnails:[job localImageURLs] inCell:cell];
+    [cell.extraStack addArrangedSubview:LBChip(LBMemoVisibility(job.visibility), LBTheme.muted)];
+    if (job.attachments.count) {
+      [cell.extraStack addArrangedSubview:LBChip([NSString stringWithFormat:@"%lu 个附件", (unsigned long)job.attachments.count], LBTheme.accent)];
+    }
+    [cell.extraStack addArrangedSubview:[UIView new]];
+    [cell finishConfiguration];
+    return cell;
+  }
+  objc_setAssociatedObject(cell, "outboxJobID", nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+  NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
+  if (memoIndex < 0 || memoIndex >= (NSInteger)_display.count) { [cell finishConfiguration]; return cell; }
+  NSDictionary *memo = _display[memoIndex];
   cell.titleLabel.text = LBRelativeTime([memo[@"displayTs"] longLongValue] * 1000);
   cell.titleLabel.font = [LBTheme rounded:13 weight:UIFontWeightSemibold]; cell.titleLabel.textColor = LBTheme.accent;
   cell.metaLabel.text = nil; cell.bodyLabel.text = LBMemoPlain(memo[@"content"]); cell.bodyLabel.numberOfLines = 7;
@@ -621,9 +1012,106 @@
   [cell.extraStack addArrangedSubview:[UIView new]];
   [cell finishConfiguration]; return cell;
 }
+- (void)openMemoDetail:(NSDictionary *)memo {
+  if (![self canNavigateToDetail]) return;
+  _openingDetail = YES;
+  NSNumber *memoID = memo[@"id"];
+  if (memoID) {
+    NSInteger currentIdx = [_display indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
+      (void)i; (void)stop;
+      return [row[@"id"] isEqual:memoID];
+    }];
+    if (currentIdx != NSNotFound) {
+      NSIndexPath *ip = [NSIndexPath indexPathForRow:currentIdx + (NSInteger)_outboxJobs.count inSection:0];
+      LBCardCell *cell = (LBCardCell *)[_table cellForRowAtIndexPath:ip];
+      if ([cell isKindOfClass:LBCardCell.class]) [cell prepareForZoomTransition];
+    }
+  }
+  LBMemosDetailController *detail = [[LBMemosDetailController alloc] initWithMemo:memo];
+  if (!UIAccessibilityIsReduceMotionEnabled() && memoID) {
+    __weak typeof(self) weakSelf = self;
+    UIZoomTransitionOptions *opts = [UIZoomTransitionOptions new];
+    // Avoid stacking a second full-screen Gaussian blur on top of Liquid Glass + aurora
+    // during 120Hz zoom open/return; destination already shares the warm aurora surface.
+    opts.dimmingVisualEffect = nil;
+    opts.dimmingColor = [LBTheme.paper colorWithAlphaComponent:0.18];
+    opts.interactiveDismissShouldBegin = ^BOOL(UIZoomTransitionInteractionContext *ctx) {
+      if (!ctx.willBegin) return NO;
+      CGFloat dx = ctx.velocity.dx;
+      CGFloat ady = fabs(ctx.velocity.dy);
+      if (ctx.location.x <= 44.0) return dx >= 0 && dx + 20.0 >= ady;
+      return dx > 80.0 && dx > ady * 1.35;
+    };
+    detail.preferredTransition = [UIViewControllerTransition zoomWithOptions:opts sourceViewProvider:^UIView *(UIZoomTransitionSourceViewProviderContext *ctx) {
+      (void)ctx;
+      typeof(self) owner = weakSelf;
+      if (!owner) return nil;
+      NSInteger idx = [owner->_display indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
+        (void)i; (void)stop;
+        return [row[@"id"] isEqual:memoID];
+      }];
+      if (idx == NSNotFound) return nil;
+      NSIndexPath *ip = [NSIndexPath indexPathForRow:idx + (NSInteger)owner->_outboxJobs.count inSection:0];
+      LBCardCell *cell = (LBCardCell *)[owner->_table cellForRowAtIndexPath:ip];
+      return [cell isKindOfClass:LBCardCell.class] ? cell.zoomSourceView : nil;
+    }];
+  }
+  [self.navigationController pushViewController:detail animated:YES];
+  __weak typeof(self) weakOwner = self;
+  id<UIViewControllerTransitionCoordinator> coord = self.navigationController.transitionCoordinator;
+  if (coord) {
+    [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+      (void)ctx;
+      typeof(self) strongOwner = weakOwner;
+      if (strongOwner) strongOwner->_openingDetail = NO;
+    }];
+  } else {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      typeof(self) strongOwner = weakOwner;
+      if (strongOwner) strongOwner->_openingDetail = NO;
+    });
+  }
+}
+- (void)handleOutboxTap:(LBMemoOutboxJob *)job {
+  if (self.presentedViewController) return;
+  if (job.state == LBMemoOutboxStateUnknownOutcome) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"上次提交结果待确认"
+                                                                   message:@"网络中断发生在提交瞬间，服务器可能已保存此说说。请先刷新检查时间线，再决定是否重新发布，避免重复。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"先刷新时间线" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { [self refresh]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"确认重新发布" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+      [LBMemoOutboxManager.shared retryJob:job.jobID forceUnknown:YES];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"移除此待确认任务" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+      [LBMemoOutboxManager.shared cancelAndRemoveJob:job.jobID];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+    return;
+  }
+  UIAlertController *sheet = [UIAlertController alertControllerWithTitle:job.statusText
+                                                                 message:@"后台发布支持断网重连与退出重启断点续传，已上传附件不会重复上传。"
+                                                          preferredStyle:UIAlertControllerStyleActionSheet];
+  if (job.state == LBMemoOutboxStateFailed || job.state == LBMemoOutboxStateWaitingNetwork) {
+    [sheet addAction:[UIAlertAction actionWithTitle:@"立即重试发布" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+      [LBMemoOutboxManager.shared retryJob:job.jobID forceUnknown:NO];
+    }]];
+  }
+  [sheet addAction:[UIAlertAction actionWithTitle:@"取消并删除任务" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+    [LBMemoOutboxManager.shared cancelAndRemoveJob:job.jobID];
+  }]];
+  [sheet addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+  [self presentViewController:sheet animated:YES completion:nil];
+}
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
-  if (path.row >= (NSInteger)_display.count) return;
-  [self.navigationController pushViewController:[[LBMemosDetailController alloc] initWithMemo:_display[path.row]] animated:YES];
+  [tableView deselectRowAtIndexPath:path animated:NO];
+  if (path.row < (NSInteger)_outboxJobs.count) {
+    [self handleOutboxTap:_outboxJobs[path.row]];
+    return;
+  }
+  if (![self canNavigateToDetail]) return;
+  NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
+  if (memoIndex < 0 || memoIndex >= (NSInteger)_display.count) return;
+  [self openMemoDetail:_display[memoIndex]];
 }
 - (void)compose {
   if (!LBMemosClient.shared.configured || LBMemosClient.shared.authenticationRequired) { LBMemosPresentConnection(self); return; }
