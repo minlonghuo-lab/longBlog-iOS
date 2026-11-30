@@ -1,3 +1,4 @@
+#import "LBLayout.h"
 #import "LB.h"
 #import "LBPostReader.h"
 #import "LBMdStore.h"
@@ -192,6 +193,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   NSString *_lastMenuFilterMode;
   BOOL _swipeActive;       // a row's swipe actions are open or closing
   BOOL _pendingReload;     // data arrived during a swipe; apply once it ends
+  __weak LBCardCell *_zoomCell;
   BOOL _openingDetail;     // prevents overlapping push/pop zoom transitions
 }
 - (void)viewDidLoad {
@@ -572,13 +574,22 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   if (!self.presentedViewController) [self presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)coordinateCardReturn {
+  id<UIViewControllerTransitionCoordinator> coord = self.transitionCoordinator ?: self.navigationController.transitionCoordinator;
+  if ([coord viewControllerForKey:UITransitionContextToViewControllerKey] == self) {
+    [_zoomCell restoreZoomGlassAlongside:coord];
+  }
+}
+- (void)viewWillAppear:(BOOL)animated {
+  [super viewWillAppear:animated];
+  [self coordinateCardReturn];
+}
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
   _visible = YES;
   _openingDetail = NO;
-  for (UITableViewCell *cell in _table.visibleCells) {
-    if ([cell isKindOfClass:LBCardCell.class]) [(LBCardCell *)cell prepareForZoomTransition];
-  }
+  [_zoomCell restoreZoomGlassAlongside:nil]; // Only if coordinator registration was missed.
+  _zoomCell = nil;
   if (_articlesDirty || !_articles) {
     [self loadArticles];
     [self updateArticleFeedback];
@@ -1061,22 +1072,13 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   if (![self canNavigateToDetail]) return;
   _openingDetail = YES;
   NSString *postId = [p[@"id"] isKindOfClass:NSString.class] ? p[@"id"] : nil;
-  if (postId.length) {
-    NSInteger currentIdx = [_items indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
-      (void)i; (void)stop;
-      return [row[@"id"] isEqual:postId];
-    }];
-    if (currentIdx != NSNotFound) {
-      LBCardCell *cell = (LBCardCell *)[_table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:currentIdx inSection:0]];
-      if ([cell isKindOfClass:LBCardCell.class]) [cell prepareForZoomTransition];
-    }
-  }
   LBPostReaderViewController *reader = [[LBPostReaderViewController alloc] initWithPost:p];
   if (!UIAccessibilityIsReduceMotionEnabled() && postId.length) {
     __weak typeof(self) weakSelf = self;
     UIZoomTransitionOptions *opts = [UIZoomTransitionOptions new];
     // Avoid stacking a second full-screen Gaussian blur on top of Liquid Glass + aurora
     // during 120Hz zoom open/return; destination already shares the warm aurora surface.
+    // Zoom the complete detail surface; do not align just its top strip.
     opts.dimmingVisualEffect = nil;
     opts.dimmingColor = [LBTheme.paper colorWithAlphaComponent:0.18];
     opts.interactiveDismissShouldBegin = ^BOOL(UIZoomTransitionInteractionContext *ctx) {
@@ -1096,7 +1098,12 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
       }];
       if (idx == NSNotFound) return nil;
       LBCardCell *cell = (LBCardCell *)[owner->_table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:idx inSection:0]];
-      return [cell isKindOfClass:LBCardCell.class] ? cell.zoomSourceView : nil;
+      if (![cell isKindOfClass:LBCardCell.class]) return nil;
+      if (owner->_zoomCell != cell) [owner->_zoomCell resetZoomMaterial];
+      owner->_zoomCell = cell;
+      [cell prepareForZoomTransition];
+      [owner coordinateCardReturn]; // The provider may run before or after viewWillAppear.
+      return cell.zoomSourceView;
     }];
   }
   [self.navigationController pushViewController:reader animated:YES];
@@ -1104,9 +1111,11 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   id<UIViewControllerTransitionCoordinator> coord = self.navigationController.transitionCoordinator;
   if (coord) {
     [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-      (void)ctx;
       typeof(self) strongOwner = weakOwner;
-      if (strongOwner) strongOwner->_openingDetail = NO;
+      if (strongOwner) {
+        strongOwner->_openingDetail = NO;
+        if (ctx.isCancelled) [strongOwner->_zoomCell restoreZoomGlassAlongside:nil];
+      }
     }];
   } else {
     dispatch_async(dispatch_get_main_queue(), ^{

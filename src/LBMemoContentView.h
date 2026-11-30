@@ -3,6 +3,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Owns only local, nonpersistent rendering state; credentials never enter WebKit.
 @interface LBMemoContentView : UIView
 - (instancetype)initWithPreview:(void (^)(NSURL *file))preview;
+@property (nonatomic, copy, nullable) void (^previewImage)(NSURL *file, NSArray<NSDictionary *> *images, NSUInteger index, UIImageView *thumbnail);
 @property (nonatomic, copy, nullable) void (^playMedia)(NSDictionary *resource); // Legacy fallback only.
 @property (nonatomic, copy, nullable) void (^installMedia)(UIView *host, NSDictionary *resource);
 @property (nonatomic, copy, nullable) void (^resetMedia)(void);

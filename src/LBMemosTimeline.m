@@ -1,3 +1,4 @@
+#import "LBLayout.h"
 #import "LBMemos.h"
 #import "LBMemosOutbox.h"
 #import "LBMemosCache.h"
@@ -41,6 +42,7 @@
   NSArray<NSString *> *_lastOutboxSignature;
   NSMutableDictionary<id, NSNumber *> *_rowHeights;
   NSString *_lastMenuTag;
+  __weak LBCardCell *_zoomCell;
   BOOL _openingDetail;
 }
 - (instancetype)initWithArchived:(BOOL)archived {
@@ -129,11 +131,20 @@
       children:[_state isEqual:@"NORMAL"] ? @[ archives, connection ] : @[ connection ]];
   return [UIMenu menuWithChildren:@[ filterGroup, manageGroup ]];
 }
+- (void)coordinateCardReturn {
+  id<UIViewControllerTransitionCoordinator> coord = self.transitionCoordinator ?: self.navigationController.transitionCoordinator;
+  if ([coord viewControllerForKey:UITransitionContextToViewControllerKey] == self) {
+    [_zoomCell restoreZoomGlassAlongside:coord];
+  }
+}
+- (void)viewWillAppear:(BOOL)animated {
+  [super viewWillAppear:animated];
+  [self coordinateCardReturn];
+}
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated]; _visible = YES; _openingDetail = NO;
-  for (UITableViewCell *cell in _table.visibleCells) {
-    if ([cell isKindOfClass:LBCardCell.class]) [(LBCardCell *)cell prepareForZoomTransition];
-  }
+  [_zoomCell restoreZoomGlassAlongside:nil]; // Only if coordinator registration was missed.
+  _zoomCell = nil;
   // Avoid redundant full array diff + menu reconstruction when popping back
   // from memo detail untouched; keeps zoom-back locked at 120Hz.
   if (!_hasLocalSeed || _needsRender || !_rows.count || _context != LBMemosClient.shared.generation) {
@@ -560,7 +571,7 @@
     LBImageGalleryController *gallery = [[LBImageGalleryController alloc] initWithLocalFiles:localFiles initialIndex:idx];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:gallery];
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self attachThumbnailZoomTransition:nav sourceView:tap.view];
+    LBInstallMemoImageZoom(nav, gallery, tap.view);
     [self presentViewController:nav animated:YES completion:nil];
     return;
   }
@@ -573,7 +584,7 @@
     LBImageGalleryController *gallery = [[LBImageGalleryController alloc] initWithMemoResources:allImages initialIndex:imageIndex generation:generation];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:gallery];
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self attachThumbnailZoomTransition:nav sourceView:tap.view];
+    LBInstallMemoImageZoom(nav, gallery, tap.view);
     [self presentViewController:nav animated:YES completion:nil];
     return;
   }
@@ -595,14 +606,6 @@
     }
   }];
 }
-- (void)attachThumbnailZoomTransition:(UIViewController *)vc sourceView:(UIView *)sourceView {
-  if (UIAccessibilityIsReduceMotionEnabled() || !sourceView) return;
-  __weak UIView *weakSource = sourceView;
-  vc.preferredTransition = [UIViewControllerTransition zoomWithOptions:nil sourceViewProvider:^UIView *(UIZoomTransitionSourceViewProviderContext *ctx) {
-    (void)ctx;
-    return weakSource;
-  }];
-}
 - (void)openImagePreview:(NSURL *)file {
   [self openImagePreview:file sourceView:nil];
 }
@@ -612,11 +615,11 @@
   LBReaderImageController *img = [[LBReaderImageController alloc] initWithLocalFile:file];
   UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:img];
   nav.modalPresentationStyle = UIModalPresentationFullScreen;
-  [self attachThumbnailZoomTransition:nav sourceView:sourceView];
+  LBInstallMemoImageZoom(nav, nil, sourceView);
   [self presentViewController:nav animated:YES completion:nil];
 }
 
-- (UIView *)buildThumbnailItem:(NSDictionary *)resource allImages:(NSArray<NSDictionary *> *)allImages index:(NSUInteger)index width:(CGFloat)w height:(CGFloat)h {
+- (UIView *)buildThumbnailItem:(NSDictionary *)resource allImages:(NSArray<NSDictionary *> *)allImages group:(LBMemoThumbnailGroup *)group index:(NSUInteger)index width:(CGFloat)w height:(CGFloat)h {
   UIImageView *iv = [UIImageView new];
   iv.contentMode = UIViewContentModeScaleAspectFill;
   iv.clipsToBounds = YES;
@@ -634,6 +637,7 @@
       : @"说说配图，轻点预览大图";
   UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(thumbnailTapped:)];
   [iv addGestureRecognizer:tap];
+  LBRegisterMemoThumbnail(group, index, iv);
   objc_setAssociatedObject(iv, "resource", resource, OBJC_ASSOCIATION_COPY_NONATOMIC);
   objc_setAssociatedObject(iv, "allImages", allImages, OBJC_ASSOCIATION_COPY_NONATOMIC);
   objc_setAssociatedObject(iv, "imageIndex", @(index), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -705,9 +709,10 @@
     if ([type hasPrefix:@"image/"]) [images addObject:r];
   }
   if (!images.count) return;
+  LBMemoThumbnailGroup *group = [NSMapTable strongToWeakObjectsMapTable];
 
   if (images.count == 1) {
-    UIView *item = [self buildThumbnailItem:images.firstObject allImages:images index:0 width:180 height:120];
+    UIView *item = [self buildThumbnailItem:images.firstObject allImages:images group:group index:0 width:180 height:120];
     [cell.mediaStack addArrangedSubview:item];
   } else if (images.count <= 3) {
     UIStackView *row = [UIStackView new];
@@ -715,7 +720,7 @@
     row.spacing = 6;
     row.alignment = UIStackViewAlignmentCenter;
     for (NSUInteger i = 0; i < images.count; i++) {
-      [row addArrangedSubview:[self buildThumbnailItem:images[i] allImages:images index:i width:76 height:76]];
+      [row addArrangedSubview:[self buildThumbnailItem:images[i] allImages:images group:group index:i width:76 height:76]];
     }
     [row addArrangedSubview:[UIView new]];
     [cell.mediaStack addArrangedSubview:row];
@@ -730,7 +735,7 @@
       row.spacing = 6;
       for (int c = 0; c < 2; c++) {
         NSUInteger idx = (NSUInteger)(r * 2 + c);
-        [row addArrangedSubview:[self buildThumbnailItem:images[idx] allImages:images index:idx width:76 height:76]];
+        [row addArrangedSubview:[self buildThumbnailItem:images[idx] allImages:images group:group index:idx width:76 height:76]];
       }
       [row addArrangedSubview:[UIView new]];
       [col addArrangedSubview:row];
@@ -748,7 +753,7 @@
       row.spacing = 6;
       for (NSUInteger c = 0; c < 4; c++) {
         NSUInteger idx = r * 4 + c;
-        [row addArrangedSubview:[self buildThumbnailItem:images[idx] allImages:images index:idx width:62 height:62]];
+        [row addArrangedSubview:[self buildThumbnailItem:images[idx] allImages:images group:group index:idx width:62 height:62]];
       }
       [row addArrangedSubview:[UIView new]];
       [col addArrangedSubview:row];
@@ -765,7 +770,7 @@
       row.axis = UILayoutConstraintAxisHorizontal;
       row.spacing = 6;
       for (NSUInteger j = i; j < MIN(i + 3, total); j++) {
-        UIView *item = [self buildThumbnailItem:images[j] allImages:images index:j width:68 height:68];
+        UIView *item = [self buildThumbnailItem:images[j] allImages:images group:group index:j width:68 height:68];
         if (j == 8 && images.count > 9) {
           UILabel *more = [UILabel new];
           more.text = [NSString stringWithFormat:@"+%lu", (unsigned long)(images.count - 9)];
@@ -797,6 +802,7 @@
   col.axis = UILayoutConstraintAxisVertical;
   col.spacing = 6;
   col.alignment = UIStackViewAlignmentLeading;
+  LBMemoThumbnailGroup *group = [NSMapTable strongToWeakObjectsMapTable];
   NSUInteger total = MIN(4, files.count);
   NSUInteger cols = (total == 1) ? 1 : (total == 2 || total == 4 ? 2 : 3);
   CGFloat side = (total == 1) ? 120 : 72;
@@ -816,6 +822,7 @@
       iv.userInteractionEnabled = YES;
       UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(thumbnailTapped:)];
       [iv addGestureRecognizer:tap];
+      LBRegisterMemoThumbnail(group, j, iv);
       objc_setAssociatedObject(iv, "outboxLocalFiles", files, OBJC_ASSOCIATION_COPY_NONATOMIC);
       objc_setAssociatedObject(iv, "imageIndex", @(j), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
       [NSLayoutConstraint activateConstraints:@[
@@ -1016,23 +1023,13 @@
   if (![self canNavigateToDetail]) return;
   _openingDetail = YES;
   NSNumber *memoID = memo[@"id"];
-  if (memoID) {
-    NSInteger currentIdx = [_display indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
-      (void)i; (void)stop;
-      return [row[@"id"] isEqual:memoID];
-    }];
-    if (currentIdx != NSNotFound) {
-      NSIndexPath *ip = [NSIndexPath indexPathForRow:currentIdx + (NSInteger)_outboxJobs.count inSection:0];
-      LBCardCell *cell = (LBCardCell *)[_table cellForRowAtIndexPath:ip];
-      if ([cell isKindOfClass:LBCardCell.class]) [cell prepareForZoomTransition];
-    }
-  }
   LBMemosDetailController *detail = [[LBMemosDetailController alloc] initWithMemo:memo];
   if (!UIAccessibilityIsReduceMotionEnabled() && memoID) {
     __weak typeof(self) weakSelf = self;
     UIZoomTransitionOptions *opts = [UIZoomTransitionOptions new];
     // Avoid stacking a second full-screen Gaussian blur on top of Liquid Glass + aurora
     // during 120Hz zoom open/return; destination already shares the warm aurora surface.
+    // Zoom the complete detail surface; do not align just its top strip.
     opts.dimmingVisualEffect = nil;
     opts.dimmingColor = [LBTheme.paper colorWithAlphaComponent:0.18];
     opts.interactiveDismissShouldBegin = ^BOOL(UIZoomTransitionInteractionContext *ctx) {
@@ -1053,7 +1050,12 @@
       if (idx == NSNotFound) return nil;
       NSIndexPath *ip = [NSIndexPath indexPathForRow:idx + (NSInteger)owner->_outboxJobs.count inSection:0];
       LBCardCell *cell = (LBCardCell *)[owner->_table cellForRowAtIndexPath:ip];
-      return [cell isKindOfClass:LBCardCell.class] ? cell.zoomSourceView : nil;
+      if (![cell isKindOfClass:LBCardCell.class]) return nil;
+      if (owner->_zoomCell != cell) [owner->_zoomCell resetZoomMaterial];
+      owner->_zoomCell = cell;
+      [cell prepareForZoomTransition];
+      [owner coordinateCardReturn]; // The provider may run before or after viewWillAppear.
+      return cell.zoomSourceView;
     }];
   }
   [self.navigationController pushViewController:detail animated:YES];
@@ -1061,9 +1063,11 @@
   id<UIViewControllerTransitionCoordinator> coord = self.navigationController.transitionCoordinator;
   if (coord) {
     [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-      (void)ctx;
       typeof(self) strongOwner = weakOwner;
-      if (strongOwner) strongOwner->_openingDetail = NO;
+      if (strongOwner) {
+        strongOwner->_openingDetail = NO;
+        if (ctx.isCancelled) [strongOwner->_zoomCell restoreZoomGlassAlongside:nil];
+      }
     }];
   } else {
     dispatch_async(dispatch_get_main_queue(), ^{

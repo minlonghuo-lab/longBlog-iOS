@@ -25,7 +25,8 @@
   return self;
 }
 - (void)viewDidLoad {
-  [super viewDidLoad]; self.title = @"说说详情";
+  [super viewDidLoad]; self.view.clipsToBounds = YES;
+  self.title = @"说说详情";
   self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
   _scroll = [UIScrollView new]; _scroll.backgroundColor = UIColor.clearColor;
   LBInstallContentScrollView(self, _scroll, nil);
@@ -33,41 +34,27 @@
   _content = [[LBMemoContentView alloc] initWithPreview:^(NSURL *file) {
     typeof(self) self = weakSelf;
     if (!self || !self->_visible || self->_context != LBMemosClient.shared.generation || self.presentedViewController) return;
-    NSString *ext = file.pathExtension.lowercaseString;
-    BOOL isImg = [@[@"jpg", @"jpeg", @"png", @"heic", @"heif", @"gif", @"webp"] containsObject:ext];
-    if (isImg) {
-      NSMutableArray<NSDictionary *> *imgResources = [NSMutableArray array];
-      NSArray *allResources = [self->_displayMemo[@"resourceList"] isKindOfClass:NSArray.class] ? self->_displayMemo[@"resourceList"] : @[];
-      for (NSDictionary *r in allResources) {
-        NSString *mime = [r[@"type"] lowercaseString] ?: @"";
-        NSString *fext = [r[@"filename"] pathExtension].lowercaseString ?: @"";
-        if ([mime hasPrefix:@"image/"] || [@[@"jpg", @"jpeg", @"png", @"heic", @"heif", @"gif", @"webp"] containsObject:fext]) {
-          [imgResources addObject:r];
-        }
-      }
-      if (imgResources.count > 1) {
-        NSUInteger startIndex = 0;
-        NSString *targetPath = file.URLByStandardizingPath.path;
-        for (NSUInteger i = 0; i < imgResources.count; i++) {
-          NSURL *cached = [LBMemosClient.shared cachedResource:imgResources[i]];
-          if (cached && [cached.URLByStandardizingPath.path isEqualToString:targetPath]) { startIndex = i; break; }
-        }
-        LBImageGalleryController *gallery = [[LBImageGalleryController alloc] initWithMemoResources:imgResources initialIndex:startIndex generation:self->_context];
-        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:gallery];
-        nav.modalPresentationStyle = UIModalPresentationFullScreen;
-        [self presentViewController:nav animated:YES completion:nil];
-        return;
-      }
-      LBReaderImageController *img = [[LBReaderImageController alloc] initWithLocalFile:file];
-      UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:img];
-      nav.modalPresentationStyle = UIModalPresentationFullScreen;
-      [self presentViewController:nav animated:YES completion:nil];
-      return;
-    }
     self->_previewFile = file;
     QLPreviewController *preview = [QLPreviewController new]; preview.dataSource = self;
     [self presentViewController:preview animated:YES completion:nil];
   }];
+  _content.previewImage = ^(NSURL *file, NSArray<NSDictionary *> *images, NSUInteger index, UIImageView *thumbnail) {
+    typeof(self) self = weakSelf;
+    BOOL isImg = index < images.count;
+    if (!isImg || !self || !self->_visible || self->_context != LBMemosClient.shared.generation || self.presentedViewController) return;
+    LBImageGalleryController *gallery = nil;
+    UIViewController *viewer = nil;
+    if (images.count > 1) {
+      gallery = [[LBImageGalleryController alloc] initWithMemoResources:images initialIndex:index generation:self->_context];
+      viewer = gallery;
+    } else {
+      viewer = [[LBReaderImageController alloc] initWithLocalFile:file];
+    }
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:viewer];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    LBInstallMemoImageZoom(nav, gallery, thumbnail);
+    [self presentViewController:nav animated:YES completion:nil];
+  };
   _content.openDiagram = ^(NSString *dataURL, NSUInteger generation) {
     typeof(self) self = weakSelf;
     if (!self || !self->_visible || generation != self->_context || generation != LBMemosClient.shared.generation || self.presentedViewController) return;
