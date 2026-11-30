@@ -1,5 +1,6 @@
 #import "LB.h"
 #import "LBPostReader.h"
+#import "LBReaderBodyPath.h"
 #import "LBMdStore.h"
 #import "LBDiagramPreview.h"
 #import "LBMemos.h"
@@ -960,9 +961,9 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   NSDictionary *snapshot = [item copy];
   NSBlockOperation *op = [NSBlockOperation blockOperationWithBlock:^{
     NSDictionary *loaded = [LBMdStore.shared loadArticle:postId];
-    NSString *parent = [[loaded[@"filePath"] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    NSString *file = [loaded[@"filePath"] stringByResolvingSymlinksInPath].stringByStandardizingPath;
     NSMutableDictionary *merged = nil;
-    if ([parent isEqualToString:rootPath]) {
+    if (LBReaderBodyInsideRoot(rootPath.fileSystemRepresentation, file.fileSystemRepresentation)) {
       merged = [snapshot mutableCopy]; [merged addEntriesFromDictionary:loaded];
     }
     NSDictionary *full = [merged copy];
