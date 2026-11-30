@@ -31,7 +31,9 @@ static inline CGFloat LBChipWidth(UIView *view) {
 }
 
 @implementation LBCardCell {
-  UIView *_zoomHost;
+  UIView *_zoomHost, *_zoomFill;
+  BOOL _zoomPrepared, _restoringGlass, _fallbackRestore;
+  NSUInteger _materialGeneration;
   UIVisualEffectView *_glass;
   UIStackView *_stack, *_head;
   UIView *_trailingHost;
@@ -47,8 +49,7 @@ static inline CGFloat LBChipWidth(UIView *view) {
     // painting an opaque rectangle behind the rounded card while swiping.
     self.backgroundConfiguration = [UIBackgroundConfiguration clearConfiguration];
     self.automaticallyUpdatesBackgroundConfiguration = NO;
-    // Wrap _glass inside a plain UIView so UIZoomTransition portals a standard
-    // CALayer container rather than mutating UIGlassEffect's private capsule state.
+    // One zoom source owns the outline, glass, opaque fill and text.
     _zoomHost = [UIView new];
     _zoomHost.translatesAutoresizingMaskIntoConstraints = NO;
     _zoomHost.backgroundColor = UIColor.clearColor;
@@ -58,7 +59,18 @@ static inline CGFloat LBChipWidth(UIView *view) {
     [self.contentView addSubview:_zoomHost];
     _glass = [LBTheme glassWithTint:[LBTheme.surface colorWithAlphaComponent:0.50] interactive:NO];
     _glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:24]];
+    _glass.userInteractionEnabled = NO;
     [_zoomHost addSubview:_glass];
+    _glass.layer.borderWidth = 0; // Draw exactly one outline, above the fill.
+    _zoomHost.layer.borderWidth = 0.5;
+    [self updateZoomBorder];
+    [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ] withAction:@selector(updateZoomBorder)];
+    _zoomFill = [[UIView alloc] initWithFrame:_zoomHost.bounds];
+    _zoomFill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _zoomFill.userInteractionEnabled = NO;
+    _zoomFill.backgroundColor = LBTheme.surface;
+    _zoomFill.alpha = 0;
+    [_zoomHost addSubview:_zoomFill];
     _titleLabel = [UILabel new];
     _titleLabel.font = [LBTheme rounded:17 weight:UIFontWeightSemibold];
     _titleLabel.textColor = LBTheme.ink;
@@ -102,13 +114,14 @@ static inline CGFloat LBChipWidth(UIView *view) {
     _stack.axis = UILayoutConstraintAxisVertical;
     _stack.spacing = 6;
     _stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [_glass.contentView addSubview:_stack];
+    // Only this one copy of the content travels with the solid fill.
+    [_zoomHost addSubview:_stack];
     [_extraStack setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     // Content is never compressible; only the outer cell-bottom link may yield
     // (999) during a transient row height, so the card overflows, never cuts.
     NSLayoutConstraint *glassBottom = [_zoomHost.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-6];
     glassBottom.priority = UILayoutPriorityRequired - 1;
-    NSLayoutConstraint *stackBottom = [_stack.bottomAnchor constraintEqualToAnchor:_glass.contentView.bottomAnchor constant:-16];
+    NSLayoutConstraint *stackBottom = [_stack.bottomAnchor constraintEqualToAnchor:_zoomHost.bottomAnchor constant:-16];
 
     [NSLayoutConstraint activateConstraints:@[
       [_zoomHost.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:6],
@@ -119,10 +132,10 @@ static inline CGFloat LBChipWidth(UIView *view) {
       [_glass.bottomAnchor constraintEqualToAnchor:_zoomHost.bottomAnchor],
       [_glass.leadingAnchor constraintEqualToAnchor:_zoomHost.leadingAnchor],
       [_glass.trailingAnchor constraintEqualToAnchor:_zoomHost.trailingAnchor],
-      [_stack.topAnchor constraintEqualToAnchor:_glass.contentView.topAnchor constant:16],
+      [_stack.topAnchor constraintEqualToAnchor:_zoomHost.topAnchor constant:16],
       stackBottom,
-      [_stack.leadingAnchor constraintEqualToAnchor:_glass.contentView.leadingAnchor constant:18],
-      [_stack.trailingAnchor constraintEqualToAnchor:_glass.contentView.trailingAnchor constant:-18],
+      [_stack.leadingAnchor constraintEqualToAnchor:_zoomHost.leadingAnchor constant:18],
+      [_stack.trailingAnchor constraintEqualToAnchor:_zoomHost.trailingAnchor constant:-18],
     ]];
   }
   return self;
@@ -152,11 +165,11 @@ static CGFloat LBScreenWidth(UIView *view) {
 
 - (void)prepareForReuse {
   [super prepareForReuse];
+  [self settleZoomMaterial:NO];
   [self resetCardContent];
 }
 // Idempotent; also used before an in-place reconfigure (no prepareForReuse then).
 - (void)resetCardContent {
-  [self prepareForZoomTransition];
   for (UIView *v in _extraStack.arrangedSubviews) [v removeFromSuperview];
   _moreChip = nil; _lastChipAvailable = 0;
   for (UIView *v in _mediaStack.arrangedSubviews) [v removeFromSuperview];
@@ -254,19 +267,49 @@ static CGFloat LBScreenWidth(UIView *view) {
     [v.leadingAnchor constraintEqualToAnchor:_trailingHost.leadingAnchor], [v.trailingAnchor constraintEqualToAnchor:_trailingHost.trailingAnchor],
   ]];
 }
-- (UIView *)zoomSourceView {
-  return _zoomHost;
+- (void)updateZoomBorder {
+  BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+  _zoomHost.layer.borderColor = [UIColor colorWithWhite:1 alpha:dark ? 0.18 : 0.35].CGColor;
+}
+- (UIView *)zoomSourceView { return _zoomHost; }
+- (void)settleZoomMaterial:(BOOL)shielded {
+  ++_materialGeneration;
+  _fallbackRestore = NO;
+  _restoringGlass = NO;
+  _zoomPrepared = shielded;
+  [_zoomFill.layer removeAllAnimations]; // Our backing only, never UIKit's portal.
+  [UIView performWithoutAnimation:^{
+    self->_zoomFill.alpha = shielded ? 1 : 0;
+    self->_glass.hidden = shielded;
+  }];
 }
 - (void)prepareForZoomTransition {
-  [_zoomHost.layer removeAllAnimations];
-  _zoomHost.transform = CGAffineTransformIdentity;
-  _zoomHost.alpha = 1.0;
-  _zoomHost.hidden = NO;
-  _zoomHost.layer.cornerRadius = 24;
-  [_glass.layer removeAllAnimations];
-  _glass.transform = CGAffineTransformIdentity;
-  _glass.alpha = 1.0;
-  _glass.hidden = NO;
+  // UIKit may request the same source multiple times during an interactive pop.
+  if (!_zoomPrepared || _fallbackRestore) [self settleZoomMaterial:YES];
+}
+- (void)resetZoomMaterial { [self settleZoomMaterial:NO]; }
+- (void)restoreZoomGlassAlongside:(id<UIViewControllerTransitionCoordinator>)coordinator {
+  if (!_zoomPrepared || _restoringGlass) return;
+  _restoringGlass = YES;
+  NSUInteger generation = ++_materialGeneration;
+  _glass.hidden = NO; // Under the solid fill, revealed together with the moving outline.
+  void (^reveal)(void) = ^{
+    if (generation == self->_materialGeneration) self->_zoomFill.alpha = 0;
+  };
+  if (coordinator) {
+    BOOL queued = [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+      reveal();
+    } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+      if (generation == self->_materialGeneration) [self settleZoomMaterial:ctx.isCancelled];
+    }];
+    // A late provider can miss registration. viewDidAppear supplies the fallback.
+    if (!queued && generation == _materialGeneration) [self settleZoomMaterial:YES];
+  } else {
+    _fallbackRestore = YES;
+    [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.18 animations:reveal completion:^(BOOL finished) {
+      if (generation == self->_materialGeneration) [self settleZoomMaterial:NO];
+    }];
+  }
 }
 - (void)setCardTint:(UIColor *)tint {
   if (_currentTint == tint || [_currentTint isEqual:tint]) return;
@@ -275,16 +318,6 @@ static CGFloat LBScreenWidth(UIView *view) {
   g.interactive = NO;
   g.tintColor = tint ?: [LBTheme.surface colorWithAlphaComponent:0.50];
   _glass.effect = g;
-}
-- (void)setHighlighted:(BOOL)h animated:(BOOL)a {
-  [super setHighlighted:h animated:LBShouldAnimate(a)];
-  if (!LBShouldAnimate(a)) { _zoomHost.transform = CGAffineTransformIdentity; return; }
-  // App Store Today style crisp press-down without fighting native zoom transition.
-  [UIView animateWithDuration:h ? 0.08 : 0.18 delay:0
-                      options:(UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut)
-                   animations:^{
-    self->_zoomHost.transform = h ? CGAffineTransformMakeScale(0.982, 0.982) : CGAffineTransformIdentity;
-  } completion:nil];
 }
 @end
 

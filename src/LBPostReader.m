@@ -7,6 +7,7 @@
 #import "LBPostEditor.h"
 #import "LBMarkdown.h"
 #import "LBNavigationController.h"
+#import <objc/runtime.h>
 #import <WebKit/WebKit.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -354,10 +355,11 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
     CGFloat progress = MIN(1.0, t.y / 240.0);
     CGFloat scale = 1.0 - progress * 0.25;
     backdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:MAX(0.1, 1.0 - progress * 0.75)];
-    _scroll.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, t.y), scale, scale);
+    if (!UIAccessibilityIsReduceMotionEnabled())
+      _scroll.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, t.y), scale, scale);
   } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
     CGPoint v = [pan velocityInView:self.view];
-    if (t.y > 60 || v.y > 450) {
+    if (pan.state == UIGestureRecognizerStateEnded && (t.y > 60 || v.y > 450)) {
       [self close];
     } else {
       [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:0 animations:^{
@@ -377,6 +379,42 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
 @end
 
 #pragma mark - Swipeable multi-image gallery
+static char LBMemoThumbnailGroupKey;
+void LBRegisterMemoThumbnail(LBMemoThumbnailGroup *group, NSUInteger index, UIImageView *thumbnail) {
+  [group setObject:thumbnail forKey:@(index)];
+  objc_setAssociatedObject(thumbnail, &LBMemoThumbnailGroupKey, group, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static BOOL LBMemoThumbnailIsVisible(UIView *view) {
+  UIWindow *window = view.window;
+  if (!window || CGRectIsEmpty(view.bounds)) return NO;
+  CGRect visible = [view convertRect:view.bounds toView:window];
+  for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
+    if (ancestor.hidden || ancestor.alpha <= 0.01) return NO;
+    if (ancestor.clipsToBounds || ancestor == window) {
+      visible = CGRectIntersection(visible, [ancestor convertRect:ancestor.bounds toView:window]);
+      if (CGRectIsEmpty(visible)) return NO;
+    }
+  }
+  return YES;
+}
+
+void LBInstallMemoImageZoom(UIViewController *presented, LBImageGalleryController *gallery, UIView *tappedThumbnail) {
+  if (UIAccessibilityIsReduceMotionEnabled()) {
+    presented.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    return;
+  }
+  LBMemoThumbnailGroup *group = objc_getAssociatedObject(tappedThumbnail, &LBMemoThumbnailGroupKey);
+  if (!group || !LBMemoThumbnailIsVisible(tappedThumbnail)) return;
+  __weak LBImageGalleryController *weakGallery = gallery;
+  presented.preferredTransition = [UIViewControllerTransition zoomWithOptions:nil sourceViewProvider:^UIView *(UIZoomTransitionSourceViewProviderContext *ctx) {
+    // Read at transition time, not tap time. A standalone preview contains only index zero.
+    UIImageView *target = [group objectForKey:@(weakGallery.currentIndex)];
+    if (UIAccessibilityIsReduceMotionEnabled() || !LBMemoThumbnailIsVisible(target) ||
+        objc_getAssociatedObject(target, &LBMemoThumbnailGroupKey) != group) return nil;
+    return target;
+  }];
+}
 @interface LBImageGalleryController () <UIPageViewControllerDataSource, UIPageViewControllerDelegate>
 @end
 @implementation LBImageGalleryController {
@@ -843,18 +881,18 @@ static void LBPreRenderArticleIntoPool(NSDictionary *fullPost, NSString *rootPat
 
   NSURL *site = LBReaderSiteURL(fullPost);
   NSDictionary *payload = LBReaderBuildPayload(fullPost, site, entry.resources, NO, 1, YES);
-  __weak LBReaderPreRenderedEntry *weakEntry = entry;
   [entry.webView callAsyncJavaScript:@"return window.LBReaderRender(payload);" arguments:@{@"payload":payload} inFrame:nil inContentWorld:entry.world completionHandler:^(id result, NSError *error) {
     (void)result;
-    LBReaderPreRenderedEntry *strongEntry = weakEntry;
-    if (!strongEntry) return;
+    // Keep the operation state until completion even after a tap removes it
+    // from the pool. The entry's callback holds only a weak view controller.
+    LBReaderPreRenderedEntry *strongEntry = entry;
     strongEntry.rendering = NO;
     strongEntry.rendered = (error == nil);
     strongEntry.failed = (error != nil);
     void (^cb)(BOOL) = strongEntry.onRenderComplete;
     strongEntry.onRenderComplete = nil;
     if (cb) cb(error == nil);
-    if (error) {
+    if (error && [LBReaderPreRenderedPool containsObject:strongEntry]) {
       [LBReaderPreRenderedPool removeObject:strongEntry];
       LBDisposePreRenderedEntry(strongEntry);
     }
@@ -875,6 +913,71 @@ static LBReaderPreRenderedEntry *LBClaimPreRenderedEntry(NSString *postId, NSStr
     }
   }
   return nil;
+}
+
+// All requests enter on main (table prefetch/highlight or detail construction).
+// The queue bounds disk contention; a tap promotes a queued prefetch instead
+// of doing a second read/parse of the very same local file.
+@interface LBReaderBodyJob : NSObject
+@property (nonatomic, strong) NSBlockOperation *operation;
+@property (nonatomic, strong) NSMutableArray *readers;
+@property (nonatomic) BOOL preRender;
+@end
+@implementation LBReaderBodyJob
+@end
+
+static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preRender,
+                               NSOperationQueuePriority priority, void (^reader)(NSDictionary *)) {
+  static NSOperationQueue *io;
+  static NSMutableDictionary<NSArray *, LBReaderBodyJob *> *jobs;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    io = [NSOperationQueue new]; io.maxConcurrentOperationCount = 2;
+    io.qualityOfService = NSQualityOfServiceUtility;
+    jobs = [NSMutableDictionary dictionary];
+  });
+  NSString *postId = LBReaderString(item[@"id"]), *sig = LBReaderContentSignature(item);
+  NSString *cacheKey = LBArticleBodyCacheKey(rootPath, postId);
+  if (!cacheKey) { if (reader) reader(nil); return; }
+  NSUInteger generation = LBReaderPrewarmGeneration;
+  NSDictionary *cached = [LBArticleBodyCache() objectForKey:cacheKey];
+  if (cached && [LBReaderContentSignature(cached) isEqualToString:sig]) {
+    if (reader) reader(cached);
+    else if (preRender) LBPreRenderArticleIntoPool(cached, rootPath, generation);
+    return;
+  }
+  NSArray *key = @[rootPath, postId, sig, @(generation)];
+  LBReaderBodyJob *job = jobs[key];
+  if (job) {
+    job.preRender |= preRender;
+    if (reader) [job.readers addObject:[reader copy]];
+    if (priority > job.operation.queuePriority) job.operation.queuePriority = priority;
+    return;
+  }
+  job = [LBReaderBodyJob new]; job.preRender = preRender;
+  job.readers = [NSMutableArray array]; if (reader) [job.readers addObject:[reader copy]];
+  jobs[key] = job;
+  NSDictionary *snapshot = [item copy];
+  NSBlockOperation *op = [NSBlockOperation blockOperationWithBlock:^{
+    NSDictionary *loaded = [LBMdStore.shared loadArticle:postId];
+    NSString *parent = [[loaded[@"filePath"] stringByDeletingLastPathComponent] stringByResolvingSymlinksInPath];
+    NSMutableDictionary *merged = nil;
+    if ([parent isEqualToString:rootPath]) {
+      merged = [snapshot mutableCopy]; [merged addEntriesFromDictionary:loaded];
+    }
+    NSDictionary *full = [merged copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      LBReaderBodyJob *finished = jobs[key]; [jobs removeObjectForKey:key];
+      NSString *activeRoot = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+      NSDictionary *current = [activeRoot isEqualToString:rootPath] ? full : nil;
+      if (current && generation == LBReaderPrewarmGeneration) [LBArticleBodyCache() setObject:current forKey:cacheKey];
+      for (void (^done)(NSDictionary *) in finished.readers) done(current);
+      // A live reader already owns rendering; don't launch a competing hidden DOM.
+      if (!finished.readers.count && finished.preRender && current && generation == LBReaderPrewarmGeneration)
+        LBPreRenderArticleIntoPool(current, rootPath, generation);
+    });
+  }];
+  op.queuePriority = priority; job.operation = op; [io addOperation:op];
 }
 
 @interface LBPostReaderViewController () <WKNavigationDelegate, WKScriptMessageHandler, QLPreviewControllerDataSource>
@@ -914,23 +1017,8 @@ static LBReaderPreRenderedEntry *LBClaimPreRenderedEntry(NSString *postId, NSStr
   if (!articles.count) return;
   NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
   if (!rootPath.length) return;
-  NSArray<NSDictionary *> *batch = [articles copy];
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    for (NSDictionary *item in batch) {
-      NSString *postId = LBReaderString(item[@"id"]);
-      if (!postId.length) continue;
-      NSString *cacheKey = LBArticleBodyCacheKey(rootPath, postId);
-      NSDictionary *cached = cacheKey ? [LBArticleBodyCache() objectForKey:cacheKey] : nil;
-      NSString *sig = LBReaderContentSignature(item);
-      if (cached && [LBReaderContentSignature(cached) isEqualToString:sig]) continue;
-      NSDictionary *loaded = [LBMdStore.shared loadArticle:postId];
-      if (loaded && cacheKey) {
-        NSMutableDictionary *merged = [item mutableCopy];
-        [merged addEntriesFromDictionary:loaded];
-        [LBArticleBodyCache() setObject:[merged copy] forKey:cacheKey];
-      }
-    }
-  });
+  for (NSDictionary *item in articles)
+    LBRequestLocalBody(item, rootPath, NO, NSOperationQueuePriorityLow, nil);
 }
 + (void)invalidatePrewarmedCache {
   void (^clear)(void) = ^{
@@ -961,65 +1049,18 @@ static LBReaderPreRenderedEntry *LBClaimPreRenderedEntry(NSString *postId, NSStr
   NSArray<NSDictionary *> *slice = [articles subarrayWithRange:NSMakeRange(0, MIN(articles.count, (NSUInteger)20))];
   NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
   if (!rootPath.length) return;
-  NSUInteger generation = LBReaderPrewarmGeneration;
   LBReplenishWarmStandby();
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    NSMutableArray<NSDictionary *> *topReady = [NSMutableArray array];
-    for (NSDictionary *item in slice) {
-      NSString *postId = LBReaderString(item[@"id"]);
-      if (!postId.length) continue;
-      NSString *cacheKey = LBArticleBodyCacheKey(rootPath, postId);
-      NSDictionary *cached = cacheKey ? [LBArticleBodyCache() objectForKey:cacheKey] : nil;
-      NSString *sig = LBReaderContentSignature(item);
-      if (!cached || ![LBReaderContentSignature(cached) isEqualToString:sig]) {
-        NSDictionary *loaded = [LBMdStore.shared loadArticle:postId];
-        if (loaded) {
-          NSMutableDictionary *merged = [item mutableCopy];
-          [merged addEntriesFromDictionary:loaded];
-          cached = [merged copy];
-          if (cacheKey) [LBArticleBodyCache() setObject:cached forKey:cacheKey];
-        }
-      }
-      if (cached && topReady.count < 2 && !LBPostNeedsMermaid(cached)) {
-        [topReady addObject:cached];
-      }
-    }
-    if (!topReady.count) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (generation != LBReaderPrewarmGeneration) return;
-      LBPreRenderArticleIntoPool(topReady[0], rootPath, generation);
-      if (topReady.count > 1) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-          if (generation == LBReaderPrewarmGeneration) LBPreRenderArticleIntoPool(topReady[1], rootPath, generation);
-        });
-      }
-    });
-  });
+  NSUInteger i = 0;
+  for (NSDictionary *item in slice) {
+    BOOL nearTop = i++ < 2;
+    LBRequestLocalBody(item, rootPath, nearTop, nearTop ? NSOperationQueuePriorityNormal : NSOperationQueuePriorityLow, nil);
+  }
 }
 + (void)prewarmPost:(NSDictionary *)post {
   NSString *postId = LBReaderString(post[@"id"]);
   NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
   if (!postId.length || !rootPath.length) return;
-  NSUInteger generation = LBReaderPrewarmGeneration;
-  NSString *cacheKey = LBArticleBodyCacheKey(rootPath, postId);
-  NSDictionary *cached = cacheKey ? [LBArticleBodyCache() objectForKey:cacheKey] : nil;
-  NSString *sig = LBReaderContentSignature(post);
-  if (cached && [LBReaderContentSignature(cached) isEqualToString:sig]) {
-    LBPreRenderArticleIntoPool(cached, rootPath, generation);
-    return;
-  }
-  NSDictionary *postCopy = [post copy];
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    NSDictionary *loaded = [LBMdStore.shared loadArticle:postId];
-    if (!loaded) return;
-    NSMutableDictionary *merged = [postCopy mutableCopy];
-    [merged addEntriesFromDictionary:loaded];
-    NSDictionary *full = [merged copy];
-    if (cacheKey) [LBArticleBodyCache() setObject:full forKey:cacheKey];
-    dispatch_async(dispatch_get_main_queue(), ^{
-      LBPreRenderArticleIntoPool(full, rootPath, generation);
-    });
-  });
+  LBRequestLocalBody(post, rootPath, YES, NSOperationQueuePriorityHigh, nil);
 }
 - (instancetype)initWithPost:(NSDictionary *)post {
   if ((self = [super init])) {
@@ -1027,37 +1068,18 @@ static LBReaderPreRenderedEntry *LBClaimPreRenderedEntry(NSString *postId, NSStr
     NSString *postId = LBReaderString(_post[@"id"]);
     if (![self memoPreview] && ![_post[@"isEditorPreview"] boolValue] && postId.length && ![_post[@"markdown"] isKindOfClass:NSString.class]) {
       NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
-      NSString *cacheKey = LBArticleBodyCacheKey(rootPath, postId);
-      NSDictionary *cached = cacheKey ? [LBArticleBodyCache() objectForKey:cacheKey] : nil;
-      if (cached && [LBReaderContentSignature(cached) isEqualToString:LBReaderContentSignature(_post)]) {
-        NSMutableDictionary *merged = [_post mutableCopy];
-        [merged addEntriesFromDictionary:cached];
-        _post = merged;
-        _bodyLoaded = YES;
-        return self;
-      }
-      // Load full local Markdown off the main thread when cache missed.
-      _bodyLoaded = NO;
       __weak typeof(self) weakSelf = self;
-      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSDictionary *full = [LBMdStore.shared loadArticle:postId];
-        dispatch_async(dispatch_get_main_queue(), ^{
-          typeof(self) owner = weakSelf;
-          if (!owner) return;
-          if (full) {
-            NSMutableDictionary *merged = [owner->_post mutableCopy];
-            [merged addEntriesFromDictionary:full];
-            owner->_post = merged;
-            if (cacheKey) [LBArticleBodyCache() setObject:[merged copy] forKey:cacheKey];
-          }
-          owner->_bodyLoaded = YES;
-          if (!owner.isViewLoaded) return;
-          if (owner->_usedWarmStandby && LBPostNeedsMermaid(owner->_post)) {
-            [owner mountReaderWebViewAllowingWarm:NO];
-          } else if (owner->_ready && !owner->_rendered) {
-            [owner renderPost];
-          }
-        });
+      LBRequestLocalBody(_post, rootPath, NO, NSOperationQueuePriorityVeryHigh, ^(NSDictionary *full) {
+        typeof(self) owner = weakSelf;
+        if (!owner || owner->_bodyLoaded) return; // A claimed pre-render already supplied the body.
+        if (full) owner->_post = full;
+        owner->_bodyLoaded = YES;
+        if (!owner.isViewLoaded) return;
+        if (!owner->_usedMermaidReader && LBPostNeedsMermaid(owner->_post)) {
+          [owner mountReaderWebViewAllowingWarm:NO];
+        } else if (owner->_ready && !owner->_rendered) {
+          [owner renderPost];
+        }
       });
     } else {
       _bodyLoaded = YES;
@@ -1072,6 +1094,7 @@ static LBReaderPreRenderedEntry *LBClaimPreRenderedEntry(NSString *postId, NSStr
 }
 - (void)viewDidLoad {
   [super viewDidLoad];
+  self.view.clipsToBounds = YES;
   self.view.backgroundColor = LBTheme.paper;
   if (![self memoPreview]) {
     // Match LBCardCell & LBMemoContentView warm aurora + translucent frosted surface

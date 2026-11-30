@@ -21,7 +21,14 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 @interface LBImageGalleryController : UIPageViewController
+/// Only changes when UIPageViewController commits a page turn.
+@property (nonatomic, readonly) NSUInteger currentIndex;
 - (instancetype)initWithMemoResources:(NSArray<NSDictionary *> *)resources initialIndex:(NSUInteger)index generation:(NSUInteger)generation;
 - (instancetype)initWithLocalFiles:(NSArray<NSURL *> *)files initialIndex:(NSUInteger)index;
 @end
+
+/// One weak index per rendered attachment group. Rebuilding a card/row never retargets an old gallery.
+typedef NSMapTable<NSNumber *, UIImageView *> LBMemoThumbnailGroup;
+FOUNDATION_EXPORT void LBRegisterMemoThumbnail(LBMemoThumbnailGroup *group, NSUInteger index, UIImageView *thumbnail);
+FOUNDATION_EXPORT void LBInstallMemoImageZoom(UIViewController *presented, LBImageGalleryController * _Nullable gallery, UIView * _Nullable tappedThumbnail);
 NS_ASSUME_NONNULL_END

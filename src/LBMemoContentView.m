@@ -1,4 +1,5 @@
 #import "LBMemoContentView.h"
+#import "LBPostReader.h"
 #import "LBMemosCache.h"
 #import "LBMemosDiskCache.h"
 #import <WebKit/WebKit.h>
@@ -415,6 +416,9 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
   NSArray *resources = [memo[@"resourceList"] isKindOfClass:NSArray.class] ? memo[@"resourceList"] : @[];
   NSMutableArray *ordered = [NSMutableArray array];
   for (NSDictionary *resource in resources) if (LBMemoIsImage(resource)) [ordered addObject:resource];
+  NSArray<NSDictionary *> *galleryImages = [ordered copy];
+  LBMemoThumbnailGroup *group = [NSMapTable strongToWeakObjectsMapTable];
+  NSUInteger nextImageIndex = 0;
   for (NSDictionary *resource in resources) if (!LBMemoIsImage(resource)) [ordered addObject:resource];
   __weak typeof(self) weakSelf = self;
   for (NSDictionary *resource in ordered) {
@@ -432,12 +436,19 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
     }
     LBMemoAttachmentView *row = [[LBMemoAttachmentView alloc] initWithResource:resource action:^{}];
     row.layoutEnabled = YES;
+    NSUInteger imageIndex = row.imageResource ? nextImageIndex++ : NSNotFound;
+    if (row.imageResource) LBRegisterMemoThumbnail(group, imageIndex, row.imageView);
     __weak LBMemoAttachmentView *weakRow = row;
     row.action = ^{
       typeof(self) self = weakSelf; LBMemoAttachmentView *item = weakRow;
       if (!self || !item || ![self currentRevision:self->_revision]) return;
       if (LBMemoPlayable(item.resource) && self->_visible && self.playMedia) { self.playMedia(item.resource); return; }
-      if (item.file) { if (self->_visible && self->_preview) self->_preview(item.file); return; }
+      if (item.file) {
+        if (!self->_visible || item.superview != self->_attachments) return;
+        if (item.imageResource && self.previewImage) self.previewImage(item.file, galleryImages, imageIndex, item.imageView);
+        else if (self->_preview) self->_preview(item.file);
+        return;
+      }
       item.wantsPreview = !item.imageResource;
       if (![self->_queue containsObject:item]) [self->_queue addObject:item];
       [self pumpDownloads];
