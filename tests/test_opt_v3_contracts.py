@@ -19,10 +19,16 @@ class OptV3Contracts(unittest.TestCase):
     def test_card_fluid_zoom_transitions(self):
         self.assertIn('zoomSourceView', read('LB.h'))
         self.assertIn('- (UIView *)zoomSourceView', read('LBCard.m'))
+        transition = read('LBCardZoom.m')
+        self.assertIn('shell.clipsToBounds = YES', transition)
+        for layer in ('glass', 'pageStage', 'summaryShot'):
+            self.assertIn(f'[shell addSubview:{layer}];', transition)
+        self.assertIn('shell.frame = end', transition)
+        self.assertIn('[carrier removeFromSuperview];', transition)
         for name in ('LBContent.m', 'LBMemosTimeline.m'):
             code = read(name)
-            self.assertIn('UIViewControllerTransition zoomWithOptions:', code)
-            self.assertIn('cell.zoomSourceView', code)
+            self.assertIn('LBInstallCardZoom(', code)
+            self.assertIn('return cell;', code)
             self.assertIn('UIAccessibilityIsReduceMotionEnabled()', code)
 
     def test_memo_swipeable_image_gallery_and_even_grid(self):
@@ -70,7 +76,7 @@ class OptV3Contracts(unittest.TestCase):
         self.assertIn('LBMemoDetailImageCache', memo_content)
         self.assertIn('static NSArray<NSRegularExpression *> *regexes;', views)
         self.assertIn('setTabBarHidden:hideTabBar', app)
-        self.assertIn('prepareForZoomTransition', card)
+        self.assertIn('- (UIView *)zoomSourceView { return _zoomHost; }', card)
         self.assertNotIn('8192', card)
 
     def test_wenkai_light_theme_and_instant_article_prerender(self):
@@ -116,14 +122,12 @@ class OptV3Contracts(unittest.TestCase):
         self.assertIn('shouldHighlightRowAtIndexPath:', content)
         self.assertIn('prefetchRowsAtIndexPaths:', content)
         self.assertIn('estimatedHeightForRowAtIndexPath:', content)
-        self.assertIn('opts.dimmingVisualEffect = nil;', content)
         self.assertIn('[LBPostReaderViewController prewarmPost:', content)
         self.assertIn('[LBPostReaderViewController prewarmArticles:', content)
         timeline = read('LBMemosTimeline.m')
         self.assertIn('prefetchRowsAtIndexPaths:', timeline)
         self.assertIn('estimatedHeightForRowAtIndexPath:', timeline)
         self.assertIn('prewarmMemoImages:', timeline)
-        self.assertIn('opts.dimmingVisualEffect = nil;', timeline)
         # 5. Both article detail and memo detail hide bottom tab bar smoothly, never minimize to circle
         self.assertIn('[vc isKindOfClass:LBMemosDetailController.class]', app)
         self.assertNotIn('UITabBarMinimizeBehaviorOnScrollDown', app)
@@ -133,8 +137,9 @@ class OptV3Contracts(unittest.TestCase):
         self.assertIn('CFBundleIconName: AppIcon', proj)
         for code in (content, timeline):
             self.assertIn('canNavigateToDetail', code)
-            self.assertIn('if (!ctx.willBegin) return NO;', code)
-            self.assertIn('ctx.velocity.dx', code)
+        navigation = read('LBNavigationController.m')
+        self.assertIn('dx > dy * 1.35', navigation)
+        self.assertIn('updateInteractiveTransition:progress', navigation)
         self.assertIn('canRecycle', reader_m)
         self.assertIn('prewarmMemoEngine', read('LBMemoContentView.h'))
         self.assertIn('LBMemoSharedWarmWeb', read('LBMemoContentView.m'))

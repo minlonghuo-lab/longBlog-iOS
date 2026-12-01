@@ -1,3 +1,4 @@
+#import "LBCardZoom.h"
 #import "LBLayout.h"
 #import "LB.h"
 #import "LBPostReader.h"
@@ -193,7 +194,6 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   NSString *_lastMenuFilterMode;
   BOOL _swipeActive;       // a row's swipe actions are open or closing
   BOOL _pendingReload;     // data arrived during a swipe; apply once it ends
-  __weak LBCardCell *_zoomCell;
   BOOL _openingDetail;     // prevents overlapping push/pop zoom transitions
 }
 - (void)viewDidLoad {
@@ -574,22 +574,10 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   if (!self.presentedViewController) [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)coordinateCardReturn {
-  id<UIViewControllerTransitionCoordinator> coord = self.transitionCoordinator ?: self.navigationController.transitionCoordinator;
-  if ([coord viewControllerForKey:UITransitionContextToViewControllerKey] == self) {
-    [_zoomCell restoreZoomGlassAlongside:coord];
-  }
-}
-- (void)viewWillAppear:(BOOL)animated {
-  [super viewWillAppear:animated];
-  [self coordinateCardReturn];
-}
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
   _visible = YES;
   _openingDetail = NO;
-  [_zoomCell restoreZoomGlassAlongside:nil]; // Only if coordinator registration was missed.
-  _zoomCell = nil;
   if (_articlesDirty || !_articles) {
     [self loadArticles];
     [self updateArticleFeedback];
@@ -1075,21 +1063,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   LBPostReaderViewController *reader = [[LBPostReaderViewController alloc] initWithPost:p];
   if (!UIAccessibilityIsReduceMotionEnabled() && postId.length) {
     __weak typeof(self) weakSelf = self;
-    UIZoomTransitionOptions *opts = [UIZoomTransitionOptions new];
-    // Avoid stacking a second full-screen Gaussian blur on top of Liquid Glass + aurora
-    // during 120Hz zoom open/return; destination already shares the warm aurora surface.
-    // Zoom the complete detail surface; do not align just its top strip.
-    opts.dimmingVisualEffect = nil;
-    opts.dimmingColor = [LBTheme.paper colorWithAlphaComponent:0.18];
-    opts.interactiveDismissShouldBegin = ^BOOL(UIZoomTransitionInteractionContext *ctx) {
-      if (!ctx.willBegin) return NO;
-      CGFloat dx = ctx.velocity.dx;
-      CGFloat ady = fabs(ctx.velocity.dy);
-      if (ctx.location.x <= 44.0) return dx >= 0 && dx + 20.0 >= ady;
-      return dx > 80.0 && dx > ady * 1.35;
-    };
-    reader.preferredTransition = [UIViewControllerTransition zoomWithOptions:opts sourceViewProvider:^UIView *(UIZoomTransitionSourceViewProviderContext *ctx) {
-      (void)ctx;
+    LBInstallCardZoom(reader, self, ^LBCardCell *{
       typeof(self) owner = weakSelf;
       if (!owner) return nil;
       NSInteger idx = [owner->_items indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
@@ -1099,12 +1073,8 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
       if (idx == NSNotFound) return nil;
       LBCardCell *cell = (LBCardCell *)[owner->_table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:idx inSection:0]];
       if (![cell isKindOfClass:LBCardCell.class]) return nil;
-      if (owner->_zoomCell != cell) [owner->_zoomCell resetZoomMaterial];
-      owner->_zoomCell = cell;
-      [cell prepareForZoomTransition];
-      [owner coordinateCardReturn]; // The provider may run before or after viewWillAppear.
-      return cell.zoomSourceView;
-    }];
+      return cell;
+    });
   }
   [self.navigationController pushViewController:reader animated:YES];
   __weak typeof(self) weakOwner = self;
@@ -1112,10 +1082,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   if (coord) {
     [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
       typeof(self) strongOwner = weakOwner;
-      if (strongOwner) {
-        strongOwner->_openingDetail = NO;
-        if (ctx.isCancelled) [strongOwner->_zoomCell restoreZoomGlassAlongside:nil];
-      }
+      if (strongOwner) strongOwner->_openingDetail = NO;
     }];
   } else {
     dispatch_async(dispatch_get_main_queue(), ^{

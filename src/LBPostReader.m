@@ -1096,7 +1096,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.view.clipsToBounds = YES;
-  self.view.backgroundColor = LBTheme.paper;
+  self.view.backgroundColor = [self memoPreview] ? LBTheme.paper : UIColor.clearColor;
   if (![self memoPreview]) {
     // Match LBCardCell & LBMemoContentView warm aurora + translucent frosted surface
     // identically so card-to-detail expansion has zero palette jump.
