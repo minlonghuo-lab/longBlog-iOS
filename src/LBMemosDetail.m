@@ -30,6 +30,7 @@
   self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
   _scroll = [UIScrollView new]; _scroll.backgroundColor = UIColor.clearColor;
   LBInstallContentScrollView(self, _scroll, nil);
+  self.view.backgroundColor = UIColor.clearColor;
   __weak typeof(self) weakSelf = self;
   _content = [[LBMemoContentView alloc] initWithPreview:^(NSURL *file) {
     typeof(self) self = weakSelf;

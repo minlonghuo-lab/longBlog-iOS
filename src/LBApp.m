@@ -16,6 +16,7 @@
 @implementation LBTabBarController {
   __weak UIViewController *_registeredReader;
   __weak UINavigationController *_transitionNavigationController;
+  __weak UINavigationController *_cardReturningNavigationController;
   BOOL _policyUpdateScheduled;
   BOOL _applyingPolicy;
   NSUInteger _navigationRevision;
@@ -45,8 +46,11 @@
     self.tabBar.alpha = 1.0;
     self.tabBar.userInteractionEnabled = YES;
   }
-  if ([vc.navigationController isKindOfClass:LBNavigationController.class])
-    [(LBNavigationController *)vc.navigationController reconcileChrome];
+  if ([vc.navigationController isKindOfClass:LBNavigationController.class]) {
+    LBNavigationController *navigation = (LBNavigationController *)vc.navigationController;
+    [navigation reconcileChrome];
+    [navigation reconcileCardZoomForController:vc];
+  }
   BOOL isReader = [vc isKindOfClass:LBPostReaderViewController.class];
   if (!isReader || _registeredReader == vc) return;
   // The reader owns this direct WKWebView child. Use only its public scrollView,
@@ -151,7 +155,7 @@
   vc.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
   vc.navigationItem.style = UINavigationItemStyleBrowser;
   BOOL hideTabBar = [self shouldHideTabBarForViewController:vc];
-  if (self.isTabBarHidden != hideTabBar) {
+  if (self.isTabBarHidden != hideTabBar && _cardReturningNavigationController != nav) {
     [self setTabBarHidden:hideTabBar animated:LBShouldAnimate(animated)];
   }
   NSUInteger revision = ++_navigationRevision;
@@ -178,10 +182,33 @@
     [self updateMinimizePolicy];
   }
 }
+- (id<UIViewControllerAnimatedTransitioning>)navigationController:(UINavigationController *)nav
+    animationControllerForOperation:(UINavigationControllerOperation)operation
+    fromViewController:(UIViewController *)from toViewController:(UIViewController *)to {
+  if (![nav isKindOfClass:LBNavigationController.class]) return nil;
+  LBCardZoom *animator = [(LBNavigationController *)nav cardZoomForOperation:operation from:from to:to];
+  if (animator && operation == UINavigationControllerOperationPop) _cardReturningNavigationController = nav;
+  return animator;
+}
+
+- (id<UIViewControllerInteractiveTransitioning>)navigationController:(UINavigationController *)nav
+    interactionControllerForAnimationController:(id<UIViewControllerAnimatedTransitioning>)animator {
+  if (![nav isKindOfClass:LBNavigationController.class]) return nil;
+  return [(LBNavigationController *)nav cardZoomInteractionForAnimator:animator];
+}
+
 - (void)navigationController:(UINavigationController *)nav didShowViewController:(UIViewController *)vc animated:(BOOL)animated {
   (void)animated;
+  if ([nav isKindOfClass:LBNavigationController.class])
+    [(LBNavigationController *)nav reconcileCardZoomForController:vc];
   if (_transitionNavigationController == nav) _transitionNavigationController = nil;
+  BOOL cardReturn = _cardReturningNavigationController == nav;
+  if (cardReturn) _cardReturningNavigationController = nil;
   if (nav == [self activeTabViewController]) {
+    if (cardReturn) {
+      [self updateMinimizePolicy];
+      return;
+    }
     BOOL hideTabBar = [self shouldHideTabBarForViewController:vc];
     if (self.isTabBarHidden != hideTabBar) {
       [self setTabBarHidden:hideTabBar animated:NO];

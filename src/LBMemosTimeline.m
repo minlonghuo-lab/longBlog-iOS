@@ -1,3 +1,4 @@
+#import "LBCardZoom.h"
 #import "LBLayout.h"
 #import "LBMemos.h"
 #import "LBMemosOutbox.h"
@@ -42,7 +43,6 @@
   NSArray<NSString *> *_lastOutboxSignature;
   NSMutableDictionary<id, NSNumber *> *_rowHeights;
   NSString *_lastMenuTag;
-  __weak LBCardCell *_zoomCell;
   BOOL _openingDetail;
 }
 - (instancetype)initWithArchived:(BOOL)archived {
@@ -131,20 +131,8 @@
       children:[_state isEqual:@"NORMAL"] ? @[ archives, connection ] : @[ connection ]];
   return [UIMenu menuWithChildren:@[ filterGroup, manageGroup ]];
 }
-- (void)coordinateCardReturn {
-  id<UIViewControllerTransitionCoordinator> coord = self.transitionCoordinator ?: self.navigationController.transitionCoordinator;
-  if ([coord viewControllerForKey:UITransitionContextToViewControllerKey] == self) {
-    [_zoomCell restoreZoomGlassAlongside:coord];
-  }
-}
-- (void)viewWillAppear:(BOOL)animated {
-  [super viewWillAppear:animated];
-  [self coordinateCardReturn];
-}
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated]; _visible = YES; _openingDetail = NO;
-  [_zoomCell restoreZoomGlassAlongside:nil]; // Only if coordinator registration was missed.
-  _zoomCell = nil;
   // Avoid redundant full array diff + menu reconstruction when popping back
   // from memo detail untouched; keeps zoom-back locked at 120Hz.
   if (!_hasLocalSeed || _needsRender || !_rows.count || _context != LBMemosClient.shared.generation) {
@@ -1026,21 +1014,7 @@
   LBMemosDetailController *detail = [[LBMemosDetailController alloc] initWithMemo:memo];
   if (!UIAccessibilityIsReduceMotionEnabled() && memoID) {
     __weak typeof(self) weakSelf = self;
-    UIZoomTransitionOptions *opts = [UIZoomTransitionOptions new];
-    // Avoid stacking a second full-screen Gaussian blur on top of Liquid Glass + aurora
-    // during 120Hz zoom open/return; destination already shares the warm aurora surface.
-    // Zoom the complete detail surface; do not align just its top strip.
-    opts.dimmingVisualEffect = nil;
-    opts.dimmingColor = [LBTheme.paper colorWithAlphaComponent:0.18];
-    opts.interactiveDismissShouldBegin = ^BOOL(UIZoomTransitionInteractionContext *ctx) {
-      if (!ctx.willBegin) return NO;
-      CGFloat dx = ctx.velocity.dx;
-      CGFloat ady = fabs(ctx.velocity.dy);
-      if (ctx.location.x <= 44.0) return dx >= 0 && dx + 20.0 >= ady;
-      return dx > 80.0 && dx > ady * 1.35;
-    };
-    detail.preferredTransition = [UIViewControllerTransition zoomWithOptions:opts sourceViewProvider:^UIView *(UIZoomTransitionSourceViewProviderContext *ctx) {
-      (void)ctx;
+    LBInstallCardZoom(detail, self, ^LBCardCell *{
       typeof(self) owner = weakSelf;
       if (!owner) return nil;
       NSInteger idx = [owner->_display indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
@@ -1051,12 +1025,8 @@
       NSIndexPath *ip = [NSIndexPath indexPathForRow:idx + (NSInteger)owner->_outboxJobs.count inSection:0];
       LBCardCell *cell = (LBCardCell *)[owner->_table cellForRowAtIndexPath:ip];
       if (![cell isKindOfClass:LBCardCell.class]) return nil;
-      if (owner->_zoomCell != cell) [owner->_zoomCell resetZoomMaterial];
-      owner->_zoomCell = cell;
-      [cell prepareForZoomTransition];
-      [owner coordinateCardReturn]; // The provider may run before or after viewWillAppear.
-      return cell.zoomSourceView;
-    }];
+      return cell;
+    });
   }
   [self.navigationController pushViewController:detail animated:YES];
   __weak typeof(self) weakOwner = self;
@@ -1064,10 +1034,7 @@
   if (coord) {
     [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
       typeof(self) strongOwner = weakOwner;
-      if (strongOwner) {
-        strongOwner->_openingDetail = NO;
-        if (ctx.isCancelled) [strongOwner->_zoomCell restoreZoomGlassAlongside:nil];
-      }
+      if (strongOwner) strongOwner->_openingDetail = NO;
     }];
   } else {
     dispatch_async(dispatch_get_main_queue(), ^{

@@ -246,11 +246,10 @@ extern NSString *const LBSiteDataDidChange;
 @property (nonatomic, readonly) UIStackView *extraStack;   // thumbnails / chips
 @property (nonatomic, readonly) UIStackView *mediaStack;   // thumbnail grid / media host
 @property (nonatomic, strong, nullable) UIView *trailingView;
-@property (nonatomic, readonly) UIView *zoomSourceView;    // Liquid Glass card for iOS 26 zoom transitions
-- (void)prepareForZoomTransition;
-- (void)resetZoomMaterial; // A source row can move or disappear between push and pop.
-/// Fade only the card's solid backing; UIKit owns the source view and gesture.
-- (void)restoreZoomGlassAlongside:(nullable id<UIViewControllerTransitionCoordinator>)coordinator;
+@property (nonatomic, readonly) UIView *zoomSourceView;
+@property (nonatomic, readonly) UIView *zoomContentView;
+@property (nonatomic, readonly) UIColor *zoomGlassTint;
+@property (nonatomic, readonly) UIColor *zoomBorderColor;
 - (void)setCardTint:(nullable UIColor *)tint;
 - (void)finishConfiguration; // Set arranged-view visibility BEFORE automatic row sizing.
 - (void)resetCardContent;    // Clear content before an in-place reconfigure.
