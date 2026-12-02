@@ -399,6 +399,26 @@ static BOOL LBOutboxIsUnknownCreateOutcome(NSError *error) {
 
 - (void)memosChanged:(NSNotification *)note {
   (void)note;
+  NSString *currentKey = LBOutboxCurrentAccountKey();
+  if (_activeJobID.length) {
+    LBMemoOutboxJob *active = [self jobWithID:_activeJobID];
+    if (!currentKey.length || !active || ![active.accountKey isEqualToString:currentKey]) {
+      [_activeUploadTask cancel];
+      _activeUploadTask = nil;
+      if (active) {
+        if (active.state == LBMemoOutboxStatePublishing && !active.originalMemo) {
+          active.state = LBMemoOutboxStateUnknownOutcome;
+          active.lastError = @"账号或会话切换期间发布结果待确认，请刷新核对，未自动重发";
+        } else if (active.state == LBMemoOutboxStateUploading || active.state == LBMemoOutboxStatePublishing) {
+          active.state = LBMemoOutboxStateQueued;
+        }
+      }
+      _activeJobID = nil;
+      [self persistQueue];
+      [self notifyChange];
+      [self endBackgroundProtection];
+    }
+  }
   [self resumePendingIfNeeded];
 }
 
@@ -719,7 +739,12 @@ static BOOL LBOutboxIsUnknownCreateOutcome(NSError *error) {
       if (!owner || ![owner->_activeJobID isEqualToString:job.jobID]) return;
       owner->_activeJobID = nil;
       if (generation != LBMemosClient.shared.generation) {
-        job.state = LBMemoOutboxStateQueued;
+        if (!job.originalMemo) {
+          job.state = LBMemoOutboxStateUnknownOutcome;
+          job.lastError = @"连接或账号变化期间创建结果未知，请先刷新核对，未自动重发";
+        } else {
+          job.state = LBMemoOutboxStateQueued;
+        }
         [owner persistQueue];
         [owner notifyChange];
         return;

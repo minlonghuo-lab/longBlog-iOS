@@ -1,4 +1,5 @@
 #import "LBLayout.h"
+#import "LBAuth.h"
 #import "LBArchive.h"
 
 #pragma mark - Card cell
@@ -154,6 +155,7 @@
   UIStackView *_navSubtitleStack;
   UIImageView *_navSyncIcon;
   UILabel *_navSubtitleLabel;
+  UIBarButtonItem *_gearItem, *_archiveItem;
 }
 - (void)viewDidLoad {
   [super viewDidLoad];
@@ -161,7 +163,8 @@
   self.title = @"终端留言";
 
   // Header Title View (Consistent typography with Posts, Memos and Dashboard)
-  _navHeaderView = [UIView new];
+  _navHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 220, 42)];
+  _navHeaderView.translatesAutoresizingMaskIntoConstraints = NO;
   _navTitleLabel = [UILabel new];
   _navTitleLabel.text = @"终端留言";
   _navTitleLabel.font = [LBTheme rounded:18 weight:UIFontWeightBold];
@@ -190,8 +193,9 @@
   navStack.translatesAutoresizingMaskIntoConstraints = NO;
   [_navHeaderView addSubview:navStack];
   [NSLayoutConstraint activateConstraints:@[
-    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor],
-    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor],
+    [_navHeaderView.heightAnchor constraintGreaterThanOrEqualToConstant:40],
+    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor constant:2],
+    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor constant:-2],
     [navStack.leadingAnchor constraintEqualToAnchor:_navHeaderView.leadingAnchor],
     [navStack.trailingAnchor constraintEqualToAnchor:_navHeaderView.trailingAnchor]
   ]];
@@ -204,24 +208,37 @@
   _table.delegate = self;
   _table.rowHeight = UITableViewAutomaticDimension;
   _table.estimatedRowHeight = 120;
-  _table.contentInset = UIEdgeInsetsMake(4, 0, 70, 0);
+  _table.contentInset = UIEdgeInsetsMake(8, 0, 76, 0);
   [_table registerClass:LBSessionCell.class forCellReuseIdentifier:@"s"];
   UIRefreshControl *rc = [UIRefreshControl new];
   [rc addTarget:self action:@selector(pull:) forControlEvents:UIControlEventValueChanged];
   _table.refreshControl = rc;
   LBInstallContentScrollView(self, _table, nil);
 
-  UIBarButtonItem *gear = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
-                                                           style:UIBarButtonItemStylePlain target:self action:@selector(openSettings)];
-  gear.accessibilityLabel = @"连接与设置";
-  UIBarButtonItem *archive = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"archivebox"] style:UIBarButtonItemStylePlain target:self action:@selector(openArchive)];
-  archive.accessibilityLabel = @"过期留言归档";
-  self.navigationItem.rightBarButtonItems = @[ gear, archive ];
+  _gearItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
+                                               style:UIBarButtonItemStylePlain target:self action:@selector(openSettings)];
+  _gearItem.accessibilityLabel = @"连接与设置";
+  _archiveItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"archivebox"] style:UIBarButtonItemStylePlain target:self action:@selector(openArchive)];
+  _archiveItem.accessibilityLabel = @"过期留言归档";
+  self.navigationItem.rightBarButtonItems = [LBAPI.shared configured] ? @[ _gearItem, _archiveItem ] : @[ _gearItem ];
 
   [self buildEmptyState];
   [self buildStatusPill];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:LBSyncDidChange object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authDidChange) name:LBAuthSessionDidChangeNotification object:nil];
   [self reload];
+}
+- (void)authDidChange {
+  if (![LBAPI.shared configured]) {
+    _displaySessions = @[];
+    _rowsSignature = @"__unauthenticated__";
+    [_table reloadData];
+    if (self.navigationController.viewControllers.count > 1) {
+      [self.navigationController popToRootViewControllerAnimated:NO];
+    }
+  }
+  [self reload];
+  if ([LBAPI.shared configured]) [LBSync.shared refresh:nil];
 }
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
@@ -231,6 +248,7 @@
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
   _visible = YES;
+  [LBAuthSession.shared prefetchChatTicketIfNeeded];
   [_relativeTimer invalidate];
   __weak typeof(self) weakSelf = self;
   _relativeTimer = [NSTimer scheduledTimerWithTimeInterval:30 repeats:YES block:^(NSTimer *t) { [weakSelf reload]; }];
@@ -274,12 +292,13 @@
   _emptyBody.numberOfLines = 0;
   _emptyBody.textAlignment = NSTextAlignmentCenter;
   UIButtonConfiguration *bc = [UIButtonConfiguration prominentGlassButtonConfiguration];
-  bc.title = @"连接博客";
-  bc.image = [UIImage systemImageNamed:@"key.horizontal.fill"];
+  bc.title = @"使用 GitHub 统一登录";
+  bc.image = [UIImage systemImageNamed:@"person.crop.circle.badge.checkmark"];
   bc.imagePadding = 8;
   bc.baseBackgroundColor = LBTheme.accent;
   bc.contentInsets = NSDirectionalEdgeInsetsMake(12, 22, 12, 22);
-  _emptyButton = [UIButton buttonWithConfiguration:bc primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [self openSettings]; }]];
+  __weak typeof(self) weakSelf = self;
+  _emptyButton = [UIButton buttonWithConfiguration:bc primaryAction:[UIAction actionWithHandler:^(UIAction *a) { LBStartUnifiedSignIn(weakSelf); }]];
   UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, _emptyTitle, _emptyBody, _emptyButton ]];
   st.axis = UILayoutConstraintAxisVertical;
   st.alignment = UIStackViewAlignmentCenter;
@@ -325,6 +344,7 @@
 }
 
 - (void)pull:(id)sender {
+  if (![LBAPI.shared configured]) { [self->_table.refreshControl endRefreshing]; return; }
   [LBSync.shared refresh:^(BOOL fresh) { [self->_table.refreshControl endRefreshing]; }];
 }
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
@@ -338,8 +358,13 @@
   _needsReload = NO;
   LBSync *s = LBSync.shared;
   BOOL configured = [LBAPI.shared configured];
-  NSInteger unread = [s unreadCount];
-  NSString *subtitle = !configured ? @"未连接"
+  NSArray<UIBarButtonItem *> *barItems = configured ? @[ _gearItem, _archiveItem ] : @[ _gearItem ];
+  if (![self.navigationItem.rightBarButtonItems isEqualToArray:barItems]) {
+    self.navigationItem.rightBarButtonItems = barItems;
+  }
+  NSInteger unread = configured ? [s unreadCount] : 0;
+  NSString *subtitle = !configured
+      ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录")
       : unread ? [NSString stringWithFormat:@"%ld 个会话有新消息", (long)unread]
       : [NSString stringWithFormat:@"%lu 个进行中的会话", (unsigned long)s.sessions.count];
   self.navigationItem.subtitle = nil;
@@ -347,9 +372,12 @@
   _navSyncIcon.tintColor = !configured ? LBTheme.muted : (unread ? UIColor.systemOrangeColor : [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0]);
   _empty.hidden = configured && s.sessions.count > 0;
   _emptyButton.hidden = configured;
+  _statusPill.hidden = !configured;
   if (!configured) {
-    _emptyTitle.text = @"还没连上博客";
-    _emptyBody.text = @"填入站长密钥后，访客在终端里发来的留言会出现在这里，并推送到你的锁屏。";
+    _emptyTitle.text = LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"还没登录站长账号";
+    _emptyBody.text = LBAuthSession.shared.reauthenticationRequired
+        ? @"当前设备的站长会话已过期或已被撤销，重新验证 GitHub 身份后即可恢复接收留言。"
+        : @"使用 GitHub 统一登录后，自动领取短期票据直连上海 CloudBase 接收访客留言并推送到锁屏。";
   } else if (s.lastError && !s.sessions.count) {
     _emptyTitle.text = @"暂时连不上";
     _emptyBody.text = s.lastError.localizedDescription;
@@ -367,11 +395,14 @@
   _statusPill.accessibilityLabel = status;
   if (_swipeActive) return;
   NSMutableArray *parts = [NSMutableArray array];
-  for (LBSession *session in s.sessions) [parts addObject:[NSString stringWithFormat:@"%@:%ld:%d", session.sessionId, (long)session.sequence, [s isUnread:session]]];
-  NSString *signature = [parts componentsJoinedByString:@"|"];
+  if (configured) {
+    for (LBSession *session in s.sessions) [parts addObject:[NSString stringWithFormat:@"%@:%ld:%d", session.sessionId, (long)session.sequence, [s isUnread:session]]];
+  }
+  NSString *signature = configured ? [parts componentsJoinedByString:@"|"] : @"__unauthenticated__";
   if (![_rowsSignature isEqualToString:signature]) {
     _rowsSignature = signature;
-    _displaySessions = [s.sessions copy];
+    if (configured) _displaySessions = [s.sessions copy];
+    else _displaySessions = @[];
     [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
   }
 }

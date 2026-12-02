@@ -115,7 +115,7 @@ class ProductionAlgorithms(unittest.TestCase):
             self.assertEqual(base64.b64decode(pending['payload']), b'original')
             self.assertEqual(submissions, 1)
         resume = SOURCE.split('- (void)resumePending:(NSDictionary *)pending {', 1)[1].split('- (void)prepareSync', 1)[0]
-        self.assertIn('confirmCommit:commit base:base', resume)
+        self.assertIn('confirmPending:pending', resume)
         self.assertNotIn('commitChanges:', resume)
         self.assertIn('[self applyPublish:', resume)
 
@@ -287,7 +287,7 @@ class ExactReferencePathFixture(unittest.TestCase):
 
     def test_pending_identity_checked_before_confirm(self):
         resume = SOURCE.split('- (void)resumePending:(NSDictionary *)pending {', 1)[1].split('- (void)prepareSync', 1)[0]
-        self.assertLess(resume.index('matchesPendingIdentity:pending'), resume.index('confirmCommit:'))
+        self.assertLess(resume.index('matchesPendingIdentity:pending'), resume.index('confirmPending:'))
         self.assertIn('MDError(-999', resume)
         self.assertNotIn('removeObjectForKey:@"pending"', resume)
 

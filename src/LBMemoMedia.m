@@ -48,14 +48,17 @@ BOOL LBMemoIsPlayable(NSDictionary *resource) {
       LBMMInteger(resource[@"creatorId"], YES) && LBMMInteger(resource[@"size"], YES) &&
       [resource[@"size"] longLongValue] <= LBMMCap && LBMMType(resource) != nil;
 }
-static NSURL *LBMMFileURL(NSString *base, NSNumber *identifier) {
-  NSURLComponents *c = [NSURLComponents componentsWithString:base];
+static NSURL *LBMMFileURL(NSString *transportBase, NSNumber *identifier) {
+  NSURLComponents *c = [NSURLComponents componentsWithString:transportBase];
   if (![c.scheme.lowercaseString isEqual:@"https"] || !c.host.length || c.user != nil || c.password != nil ||
-      c.query != nil || c.fragment != nil || (c.path.length && ![c.path isEqual:@"/"]) ||
+      c.query != nil || c.fragment != nil ||
       !LBMMInteger(identifier, YES) || (c.port && (!LBMMInteger(c.port, YES) || c.port.integerValue > 65535))) return nil;
+  NSString *prefix = c.path ?: @"";
+  while ([prefix hasSuffix:@"/"]) prefix = [prefix substringToIndex:prefix.length - 1];
+  if (prefix.length && ![prefix isEqual:@"/v1/memos"]) return nil;
   c.scheme = @"https"; c.host = c.host.lowercaseString;
   if ([c.port isEqual:@443]) c.port = nil;
-  c.path = [NSString stringWithFormat:@"/api/v1/resource/%lld/file", identifier.longLongValue];
+  c.path = [NSString stringWithFormat:@"%@/api/v1/resource/%lld/file", prefix, identifier.longLongValue];
   return c.URL;
 }
 // Strict decimal parser, bounded BEFORE multiplication; HTTP fields are hostile.
@@ -96,6 +99,7 @@ static BOOL LBMMWindow(int64_t offset, int64_t current, NSInteger length, BOOL t
 @property int64_t received;
 @property NSInteger status;
 @property BOOL accepted;
+@property BOOL resolvingToken;
 @end
 @implementation LBMMRequest
 @end
@@ -125,7 +129,7 @@ static BOOL LBMMWindow(int64_t offset, int64_t current, NSInteger length, BOOL t
   if ((self = [super init])) {
     _resource = [resource copy]; _generation = LBMemosClient.shared.generation;
     _userID = LBMemosClient.shared.user[@"id"];
-    _fileURL = LBMMFileURL(LBMemosClient.shared.baseURL, resource[@"id"]);
+    _fileURL = LBMMFileURL(LBMemosClient.shared.transportBaseURL, resource[@"id"]);
     NSURLComponents *parts = [NSURLComponents componentsWithURL:_fileURL resolvingAgainstBaseURL:NO];
     parts.scheme = @"lbmemos-media"; _assetURL = parts.URL;
     _pending = [NSMutableArray array]; _active = [NSMutableDictionary dictionary];
@@ -142,7 +146,7 @@ static BOOL LBMMWindow(int64_t offset, int64_t current, NSInteger length, BOOL t
   return !self.stopped && self.generation == api.generation && api.configured && !api.authenticationRequired &&
       LBMMInteger(api.user[@"id"], YES) && [self.userID isEqual:api.user[@"id"]] &&
       [self.resource[@"creatorId"] isEqual:api.user[@"id"]] &&
-      [self.fileURL isEqual:LBMMFileURL(api.baseURL, self.resource[@"id"])];
+      [self.fileURL isEqual:LBMMFileURL(api.transportBaseURL, self.resource[@"id"])];
 }
 - (void)remove:(LBMMRequest *)r {
   if (r.task) { [self.active removeObjectForKey:@(r.task.taskIdentifier)]; [r.task cancel]; r.task = nil; }
@@ -182,7 +186,7 @@ static BOOL LBMMWindow(int64_t offset, int64_t current, NSInteger length, BOOL t
   if (![self currentIdentity]) { [self stop]; return; }
   for (LBMMRequest *r in self.pending.copy) {
     if (self.active.count >= 2) break;
-    if (r.task) continue;
+    if (r.task || r.resolvingToken) continue;
     if (self.verifiedHeaders) {
       [self information:r];
       if (r.next == r.end) { [self complete:r]; continue; }
@@ -191,15 +195,28 @@ static BOOL LBMMWindow(int64_t offset, int64_t current, NSInteger length, BOOL t
     r.count = MIN(LBMMChunk, r.end - r.next);
     // Metadata-only/EOF requests need one byte to validate server size/type.
     if (r.count == 0) { r.start = 0; r.count = 1; }
-    r.received = 0; r.accepted = NO; r.status = 0;
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:self.fileURL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
-    request.HTTPShouldHandleCookies = NO;
-    [request setValue:[@"Bearer " stringByAppendingString:LBMemosClient.shared.token] forHTTPHeaderField:@"Authorization"];
-    [request setValue:[NSString stringWithFormat:@"bytes=%lld-%lld", r.start, r.start + r.count - 1] forHTTPHeaderField:@"Range"];
-    [request setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
-    [request setValue:@"no-store" forHTTPHeaderField:@"Cache-Control"];
-    r.task = [self.session dataTaskWithRequest:request];
-    self.active[@(r.task.taskIdentifier)] = r; [r.task resume];
+    r.received = 0; r.accepted = NO; r.status = 0; r.resolvingToken = YES;
+    __weak typeof(self) weakSelf = self;
+    [LBMemosClient.shared resolveBearerToken:^(NSString *bearer, NSError *tokenErr) {
+      typeof(self) self = weakSelf;
+      if (!self) return;
+      r.resolvingToken = NO;
+      if (![self.pending containsObject:r]) return;
+      if (![self currentIdentity]) { [self stop]; return; }
+      if (tokenErr || !bearer.length) {
+        [self fail:r code:401 message:tokenErr.localizedDescription ?: @"媒体授权已过期，请重新验证身份。"];
+        return;
+      }
+      NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:self.fileURL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
+      request.HTTPShouldHandleCookies = NO;
+      [request setValue:[@"Bearer " stringByAppendingString:bearer] forHTTPHeaderField:@"Authorization"];
+      [request setValue:[NSString stringWithFormat:@"bytes=%lld-%lld", r.start, r.start + r.count - 1] forHTTPHeaderField:@"Range"];
+      [request setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
+      [request setValue:@"no-store" forHTTPHeaderField:@"Cache-Control"];
+      r.task = [self.session dataTaskWithRequest:request];
+      self.active[@(r.task.taskIdentifier)] = r;
+      [r.task resume];
+    }];
   }
 }
 - (BOOL)resourceLoader:(AVAssetResourceLoader *)loader shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)loading {
@@ -378,7 +395,7 @@ UIViewController *LBMemoMediaPlayer(NSDictionary *resource) {
   if (original.isFileURL) item = [AVPlayerItem playerItemWithURL:original];
   else {
     if (!api.configured || api.authenticationRequired || !LBMMInteger(api.user[@"id"], YES) ||
-        ![resource[@"creatorId"] isEqual:api.user[@"id"]] || !LBMMFileURL(api.baseURL, resource[@"id"])) {
+        ![resource[@"creatorId"] isEqual:api.user[@"id"]] || !LBMMFileURL(api.transportBaseURL, resource[@"id"])) {
       [vc showFailure:@"本地原文件尚未就绪，请联网并验证身份后点播。"]; return vc;
     }
     vc.mediaLoader = [[LBMMResourceLoader alloc] initWithResource:resource];

@@ -1,4 +1,5 @@
 #import "LBMemos.h"
+#import "LBAuth.h"
 #import "LBMemosCache.h"
 #import "LBMemosDiskCache.h"
 #import <CommonCrypto/CommonDigest.h>
@@ -38,6 +39,20 @@ static NSString *LBBase(id value) {
   c.scheme = @"https"; c.host = c.host.lowercaseString; c.path = @"";
   if ([c.port isEqual:@443]) c.port = nil;
   return c.URL.absoluteString;
+}
+static NSURL *LBTransportEndpointURL(NSString *transportBase, NSString *apiPath, NSArray<NSURLQueryItem *> *query) {
+  if (!LBString(transportBase) || !LBString(apiPath) || ![apiPath hasPrefix:@"/api/v1/"]) return nil;
+  NSURLComponents *c = [NSURLComponents componentsWithString:transportBase];
+  if (![c.scheme.lowercaseString isEqual:@"https"] || !c.host.length || c.user != nil || c.password != nil || c.query != nil || c.fragment != nil) return nil;
+  if (c.port && (!LBNumber(c.port, YES) || c.port.integerValue > 65535)) return nil;
+  NSString *prefix = c.path ?: @"";
+  while ([prefix hasSuffix:@"/"]) prefix = [prefix substringToIndex:prefix.length - 1];
+  if (prefix.length && ![prefix isEqual:@"/v1/memos"]) return nil;
+  c.scheme = @"https"; c.host = c.host.lowercaseString;
+  if ([c.port isEqual:@443]) c.port = nil;
+  c.path = [prefix stringByAppendingString:apiPath];
+  c.queryItems = query.count ? query : nil;
+  return c.URL;
 }
 static NSString *LBSafeName(id value) {
   NSString *s = LBString(value) ? value : @"attachment";
@@ -175,7 +190,23 @@ static void LBProtect(NSURL *url) {
     dispatch_async(dispatch_get_main_queue(), ^{ [self cacheLoadBoundIdentity]; });
   } return self;
 }
-- (NSString *)baseURL { return LBOnMain(^id{ return self->_baseURL; }); }
+- (NSString *)baseURL {
+  return LBOnMain(^id{
+    if (!LBAuthSession.shared.legacyFallbackEnabled && LBAuthSession.shared.memosInstanceID.length) {
+      return LBAuthSession.shared.memosInstanceID;
+    }
+    return self->_baseURL;
+  });
+}
+- (NSString *)transportBaseURL {
+  return LBOnMain(^id{
+    if (!LBAuthSession.shared.legacyFallbackEnabled && [LBAuthSession.shared hasCapability:@"memos.owner"]) {
+      NSString *tb = LBAuthSession.shared.memosTransportBase;
+      return tb.length ? tb : [LBAuthSession.shared.gatewayOrigin stringByAppendingString:@"/v1/memos"];
+    }
+    return self.baseURL;
+  });
+}
 - (void)setBaseURL:(NSString *)value {
   // A changed origin must never inherit the old origin's credential.
   LBOnMain(^id{ NSString *base = LBBase(value) ?: @"";
@@ -212,9 +243,33 @@ static void LBProtect(NSURL *url) {
 }
 - (BOOL)configured {
   return [LBOnMain(^id{
+    if ([LBAuthSession.shared hasCapability:@"memos.owner"]) {
+      return @(LBBase(self.baseURL) != nil);
+    }
+    if (!LBAuthSession.shared.legacyFallbackEnabled) return @NO;
     NSString *t = [LBKeychain get:@"memos-token"];
     return @(LBBase(self->_baseURL) != nil && t.length > 0 && [t rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location == NSNotFound && !self.keychainFailed);
   }) boolValue];
+}
+- (void)resolveBearerToken:(void (^)(NSString *, NSError *))done {
+  LB_MAIN_RETURN([self resolveBearerToken:done]);
+  if ([LBAuthSession.shared hasCapability:@"memos.owner"]) {
+    [LBAuthSession.shared getValidAccessToken:^(NSString *accessToken, NSError *error) {
+      if (error || !accessToken.length) {
+        done(nil, LBErr(error.code == 401 ? 401 : 1009, error.localizedDescription ?: @"站长登录凭据不可用，请重试"));
+      } else {
+        done(accessToken, nil);
+      }
+    }];
+    return;
+  }
+  if (LBAuthSession.shared.legacyFallbackEnabled) {
+    NSString *t = self.token;
+    if (t.length) done(t, nil);
+    else done(nil, LBErr(1001, @"尚未配置兼容模式 Memos 令牌。"));
+    return;
+  }
+  done(nil, LBErr(1001, @"请先使用 GitHub 登录站长账号。"));
 }
 - (void)reset {
   LB_MAIN_RETURN([self reset]);
@@ -236,8 +291,8 @@ static void LBProtect(NSURL *url) {
   [NSNotificationCenter.defaultCenter postNotificationName:LBMemosDidChange object:self userInfo:nil];
 }
 - (NSError *)ready {
-  if (!self.configured) return LBErr(1001, @"请配置有效的 HTTPS 根地址和独立 Memos 令牌，并确认钥匙串保存成功。");
-  if (self.authenticationRequired || !self.user) return LBErr(1002, @"请先验证 Memos 身份。"); return nil;
+  if (!self.configured) return LBErr(1001, @"请先使用 GitHub 登录站长账号以连接说说服务。");
+  if (self.authenticationRequired || !self.user) return LBErr(1002, @"请先验证说说身份。"); return nil;
 }
 - (NSError *)beginWrite {
   NSError *e = [self ready]; if (e) return e;
@@ -249,9 +304,7 @@ static void LBProtect(NSURL *url) {
   NSURL *url = [directory URLByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@", NSUUID.UUID.UUIDString, LBSafeName(name)]];
   [NSFileManager.defaultManager createFileAtPath:url.path contents:nil attributes:@{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication}]; LBProtect(url); return url;
 }
-- (NSURLSessionTask *)request:(NSString *)method path:(NSString *)path query:(NSArray<NSURLQueryItem *> *)query json:(id)json bodyFile:(NSURL *)bodyFile contentType:(NSString *)type download:(NSURL *)output mutation:(BOOL)mutation progress:(void (^)(double))progress done:(void (^)(id, NSInteger, NSError *))done {
-  NSAssert(NSThread.isMainThread, @"Main queue confinement");
-  if (!self.configured) { done(nil, 0, LBErr(1001, @"Memos 连接配置无效。")); return nil; }
+- (NSURLSessionTask *)startTaskWithBearer:(NSString *)bearer method:(NSString *)method path:(NSString *)path query:(NSArray<NSURLQueryItem *> *)query json:(id)json bodyFile:(NSURL *)bodyFile contentType:(NSString *)type download:(NSURL *)output expectedType:(NSString *)expectedType mutation:(BOOL)mutation generation:(NSUInteger)generation epoch:(NSUInteger)epoch progress:(void (^)(double))progress done:(void (^)(id, NSInteger, NSError *))done {
   if (!self.session) {
     NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.HTTPCookieStorage = nil; config.HTTPShouldSetCookies = NO; config.URLCache = nil;
@@ -259,18 +312,60 @@ static void LBProtect(NSURL *url) {
     config.timeoutIntervalForRequest = 35; config.timeoutIntervalForResource = 180;
     self.session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
   }
-  NSURLComponents *parts = [NSURLComponents componentsWithString:self.baseURL]; parts.path = path; parts.queryItems = query.count ? query : nil;
-  NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:parts.URL]; r.HTTPMethod = method;
-  [r setValue:[@"Bearer " stringByAppendingString:self.token] forHTTPHeaderField:@"Authorization"];
+  NSURL *targetURL = LBTransportEndpointURL(self.transportBaseURL, path, query);
+  if (!targetURL) {
+    if (bodyFile) [NSFileManager.defaultManager removeItemAtURL:bodyFile error:NULL];
+    if (output) [NSFileManager.defaultManager removeItemAtURL:output error:NULL];
+    done(nil, 0, LBErr(1001, @"Memos 传输地址无效。"));
+    return nil;
+  }
+  NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:targetURL]; r.HTTPMethod = method;
+  [r setValue:[@"Bearer " stringByAppendingString:bearer] forHTTPHeaderField:@"Authorization"];
   [r setValue:@"application/json" forHTTPHeaderField:@"Accept"]; [r setValue:@"no-store" forHTTPHeaderField:@"Cache-Control"];
   if (json) { r.HTTPBody = [NSJSONSerialization dataWithJSONObject:json options:0 error:NULL]; [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"]; }
   if (type) [r setValue:type forHTTPHeaderField:@"Content-Type"];
   if (output) [r setValue:@"*/*" forHTTPHeaderField:@"Accept"];
-  LBMemosTransfer *c = [LBMemosTransfer new]; c.generation = self.generation; c.epoch = self.epoch; c.mutation = mutation;
-  c.bodyFile = bodyFile; c.output = output; c.download = output != nil; c.progress = progress; c.done = done; c.data = [NSMutableData data];
+  LBMemosTransfer *c = [LBMemosTransfer new]; c.generation = generation; c.epoch = epoch; c.mutation = mutation;
+  c.bodyFile = bodyFile; c.output = output; c.download = output != nil; c.expectedType = expectedType;
+  c.progress = progress; c.done = done; c.data = [NSMutableData data];
   if (output) { c.stream = [NSOutputStream outputStreamWithURL:output append:NO]; [c.stream open]; }
   NSURLSessionTask *task = bodyFile ? [self.session uploadTaskWithRequest:r fromFile:bodyFile] : [self.session dataTaskWithRequest:r];
   self.transfers[@(task.taskIdentifier)] = c; [task resume]; return task;
+}
+- (NSURLSessionTask *)request:(NSString *)method path:(NSString *)path query:(NSArray<NSURLQueryItem *> *)query json:(id)json bodyFile:(NSURL *)bodyFile contentType:(NSString *)type download:(NSURL *)output expectedType:(NSString *)expectedType mutation:(BOOL)mutation progress:(void (^)(double))progress done:(void (^)(id, NSInteger, NSError *))done {
+  NSAssert(NSThread.isMainThread, @"Main queue confinement");
+  if (!self.configured) {
+    if (bodyFile) [NSFileManager.defaultManager removeItemAtURL:bodyFile error:NULL];
+    if (output) [NSFileManager.defaultManager removeItemAtURL:output error:NULL];
+    done(nil, 0, LBErr(1001, @"尚未连接说说服务。"));
+    return nil;
+  }
+  NSUInteger generation = self.generation, epoch = self.epoch;
+  NSString *immediateBearer = [LBAuthSession.shared hasCapability:@"memos.owner"]
+      ? [LBAuthSession.shared currentImmediateAccessToken]
+      : (LBAuthSession.shared.legacyFallbackEnabled ? self.token : nil);
+  if (immediateBearer.length) {
+    return [self startTaskWithBearer:immediateBearer method:method path:path query:query json:json bodyFile:bodyFile contentType:type download:output expectedType:expectedType mutation:mutation generation:generation epoch:epoch progress:progress done:done];
+  }
+  [self resolveBearerToken:^(NSString *bearer, NSError *tokenErr) {
+    if (generation != self.generation || (!mutation && epoch != self.epoch)) {
+      if (bodyFile) [NSFileManager.defaultManager removeItemAtURL:bodyFile error:NULL];
+      if (output) [NSFileManager.defaultManager removeItemAtURL:output error:NULL];
+      done(nil, 0, LBStale());
+      return;
+    }
+    if (tokenErr || !bearer.length) {
+      if (bodyFile) [NSFileManager.defaultManager removeItemAtURL:bodyFile error:NULL];
+      if (output) [NSFileManager.defaultManager removeItemAtURL:output error:NULL];
+      done(nil, tokenErr.code ?: 0, tokenErr ?: LBErr(401, @"站长登录已过期，请重新验证身份。"));
+      return;
+    }
+    [self startTaskWithBearer:bearer method:method path:path query:query json:json bodyFile:bodyFile contentType:type download:output expectedType:expectedType mutation:mutation generation:generation epoch:epoch progress:progress done:done];
+  }];
+  return nil;
+}
+- (NSURLSessionTask *)request:(NSString *)method path:(NSString *)path query:(NSArray<NSURLQueryItem *> *)query json:(id)json bodyFile:(NSURL *)bodyFile contentType:(NSString *)type download:(NSURL *)output mutation:(BOOL)mutation progress:(void (^)(double))progress done:(void (^)(id, NSInteger, NSError *))done {
+  return [self request:method path:path query:query json:json bodyFile:bodyFile contentType:type download:output expectedType:nil mutation:mutation progress:progress done:done];
 }
 - (LBMemosTransfer *)context:(NSURLSession *)session task:(NSURLSessionTask *)task { return session == self.session ? self.transfers[@(task.taskIdentifier)] : nil; }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completionHandler {
@@ -325,13 +420,18 @@ static void LBProtect(NSURL *url) {
     else { result = [NSJSONSerialization JSONObjectWithData:c.data options:NSJSONReadingFragmentsAllowed error:NULL]; if (!result) e = LBErr(1006, @"服务器返回的数据格式无效。"); }
   }
   if (e && c.output) [NSFileManager.defaultManager removeItemAtURL:c.output error:NULL];
-  if (c.status == 401 && c.generation == self.generation) { [LBMemosDiskCache revokeBindingForBase:LBBase(self.baseURL) token:self.token]; self.authenticationRequired = YES; self.user = nil; [self reset]; }
+  if (c.status == 401 && c.generation == self.generation) {
+    if (LBAuthSession.shared.legacyFallbackEnabled) {
+      [LBMemosDiskCache revokeBindingForBase:LBBase(self.baseURL) token:self.token];
+    }
+    self.authenticationRequired = YES; self.user = nil; [self reset];
+  }
   c.done(result, c.status, e);
 }
 
 - (void)validate:(void (^)(NSDictionary *, NSError *))done {
   LB_MAIN_RETURN([self validate:done]);
-  if (!self.configured) { done(nil, LBErr(1001, @"请先配置 Memos 连接和令牌。")); return; }
+  if (!self.configured) { done(nil, LBErr(1001, @"请先使用 GitHub 登录站长账号。")); return; }
   if (self.busy) { done(nil, LBErr(1003, @"正在写入，请稍后验证。")); return; }
   [self request:@"GET" path:@"/api/v1/user/me" query:nil json:nil bodyFile:nil contentType:nil download:nil mutation:NO progress:nil done:^(id raw, NSInteger status, NSError *e) {
     (void)status;
@@ -340,24 +440,38 @@ static void LBProtect(NSURL *url) {
     // deployment reports HOST+ARCHIVED while permitting that account's API;
     // validate the enum but do not impose a separate client account lockout.
     if (!e && (!LBNumber(u[@"id"], YES) || !LBString(u[@"username"]) || !LBState(u[@"rowStatus"]))) e = LBErr(1006, @"身份数据格式无效。");
+    if (!e && [LBAuthSession.shared hasCapability:@"memos.owner"] && LBAuthSession.shared.memosUserID && ![u[@"id"] isEqual:LBAuthSession.shared.memosUserID]) {
+      e = LBErr(403, @"远端 Memos 用户 ID 与站长绑定不一致，已拒绝接管本地缓存。");
+    }
     if (e) { done(nil, e); return; }
     NSDictionary *clean = @{@"id":u[@"id"], @"username":u[@"username"], @"nickname":LBString(u[@"nickname"]) ? u[@"nickname"] : @"", @"rowStatus":u[@"rowStatus"], @"role":LBString(u[@"role"]) ? u[@"role"] : @"USER"};
     // /user/me supersedes BOTH a live identity and a read-only cold binding.
     // Clear old-account UI via reset before accepting any new-account rows.
     if ((self.user && ![self.user[@"id"] isEqual:clean[@"id"]]) ||
         (self.diskCache && ![self.diskCache.userID isEqual:clean[@"id"]])) {
-      [LBMemosDiskCache revokeBindingForBase:LBBase(self.baseURL) token:self.token];
+      if (LBAuthSession.shared.legacyFallbackEnabled) {
+        [LBMemosDiskCache revokeBindingForBase:LBBase(self.baseURL) token:self.token];
+      } else if (LBAuthSession.shared.subject.length) {
+        [LBMemosDiskCache revokeSubjectBindingForBase:LBBase(self.baseURL) subject:LBAuthSession.shared.subject];
+      }
       self.authenticationRequired = YES; // suppress old offline binding reload
       [self reset]; done(nil, LBStale()); return; // explicit validate again
     }
     self.authenticationRequired = NO; self.user = clean;
     NSUInteger generation = self.generation;
-    NSString *base = LBBase(self.baseURL), *token = self.token;
-    // Persist only a hash-indexed binding after an authenticated /user/me.
-    [LBMemosDiskCache saveBindingForBase:base token:token userID:clean[@"id"] done:^(NSError *bindingError) {
-      if (generation != self.generation) return;
-      if (bindingError) { self.cacheError = bindingError; [self cacheNotify]; }
-    }];
+    NSString *base = LBBase(self.baseURL);
+    if ([LBAuthSession.shared hasCapability:@"memos.owner"] && LBAuthSession.shared.subject.length) {
+      [LBMemosDiskCache saveSubjectBindingForBase:base subject:LBAuthSession.shared.subject userID:clean[@"id"] done:^(NSError *bindingError) {
+        if (generation != self.generation) return;
+        if (bindingError) { self.cacheError = bindingError; [self cacheNotify]; }
+      }];
+    } else {
+      NSString *token = self.token;
+      [LBMemosDiskCache saveBindingForBase:base token:token userID:clean[@"id"] done:^(NSError *bindingError) {
+        if (generation != self.generation) return;
+        if (bindingError) { self.cacheError = bindingError; [self cacheNotify]; }
+      }];
+    }
     if (self.diskCache && [self.diskCache.userID isEqual:clean[@"id"]] && self.cacheLoaded) { done(clean, nil); return; }
     LBMemosDiskCache *cache = [[LBMemosDiskCache alloc] initWithBase:base userID:clean[@"id"]];
     [self.diskCache invalidate];
@@ -731,7 +845,11 @@ static void LBProtect(NSURL *url) {
 - (void)requireAuthentication {
   LB_MAIN_RETURN([self requireAuthentication]);
   if (self.authenticationRequired) return;
-  [LBMemosDiskCache revokeBindingForBase:LBBase(self.baseURL) token:self.token];
+  if (LBAuthSession.shared.legacyFallbackEnabled) {
+    [LBMemosDiskCache revokeBindingForBase:LBBase(self.baseURL) token:self.token];
+  } else if (LBAuthSession.shared.subject.length) {
+    [LBMemosDiskCache revokeSubjectBindingForBase:LBBase(self.baseURL) subject:LBAuthSession.shared.subject];
+  }
   self.authenticationRequired = YES; self.user = nil;
   [self reset]; // invalidates cache lifecycle; no automatic revalidation
 }
@@ -745,8 +863,8 @@ static void LBProtect(NSURL *url) {
   NSAssert(NSThread.isMainThread, @"Main queue confinement");
   if (self.diskCache || self.cacheBindingLoading || self.cacheBindingAttempted || !self.configured || self.authenticationRequired) return;
   self.cacheBindingLoading = YES; self.cacheBindingAttempted = YES; NSUInteger generation = self.generation;
-  NSString *base = LBBase(self.baseURL), *token = self.token;
-  [LBMemosDiskCache loadBindingForBase:base token:token done:^(NSNumber *uid) {
+  NSString *base = LBBase(self.baseURL);
+  void (^onLoadedUID)(NSNumber *) = ^(NSNumber *uid) {
     if (generation != self.generation) return;
     self.cacheBindingLoading = NO;
     if (!uid || self.diskCache || self.authenticationRequired) return;
@@ -757,7 +875,12 @@ static void LBProtect(NSURL *url) {
       self.cacheLoaded = YES; self.cacheError = error; [self cacheIndexResources]; [self cacheNotify];
       // Intentionally DO NOT set self.user. ready/beginWrite still reject.
     }];
-  }];
+  };
+  if ([LBAuthSession.shared hasCapability:@"memos.owner"] && LBAuthSession.shared.subject.length) {
+    [LBMemosDiskCache loadSubjectBindingForBase:base subject:LBAuthSession.shared.subject done:onLoadedUID];
+  } else {
+    [LBMemosDiskCache loadBindingForBase:base token:self.token done:onLoadedUID];
+  }
 }
 - (void)cacheNotify {
   NSAssert(NSThread.isMainThread, @"Main queue confinement");
@@ -863,7 +986,7 @@ static void LBProtect(NSURL *url) {
       if (capacityError || epoch != self.epoch) { [self cacheFinish:job key:key url:nil error:capacityError ?: LBStale()]; return; }
       NSURL *output = [self tempWithName:@"cache-download"];
       // An ID always wins over externalLink: same-origin /api/v1/resource/%@/file.
-      job.task = [self request:@"GET" path:[NSString stringWithFormat:@"/api/v1/resource/%@/file", job.resource[@"id"]] query:nil json:nil bodyFile:nil contentType:nil download:output mutation:NO progress:nil done:^(id raw, NSInteger status, NSError *error) {
+      job.task = [self request:@"GET" path:[NSString stringWithFormat:@"/api/v1/resource/%@/file", job.resource[@"id"]] query:nil json:nil bodyFile:nil contentType:nil download:output expectedType:job.resource[@"type"] mutation:NO progress:nil done:^(id raw, NSInteger status, NSError *error) {
         (void)status;
         if (cache != self.diskCache || self.cacheDownloads[key] != job) {
           if ([raw isKindOfClass:NSURL.class]) { [self.temporaryFiles removeObject:raw]; dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [NSFileManager.defaultManager removeItemAtURL:raw error:NULL]; }); }
@@ -883,7 +1006,6 @@ static void LBProtect(NSURL *url) {
           [self cacheFinish:job key:key url:(epoch == self.epoch ? url : nil) error:(epoch == self.epoch ? installError : LBStale())];
         }];
       }];
-      self.transfers[@(job.task.taskIdentifier)].expectedType = job.resource[@"type"];
     }];
   }
 }

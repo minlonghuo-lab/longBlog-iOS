@@ -46,9 +46,9 @@ class RevertStoreContracts(unittest.TestCase):
 
     def test_no_remote_writes_or_pending_replay_in_revert(self):
         revert = section('- (BOOL)revertSelectionCurrent:', '- (void)resumePending:(NSDictionary *)pending {')
-        for forbidden in ('commitChanges:', 'putFile:', 'deleteFile:', 'confirmCommit:', 'resumePending:', 'removeItemAtURL:', 'removeObjectForKey:@"pending"'):
+        for forbidden in ('commitChanges:', 'putFile:', 'deleteFile:', 'confirmCommit:', 'confirmPending:', 'resumePending:', 'removeItemAtURL:', 'removeObjectForKey:@"pending"'):
             self.assertNotIn(forbidden, revert)
-        self.assertIn('getBlobData:record[@"sha"]', revert)
+        self.assertIn('getArticleDataAtPath:record[@"remote"] head:self.snapshot[@"head"] expectedSHA:record[@"sha"]', revert)
         self.assertIn('MDGitBlobDigest(data)', revert)
         self.assertIn('[snapshot[@"head"] isEqual:self.snapshot[@"head"]]', revert)
 
@@ -85,7 +85,7 @@ class RevertStoreContracts(unittest.TestCase):
     def test_unchanged_assets_not_staged_backed_up_or_rewritten(self):
         download = section('- (void)downloadRevertNext {', '- (void)applyRevert {')
         skip = download.index('if ([MDGitBlobDigest(existing) isEqual:record[@"sha"]])')
-        fetch = download.index('getBlobData:')
+        fetch = download.index('getArticleDataAtPath:')
         self.assertLess(skip, fetch)
         self.assertNotIn('self.staged[local] = existing', download)
         apply = section('- (void)applyRevert {', '- (void)resumePending:')

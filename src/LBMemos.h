@@ -8,6 +8,7 @@ extern NSString *const LBMemosDidChange;
 @interface LBMemosClient : NSObject
 + (instancetype)shared;
 @property (nonatomic, copy) NSString *baseURL;
+@property (nonatomic, copy, readonly) NSString *transportBaseURL;
 @property (nonatomic, copy, nullable) NSString *token;
 @property (nonatomic, readonly, nullable) NSDictionary *user;
 @property (nonatomic, readonly) NSUInteger generation;
@@ -15,6 +16,7 @@ extern NSString *const LBMemosDidChange;
 @property (nonatomic, readonly) BOOL configured;
 @property (nonatomic, readonly) BOOL authenticationRequired;
 - (BOOL)configureBaseURL:(NSString *)base token:(nullable NSString *)token;
+- (void)resolveBearerToken:(void (^)(NSString *_Nullable bearer, NSError *_Nullable error))done;
 - (void)validate:(void (^)(NSDictionary *_Nullable user, NSError *_Nullable error))done;
 - (void)listState:(NSString *)state text:(NSString *)text tag:(NSString *)tag offset:(NSUInteger)offset
             done:(void (^)(NSArray<NSDictionary *> *_Nullable rows, BOOL more, NSError *_Nullable error))done;

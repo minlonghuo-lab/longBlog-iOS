@@ -11,6 +11,9 @@
 + (void)loadBindingForBase:(NSString *)base token:(NSString *)token done:(void (^)(NSNumber *uid))done;
 + (void)saveBindingForBase:(NSString *)base token:(NSString *)token userID:(NSNumber *)uid done:(void (^)(NSError *error))done;
 + (void)revokeBindingForBase:(NSString *)base token:(NSString *)token;
++ (void)loadSubjectBindingForBase:(NSString *)base subject:(NSString *)subject done:(void (^)(NSNumber *uid))done;
++ (void)saveSubjectBindingForBase:(NSString *)base subject:(NSString *)subject userID:(NSNumber *)uid done:(void (^)(NSError *error))done;
++ (void)revokeSubjectBindingForBase:(NSString *)base subject:(NSString *)subject;
 - (instancetype)initWithBase:(NSString *)canonicalBase userID:(NSNumber *)userID;
 // Retire this instance immediately without deleting persistent data. Instances
 // for the same namespace share one serial IO queue across reset/replacement.

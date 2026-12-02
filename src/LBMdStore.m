@@ -1459,7 +1459,8 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     if ([MDGitBlobDigest(existing) isEqual:record[@"sha"]]) continue; // No staging, backup or rewrite of unchanged assets.
     // Baseline records normally hold hashes, not recoverable bytes. Fetch the
     // immutable confirmed blob; getBlobData verifies its Git object SHA using GET.
-    [self.github getBlobData:record[@"sha"] done:^(NSData *data, NSError *error) {
+    [self.github getArticleDataAtPath:record[@"remote"] head:self.snapshot[@"head"] expectedSHA:record[@"sha"] done:^(NSData *data, NSString *sha, NSError *error) {
+      (void)sha;
       if (error || !data || ![MDGitBlobDigest(data) isEqual:record[@"sha"]]) return [self finish:error ?: MDError(409, @"远端基线内容校验失败，未撤销")];
       self.staged[local] = data; [self downloadRevertNext];
     }]; return;
@@ -1561,7 +1562,7 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   BOOL batch = [pending[@"operation"] isEqual:@"batch"];
   if (batch && !MDBatchItemsValid(pending[@"items"])) return [self finish:MDError(400, @"待确认批量选择损坏，未应用本地")];
   if (![commit isKindOfClass:NSString.class] || commit.length != 40 || ![base isKindOfClass:NSString.class] || base.length != 40 || ![pending[@"repository"] isEqual:self.github.repository.lowercaseString] || (!batch && !MDID(pending[@"note"])) || ![@[@"publish", @"unpublish", @"delete", @"batch"] containsObject:pending[@"operation"]] || ![pending[@"before"] isKindOfClass:NSDictionary.class] || ![pending[@"payloads"] isKindOfClass:NSDictionary.class] || ![pending[@"shas"] isKindOfClass:NSDictionary.class]) return [self finish:MDError(400, @"待确认发布记录损坏；未重发，请保留文件夹后人工核对")];
-  [self.github confirmCommit:commit base:base done:^(NSDictionary *confirmation, NSError *error) {
+  [self.github confirmPending:pending done:^(NSDictionary *confirmation, NSError *error) {
     if (error) return [self finish:error];
     if (![self current]) return [self finish:MDError(409, @"目录或仓库已改变，保留待确认发布")];
     NSString *status = confirmation[@"state"];
@@ -1695,7 +1696,8 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     NSURL *localURL = MDURL(self.root, local);
     BOOL exists = localURL && [NSFileManager.defaultManager fileExistsAtPath:localURL.path];
     if (![self.operation isEqual:@"forceSync"] && [self.records[local][@"sha"] isEqual:entry[@"sha"]] && [self.records[local][@"remote"] isEqual:remote] && exists) continue;
-    [self.github getBlobData:entry[@"sha"] done:^(NSData *data, NSError *e) {
+    [self.github getArticleDataAtPath:remote head:self.snapshot[@"head"] expectedSHA:entry[@"sha"] done:^(NSData *data, NSString *sha, NSError *e) {
+      (void)sha;
       if (e) return [self finish:e];
       if (![local hasPrefix:@"assets/"]) {
         NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
