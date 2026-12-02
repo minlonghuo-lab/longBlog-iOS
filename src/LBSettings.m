@@ -1,20 +1,23 @@
+#import "LBDraftCloud.h"
 #import "LB.h"
 #import "LBAuth.h"
 #import "LBMdStore.h"
 #import "LBMemos.h"
 #import "LBNavigationController.h"
 #import "LBAI.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 typedef NS_ENUM(NSInteger, LBSettingsPage) {
   LBSettingsPageAppearance,
   LBSettingsPageWorkspace,
+  LBSettingsPageDraftCloud,
   LBSettingsPageAI,
   LBSettingsPageMonitoring,
   LBSettingsPageGateway,
   LBSettingsPageConnections,
 };
 
-@interface LBSettingsDetailViewController : UIViewController <UITextFieldDelegate>
+@interface LBSettingsDetailViewController : UIViewController <UITextFieldDelegate, UIDocumentPickerDelegate>
 - (instancetype)initWithPage:(LBSettingsPage)page;
 - (void)confirmSheetDismissal;
 @end
@@ -340,6 +343,8 @@ static NSString *LBSettingsTrim(NSString *text) {
   [_content addArrangedSubview:LBSettingsGroup(@"偏好", @[
     LBSettingsRow(@"外观", LBSettingsAppearanceName(), @"circle.lefthalf.filled", LBTheme.accent, YES,
       ^{ [weakSelf openPage:LBSettingsPageAppearance]; }),
+    LBSettingsRow(@"iCloud 同步", LBDraftCloud.shared.statusTitle, @"icloud", LBTheme.accent, YES,
+      ^{ [weakSelf openPage:LBSettingsPageDraftCloud]; }),
     LBSettingsRow(@"文章工作区", LBMdStore.shared.folderDisplayName, @"folder", UIColor.systemOrangeColor, YES,
       ^{ [weakSelf openPage:LBSettingsPageWorkspace]; }),
     LBSettingsRow(@"AI 写作助手", LBAI.shared.configured ? @"已配置" : @"未配置", @"sparkles", UIColor.systemIndigoColor, YES,
@@ -422,6 +427,9 @@ static NSString *LBSettingsTrim(NSString *text) {
   UILabel *_feedback;
   UITextField *_site, *_hosts, *_gateway, *_aiBase, *_aiModel, *_aiKey;
   UIButton *_action;
+  UILabel *_cloudTitle, *_cloudDetail, *_cloudDate, *_cloudFolder;
+  UIButton *_cloudFolderButton;
+  UISwitch *_cloudSwitch;
   NSUInteger _requestGeneration;
   BOOL _dirty, _testing, _popGestureWasEnabled, _openedAsOwner, _changingGateway;
 }
@@ -454,13 +462,17 @@ static NSString *LBSettingsTrim(NSString *text) {
       [_content addArrangedSubview:LBSettingsPanel(control, 16, NO)];
       break;
     }
+    case LBSettingsPageDraftCloud: {
+      [self buildDraftCloudPage];
+      break;
+    }
     case LBSettingsPageWorkspace: {
       self.title = @"文章工作区";
       UILabel *folder = LBSettingsLabel(@"本机 · Documents/Posts", [LBTheme rounded:17 weight:UIFontWeightSemibold], LBTheme.ink);
       [_content addArrangedSubview:LBSettingsPanel(folder, 16, NO)];
       NSString *message = LBMdStore.shared.workspaceImportNotice;
       if (message.length) {
-        [_content addArrangedSubview:LBSettingsLabel(message, [LBTheme textStyle:UIFontTextStyleFootnote], LBTheme.muted)];
+        [_content addArrangedSubview:LBSettingsLabel(message, [LBTheme rounded:13 weight:UIFontWeightRegular], LBTheme.muted)];
       }
       break;
     }
@@ -503,6 +515,112 @@ static NSString *LBSettingsTrim(NSString *text) {
   [_content addArrangedSubview:_feedback];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:)
       name:LBAuthSessionDidChangeNotification object:LBAuthSession.shared];
+}
+
+
+- (void)buildDraftCloudPage {
+  self.title = @"iCloud 同步";
+  UIImageSymbolConfiguration *configuration = [UIImageSymbolConfiguration configurationWithPointSize:28 weight:UIImageSymbolWeightRegular];
+  NSMutableArray *icons = [NSMutableArray array];
+  for (NSString *symbol in @[ @"iphone", @"icloud.fill", @"laptopcomputer" ]) {
+    UIImageView *image = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol withConfiguration:configuration]];
+    image.tintColor = [symbol isEqual:@"icloud.fill"] ? LBTheme.accent : LBTheme.muted;
+    image.contentMode = UIViewContentModeScaleAspectFit;
+    [image.widthAnchor constraintEqualToConstant:46].active = YES;
+    [image.heightAnchor constraintEqualToConstant:48].active = YES;
+    [icons addObject:image];
+  }
+  UIStackView *devices = [[UIStackView alloc] initWithArrangedSubviews:icons];
+  devices.alignment = UIStackViewAlignmentCenter;
+  devices.spacing = 15;
+  devices.isAccessibilityElement = NO;
+  UIView *hero = [UIView new];
+  devices.translatesAutoresizingMaskIntoConstraints = NO;
+  [hero addSubview:devices];
+  [NSLayoutConstraint activateConstraints:@[
+    [devices.centerXAnchor constraintEqualToAnchor:hero.centerXAnchor],
+    [devices.topAnchor constraintEqualToAnchor:hero.topAnchor constant:4],
+    [devices.bottomAnchor constraintEqualToAnchor:hero.bottomAnchor constant:-4],
+  ]];
+
+  _cloudTitle = LBSettingsLabel(nil, [LBTheme rounded:23 weight:UIFontWeightSemibold], LBTheme.ink);
+  _cloudDetail = LBSettingsLabel(nil, [LBTheme rounded:15 weight:UIFontWeightRegular], LBTheme.muted);
+  _cloudDate = LBSettingsLabel(nil, [LBTheme rounded:13 weight:UIFontWeightRegular], LBTheme.muted);
+  for (UILabel *label in @[ _cloudTitle, _cloudDetail, _cloudDate ]) {
+    label.textAlignment = NSTextAlignmentCenter;
+    label.lineBreakMode = NSLineBreakByWordWrapping;
+  }
+  [_content addArrangedSubview:LBSettingsPanel(LBSettingsStack(@[hero, _cloudTitle, _cloudDetail, _cloudDate], 8), 18, NO)];
+
+  UILabel *label = LBSettingsLabel(@"同步文章草稿", [LBTheme rounded:16 weight:UIFontWeightSemibold], LBTheme.ink);
+  UILabel *scope = LBSettingsLabel(@"自动同步已保存的正文与草稿附件。", [LBTheme rounded:13 weight:UIFontWeightRegular], LBTheme.muted);
+  scope.lineBreakMode = NSLineBreakByWordWrapping;
+  _cloudSwitch = [UISwitch new];
+  _cloudSwitch.onTintColor = LBTheme.accent;
+  _cloudSwitch.accessibilityLabel = @"同步文章草稿";
+  [_cloudSwitch addTarget:self action:@selector(draftCloudToggled:) forControlEvents:UIControlEventValueChanged];
+  UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, _cloudSwitch]];
+  row.alignment = UIStackViewAlignmentCenter;
+  row.spacing = 14;
+  [_cloudSwitch setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+  UILabel *folderLabel = LBSettingsLabel(@"同步文件夹", [LBTheme rounded:16 weight:UIFontWeightSemibold], LBTheme.ink);
+  _cloudFolder = LBSettingsLabel(nil, [LBTheme rounded:13 weight:UIFontWeightRegular], LBTheme.muted);
+  _cloudFolder.lineBreakMode = NSLineBreakByWordWrapping;
+  __weak typeof(self) weakSelf = self;
+  _cloudFolderButton = LBSettingsButton(@"选择文件夹", @"folder", NO, ^{ [weakSelf chooseDraftCloudFolder]; });
+  [_content addArrangedSubview:LBSettingsPanel(LBSettingsStack(@[folderLabel, _cloudFolder, _cloudFolderButton], 8), 16, NO)];
+  [_content addArrangedSubview:LBSettingsPanel(LBSettingsStack(@[row, scope], 6), 16, NO)];
+
+  _action = LBSettingsButton(@"立即同步", @"arrow.clockwise", YES, ^{ [LBDraftCloud.shared requestSync]; });
+  [_content addArrangedSubview:_action];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshDraftCloud:)
+      name:LBDraftCloudDidChange object:LBDraftCloud.shared];
+  [self refreshDraftCloud:nil];
+}
+
+- (void)chooseDraftCloudFolder {
+  UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+      initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
+  picker.delegate = self;
+  picker.allowsMultipleSelection = NO;
+  [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+  NSURL *folder = urls.firstObject;
+  if (!folder || _page != LBSettingsPageDraftCloud || !LBSettingsOwnerActive()) return;
+  NSError *error = nil;
+  if ([LBDraftCloud.shared selectFolder:folder error:&error]) {
+    _feedback.hidden = YES;
+  } else {
+    _feedback.text = error.localizedDescription;
+    _feedback.hidden = NO;
+  }
+}
+
+- (void)draftCloudToggled:(UISwitch *)sender {
+  LBDraftCloud.shared.enabled = sender.isOn;
+}
+
+- (void)refreshDraftCloud:(NSNotification *)notification {
+  LBDraftCloud *cloud = LBDraftCloud.shared;
+  _cloudTitle.text = cloud.statusTitle;
+  _cloudDetail.text = cloud.folderName ? cloud.statusDetail : @"iPhone 和 Mac 请选同一个文件夹。";
+  _cloudDate.hidden = cloud.lastSync == nil;
+  if (cloud.lastSync) {
+    NSString *date = [NSDateFormatter localizedStringFromDate:cloud.lastSync dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle];
+    _cloudDate.text = [@"上次同步 · " stringByAppendingString:date];
+  }
+  _cloudFolder.text = cloud.folderName ?: @"从 iCloud Drive 选一个专用文件夹。";
+  UIButtonConfiguration *folderConfig = _cloudFolderButton.configuration;
+  folderConfig.title = cloud.folderName ? @"更换文件夹" : @"选择文件夹";
+  _cloudFolderButton.configuration = folderConfig;
+  _cloudSwitch.enabled = cloud.folderName != nil;
+  _cloudSwitch.on = cloud.enabled;
+  _action.enabled = cloud.enabled && !cloud.syncing;
+  UIButtonConfiguration *config = _action.configuration;
+  config.showsActivityIndicator = cloud.syncing;
+  _action.configuration = config;
 }
 
 - (void)viewWillDisappear:(BOOL)animated {

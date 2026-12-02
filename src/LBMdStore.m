@@ -1,4 +1,5 @@
 #import "LBMdStore.h"
+#import "LBDraftCloud.h"
 #import "LBMarkdown.h"
 #import <CommonCrypto/CommonDigest.h>
 #include <string.h>
@@ -663,7 +664,7 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
 }
 
 @interface LBMdStore ()
-@property (nonatomic, strong) id articleTask;
+@property (atomic, strong) id articleTask;
 @property (atomic) BOOL revertInstalling;
 @property (nonatomic, strong) NSMutableArray *syncCallbacks;
 - (void)beginArticleOperation:(NSString *)operation note:(NSString *)note done:(void (^)(NSError *))done;
@@ -1146,6 +1147,155 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   if (err && outError) *outError = err;
   [NSNotificationCenter.defaultCenter postNotificationName:LBMdStoreDidChange object:self];
   return err == nil;
+}
+
+- (BOOL)cloudDraftWorkspaceReady:(NSURL *)root repository:(NSString *)repo {
+  return !self.articleTask && !self.revertInstalling &&
+      [root isEqual:self.articlesFolderURL] && [repo isEqual:LBStore.repo.lowercaseString] &&
+      MDLayout(root) != nil &&
+      ![NSFileManager.defaultManager fileExistsAtPath:[root URLByAppendingPathComponent:@".longblog-layout-pending.json"].path];
+}
+
+- (NSDictionary *)cloudDraftWorkspaceAtRoot:(NSURL *)root repository:(NSString *)repo {
+  if (![self cloudDraftWorkspaceReady:root repository:repo]) return nil;
+  NSDictionary *state = MDLoadState(root, repo, nil);
+  if (!state || state[@"pending"] || state[@"singleSourcePendingReview"]) return nil;
+  return @{@"ids":MDArticleIDs(root), @"tracked":state[@"files"]};
+}
+
+- (NSDictionary *)cloudDraftSnapshot:(NSString *)noteID root:(NSURL *)root
+                           repository:(NSString *)repo trackedFiles:(NSDictionary *)trackedFiles {
+  if (!MDID(noteID) || ![self cloudDraftWorkspaceReady:root repository:repo]) return nil;
+  NSString *mdKey = [noteID stringByAppendingPathExtension:@"md"];
+  NSURL *markdown = MDURL(root, mdKey);
+  NSURL *html = MDURL(root, [noteID stringByAppendingPathExtension:@"html"]);
+  NSURL *assets = MDURL(root, [@"assets" stringByAppendingPathComponent:noteID]);
+  if (!markdown || !html || !assets) return nil;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  if (!trackedFiles) {
+    NSDictionary *state = MDLoadState(root, repo, nil);
+    if (!state || state[@"pending"] || state[@"singleSourcePendingReview"]) return nil;
+    trackedFiles = state[@"files"];
+  }
+  BOOL onGitHub = trackedFiles[mdKey] != nil;
+  NSError *readError = nil;
+  NSDictionary *info = [fm attributesOfItemAtPath:markdown.path error:&readError];
+  if (!info) {
+    if (![readError.domain isEqual:NSCocoaErrorDomain] ||
+        (readError.code != NSFileReadNoSuchFileError && readError.code != NSFileNoSuchFileError)) return nil;
+    return @{@"state":onGitHub ? @"held" : @"missing"};
+  }
+  if (![info[NSFileType] isEqual:NSFileTypeRegular] ||
+      [info[NSFileSize] unsignedLongLongValue] > LBDraftCloudPackageLimit) return nil;
+  NSData *textBytes = [NSData dataWithContentsOfURL:markdown options:NSDataReadingMappedIfSafe error:nil];
+  NSString *text = textBytes ? [[NSString alloc] initWithData:textBytes encoding:NSUTF8StringEncoding] : nil;
+  if (!text) return nil;
+  NSDictionary *meta = [LBMdStore parseFrontmatterAndBody:text];
+  if (meta[@"id"] && ![meta[@"id"] isEqual:noteID]) return nil;
+  BOOL published = [meta[@"publish"] boolValue];
+  if (onGitHub || published) return @{@"state":published && onGitHub ? @"published" : @"held"};
+
+  NSMutableDictionary *files = [NSMutableDictionary dictionaryWithObject:textBytes forKey:@"index.md"];
+  unsigned long long total = textBytes.length;
+  info = [fm attributesOfItemAtPath:html.path error:nil];
+  if (info) {
+    if (![info[NSFileType] isEqual:NSFileTypeRegular] || [info[NSFileSize] unsignedLongLongValue] > LBDraftCloudPackageLimit - total) return nil;
+    NSData *bytes = [NSData dataWithContentsOfURL:html options:NSDataReadingMappedIfSafe error:nil];
+    if (!bytes || bytes.length > LBDraftCloudPackageLimit - total) return nil;
+    files[@"index.html"] = bytes;
+    total += bytes.length;
+  }
+  info = [fm attributesOfItemAtPath:assets.path error:nil];
+  if (info) {
+    if (![info[NSFileType] isEqual:NSFileTypeDirectory]) return nil;
+    __block BOOL listFailed = NO;
+    NSDirectoryEnumerator<NSURL *> *enumerator = [fm enumeratorAtURL:assets
+        includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:0
+        errorHandler:^BOOL(NSURL *url, NSError *error) { (void)url; (void)error; listFailed = YES; return NO; }];
+    if (!enumerator) return nil;
+    NSString *directory = [MDSafePathStripPrivate(assets.path) stringByAppendingString:@"/"];
+    for (NSURL *file in enumerator) {
+      NSDictionary *attrs = [fm attributesOfItemAtPath:file.path error:nil];
+      NSString *path = MDSafePathStripPrivate(file.path);
+      if (![path hasPrefix:directory]) return nil;
+      NSString *relative = [path substringFromIndex:directory.length];
+      if (!MDPath(relative)) return nil;
+      if ([attrs[NSFileType] isEqual:NSFileTypeDirectory]) continue;
+      if (![attrs[NSFileType] isEqual:NSFileTypeRegular] || files.count >= 1024 ||
+          [attrs[NSFileSize] unsignedLongLongValue] > LBDraftCloudPackageLimit - total) return nil;
+      NSData *bytes = [NSData dataWithContentsOfURL:file options:NSDataReadingMappedIfSafe error:nil];
+      if (!bytes || bytes.length > LBDraftCloudPackageLimit - total) return nil;
+      files[[@"assets" stringByAppendingPathComponent:relative]] = bytes;
+      total += bytes.length;
+    }
+    if (listFailed) return nil;
+  }
+  return @{@"state":@"draft", @"files":files, @"digest":LBDraftCloudFilesDigest(files)};
+}
+
+- (BOOL)installCloudDraft:(NSDictionary *)files noteID:(NSString *)noteID expected:(NSString *)expected
+                     root:(NSURL *)root repository:(NSString *)repo {
+  NSDictionary *current = [self cloudDraftSnapshot:noteID root:root repository:repo trackedFiles:nil];
+  BOOL missing = [current[@"state"] isEqual:@"missing"];
+  if (!([current[@"digest"] isEqual:expected] || (missing && [expected isEqual:@"missing"]))) return NO;
+  if (!files) return !missing && [self deleteArticleWithId:noteID error:nil];
+
+  NSData *md = files[@"index.md"];
+  NSString *text = [md isKindOfClass:NSData.class] ? [[NSString alloc] initWithData:md encoding:NSUTF8StringEncoding] : nil;
+  if (!text) return NO;
+  NSDictionary *meta = [LBMdStore parseFrontmatterAndBody:text];
+  if ([meta[@"publish"] boolValue] || (meta[@"id"] && ![meta[@"id"] isEqual:noteID]) ||
+      (meta[@"title"] && ![meta[@"title"] isKindOfClass:NSString.class])) return NO;
+
+  NSURL *stageParent = MDRawURL(root, @"草稿");
+  if (!stageParent) return NO;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *stage = [stageParent URLByAppendingPathComponent:
+      [@".icloud-install-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+  if (![fm createDirectoryAtURL:stage withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+  NSMutableDictionary *layout = [MDLayout(root) mutableCopy];
+  NSString *oldPath = layout[noteID];
+  NSURL *previous = oldPath ? MDRawURL(root, oldPath) : nil;
+
+  BOOL ok = layout != nil;
+  // Preserve files outside the synced article body, HTML sidecar and assets.
+  if (ok && previous) {
+    NSArray<NSURL *> *items = [fm contentsOfDirectoryAtURL:previous includingPropertiesForKeys:nil options:0 error:nil];
+    if (!items) ok = NO;
+    for (NSURL *item in items) {
+      if ([@[@"index.md", @"index.html", @"assets"] containsObject:item.lastPathComponent]) continue;
+      if (!MDCopyVerified(item, [stage URLByAppendingPathComponent:item.lastPathComponent], nil)) { ok = NO; break; }
+    }
+  }
+  for (NSString *path in files) {
+    if (!ok) break;
+    NSURL *file = MDRawURL(stage, path);
+    if (!file || ![fm createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![files[path] writeToURL:file options:NSDataWritingAtomic error:nil]) ok = NO;
+  }
+  if (ok && previous && [oldPath hasPrefix:@"草稿/"]) {
+    ok = [fm replaceItemAtURL:previous withItemAtURL:stage backupItemName:nil options:0 resultingItemURL:nil error:nil];
+  } else if (ok) {
+    NSString *name = MDTitleComponent(meta[@"title"] ?: @"", noteID);
+    NSString *relative = [@"草稿" stringByAppendingPathComponent:name];
+    NSURL *destination = MDRawURL(root, relative);
+    if (destination && [fm fileExistsAtPath:destination.path]) {
+      name = [NSString stringWithFormat:@"%@_%@", NSUUID.UUID.UUIDString, noteID];
+      relative = [@"草稿" stringByAppendingPathComponent:name];
+      destination = MDRawURL(root, relative);
+    }
+    if (!destination || ![fm moveItemAtURL:stage toURL:destination error:nil]) ok = NO;
+    else {
+      layout[noteID] = relative;
+      NSData *manifest = [NSJSONSerialization dataWithJSONObject:@{@"version":@1, @"articles":layout}
+          options:NSJSONWritingSortedKeys error:nil];
+      NSURL *url = [root URLByAppendingPathComponent:MDLayoutName()];
+      ok = manifest && [manifest writeToURL:url options:NSDataWritingAtomic error:nil];
+      if (!ok) [fm removeItemAtURL:destination error:nil];
+    }
+  }
+  if ([fm fileExistsAtPath:stage.path]) [fm removeItemAtURL:stage error:nil];
+  return ok;
 }
 
 - (NSString *)currentHeadCommit {

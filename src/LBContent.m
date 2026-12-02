@@ -1012,7 +1012,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     UIMenu *actGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ stage, copyTitle ]];
     if (published) return [UIMenu menuWithChildren:@[ openGroup, actGroup ]];
     UIAction *del = [UIAction actionWithTitle:@"删除草稿…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
-      UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"删除草稿？" message:@"将从本地目录删除该草稿文件。" preferredStyle:UIAlertControllerStyleAlert];
+      UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"删除草稿？" message:@"将从本机删除该草稿。已同步的草稿也会在其他设备上移除。" preferredStyle:UIAlertControllerStyleAlert];
       [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
       [confirm addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
         NSDictionary *current = [LBMdStore.shared loadArticle:noteId];

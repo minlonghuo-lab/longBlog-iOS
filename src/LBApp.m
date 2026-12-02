@@ -1,3 +1,4 @@
+#import "LBDraftCloud.h"
 #import "LBLayout.h"
 #import "LBAuth.h"
 #import "LBMdStore.h"
@@ -307,6 +308,7 @@ UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
 @implementation LBAppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
   [LBTheme registerAppFonts];
+  [LBDraftCloud.shared startWithLocalQueue:dispatch_get_main_queue() allowed:^{ return LBWorkspaceUnlocked(); }];
   UNUserNotificationCenter *nc = UNUserNotificationCenter.currentNotificationCenter;
   nc.delegate = self;
   // Reply straight from the banner / lock screen.
@@ -331,18 +333,36 @@ UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
   return c;
 }
 - (void)handleRefresh:(BGAppRefreshTask *)task {
-  if (!LBWorkspaceUnlocked() || !LBAPI.shared.configured) {
-    [task setTaskCompletedWithSuccess:YES];
-    return;
-  }
-  [LBSync.shared scheduleBackgroundRefresh]; // chain the next one first
-  __block BOOL finished = NO;
-  __weak BGAppRefreshTask *weakTask = task;
-  task.expirationHandler = ^{ if (!finished) { finished = YES; [weakTask setTaskCompletedWithSuccess:NO]; } };
   dispatch_async(dispatch_get_main_queue(), ^{
-    [LBSync.shared refresh:^(BOOL fresh) {
-      if (!finished) { finished = YES; [task setTaskCompletedWithSuccess:LBSync.shared.lastError == nil]; }
+    if (!LBWorkspaceUnlocked()) {
+      [task setTaskCompletedWithSuccess:YES];
+      return;
+    }
+    [LBSync.shared scheduleBackgroundRefresh];
+    __block BOOL finished = NO;
+    __block BOOL successful = YES;
+    __weak BGAppRefreshTask *weakTask = task;
+    task.expirationHandler = ^{
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (!finished) { finished = YES; [weakTask setTaskCompletedWithSuccess:NO]; }
+      });
+    };
+    dispatch_group_t updates = dispatch_group_create();
+    dispatch_group_enter(updates);
+    [LBDraftCloud.shared requestSyncWithCompletion:^(BOOL success) {
+      successful = successful && success;
+      dispatch_group_leave(updates);
     }];
+    if (LBAPI.shared.configured) {
+      dispatch_group_enter(updates);
+      [LBSync.shared refresh:^(BOOL fresh) {
+        successful = successful && LBSync.shared.lastError == nil;
+        dispatch_group_leave(updates);
+      }];
+    }
+    dispatch_group_notify(updates, dispatch_get_main_queue(), ^{
+      if (!finished) { finished = YES; [task setTaskCompletedWithSuccess:successful]; }
+    });
   });
 }
 
@@ -522,6 +542,7 @@ static UINavigationController *navFor(UIViewController *vc) {
 }
 - (void)ownerSessionDidChange:(NSNotification *)notification {
   [self rebuildTabsForSession];
+  if (self.window.windowScene.activationState == UISceneActivationStateForegroundActive) [LBDraftCloud.shared requestSync];
 }
 - (void)startChatIfActive {
   if (self.window.windowScene.activationState != UISceneActivationStateForegroundActive || !LBAPI.shared.configured) return;
@@ -538,6 +559,7 @@ static UINavigationController *navFor(UIViewController *vc) {
   if (_syncObserver) [center removeObserver:_syncObserver];
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+  [LBDraftCloud.shared setForeground:YES];
   [_tabs updateMinimizePolicy];
   if (!LBWorkspaceUnlocked()) return;
   [LBAuthSession.shared refreshProfileWithCompletion:nil];
@@ -547,7 +569,21 @@ static UINavigationController *navFor(UIViewController *vc) {
 }
 - (void)sceneWillResignActive:(UIScene *)scene { [LBSync.shared stopForegroundPolling]; }
 - (void)sceneDidEnterBackground:(UIScene *)scene {
-  if (LBAPI.shared.configured) [LBSync.shared scheduleBackgroundRefresh];
+  [LBDraftCloud.shared setForeground:NO];
+  if (!LBWorkspaceUnlocked()) return;
+  if (LBAPI.shared.configured || LBDraftCloud.shared.enabled) [LBSync.shared scheduleBackgroundRefresh];
+  if (!LBDraftCloud.shared.enabled) return;
+  UIApplication *app = UIApplication.sharedApplication;
+  __block UIBackgroundTaskIdentifier work = UIBackgroundTaskInvalid;
+  void (^endWork)(void) = ^{
+    if (work == UIBackgroundTaskInvalid) return;
+    [app endBackgroundTask:work];
+    work = UIBackgroundTaskInvalid;
+  };
+  work = [app beginBackgroundTaskWithName:@"longBlog.draftSync" expirationHandler:endWork];
+  if (work != UIBackgroundTaskInvalid) {
+    [LBDraftCloud.shared requestSyncWithCompletion:^(BOOL success) { endWork(); }];
+  }
 }
 @end
 
