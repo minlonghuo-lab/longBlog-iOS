@@ -557,7 +557,7 @@ static NSDictionary *MDLoadState(NSURL *root, NSString *repo, NSError **error) {
   if (!data) return @{@"version":@1, @"repository":repo.lowercaseString, @"branch":@"main", @"files":@{}};
   id state = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   if (![state isKindOfClass:NSDictionary.class] || ![state[@"version"] isEqual:@1] || ![state[@"files"] isKindOfClass:NSDictionary.class]) { if (error) *error = MDError(400, @"同步状态损坏，拒绝覆盖本地文章"); return nil; }
-  if (![state[@"repository"] isEqual:repo.lowercaseString] || ![state[@"branch"] isEqual:@"main"]) { if (error) *error = MDError(409, @"此文件夹已绑定其他 GitHub 仓库；请为新仓库另选文件夹"); return nil; }
+  if (![state[@"repository"] isEqual:repo.lowercaseString] || ![state[@"branch"] isEqual:@"main"]) { if (error) *error = MDError(409, @"本机文章已绑定其他 GitHub 仓库，未覆盖本地内容"); return nil; }
   NSDictionary *records = state[@"files"];
   for (id local in records) {
     id record = records[local];
@@ -694,10 +694,10 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
 
 @implementation LBMdStore {
   NSURL *_activeFolderURL;
-  BOOL _accessingSecurityScope;
-  NSURL *_scopedFolderURL;
+  NSString *_workspaceImportNotice;
 }
 
+- (void)syncAfterSignIn { [self beginArticleOperation:@"checkSync" note:nil done:nil]; }
 - (void)syncFromGitHub:(void (^)(NSError *))done { [self beginArticleOperation:@"sync" note:nil done:done]; }
 - (void)forceSyncFromGitHub:(void (^)(NSError *))done { [self beginArticleOperation:@"forceSync" note:nil done:done]; }
 - (void)publishArticle:(NSString *)noteId done:(void (^)(NSError *))done { [self beginArticleOperation:@"publish" note:noteId done:done]; }
@@ -710,12 +710,14 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   dispatch_async(dispatch_get_main_queue(), ^{
     if (self.articleTask) {
       LBArticleTask *active = self.articleTask;
-      if (([operation isEqual:@"sync"] || [operation isEqual:@"forceSync"]) && [active.operation isEqual:operation] && [active.github.repository.lowercaseString isEqual:LBStore.repo.lowercaseString] && [active.root isEqual:self.articlesFolderURL]) {
+      BOOL normalSync = [operation isEqual:@"sync"] || [operation isEqual:@"checkSync"];
+      BOOL normalActive = [active.operation isEqual:@"sync"] || [active.operation isEqual:@"checkSync"];
+      if (((normalSync && normalActive) || ([operation isEqual:@"forceSync"] && [active.operation isEqual:operation])) && [active.github.repository.lowercaseString isEqual:LBStore.repo.lowercaseString] && [active.root isEqual:self.articlesFolderURL]) {
         if (done) [self.syncCallbacks addObject:[done copy]];
       } else if (done) done(MDError(409, @"文章同步或发布正在进行，请稍后重试"));
       return;
     }
-    if (![operation isEqual:@"sync"] && ![operation isEqual:@"forceSync"] && ![operation isEqual:@"batch"] && ![operation isEqual:@"revert"] && !MDID(note)) { if (done) done(MDError(400, @"文章 ID 不安全")); return; }
+    if (![operation isEqual:@"sync"] && ![operation isEqual:@"checkSync"] && ![operation isEqual:@"forceSync"] && ![operation isEqual:@"batch"] && ![operation isEqual:@"revert"] && !MDID(note)) { if (done) done(MDError(400, @"文章 ID 不安全")); return; }
     LBArticleTask *task = [LBArticleTask new]; task.store = self; task.operation = operation; task.note = note;
     task.batchItems = batch; task.message = message;
     task.root = self.articlesFolderURL; task.github = [[LBGitHub alloc] initWithRepository:LBStore.repo];
@@ -747,119 +749,80 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   return self;
 }
 
-- (void)dealloc {
-  if (_accessingSecurityScope && _scopedFolderURL) {
-    // Stop on the exact instance that started access; a standardized copy has no sandbox extension.
-    [_scopedFolderURL stopAccessingSecurityScopedResource];
-  }
+- (void)resolveFolder {
+  NSFileManager *files = NSFileManager.defaultManager;
+  NSURL *documents = [files URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+  _activeFolderURL = [documents URLByAppendingPathComponent:@"Posts" isDirectory:YES];
+  [files createDirectoryAtURL:_activeFolderURL withIntermediateDirectories:YES attributes:nil error:nil];
+  [self importPriorWorkspace];
 }
 
-- (void)resolveFolder {
-  if (_accessingSecurityScope && _scopedFolderURL) {
-    // Stop on the exact instance that started access; a standardized copy has no sandbox extension.
-    [_scopedFolderURL stopAccessingSecurityScopedResource];
-    _accessingSecurityScope = NO;
-  }
-  _activeFolderURL = nil;
+- (void)importPriorWorkspace {
+  NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+  NSData *bookmarkData = [defaults dataForKey:@"LBArticlesFolderBookmark"];
+  if (!bookmarkData.length) return;
 
-  NSData *bookmarkData = [NSUserDefaults.standardUserDefaults dataForKey:@"LBArticlesFolderBookmark"];
-  if (bookmarkData.length) {
-    BOOL isStale = NO;
-    NSError *err = nil;
-    NSURL *resolved = [NSURL URLByResolvingBookmarkData:bookmarkData
-                                                options:0
-                                          relativeToURL:nil
-                                    bookmarkDataIsStale:&isStale
-                                                  error:&err];
-    if (resolved && !err) {
-      if ([resolved startAccessingSecurityScopedResource]) {
-        _accessingSecurityScope = YES;
-        _scopedFolderURL = resolved;
-        _activeFolderURL = resolved;
-        if (isStale) {
-          // Re-create stale bookmark
-          NSData *renewed = [resolved bookmarkDataWithOptions:0
-                               includingResourceValuesForKeys:nil
-                                                relativeToURL:nil
-                                                        error:nil];
-          if (renewed) [NSUserDefaults.standardUserDefaults setObject:renewed forKey:@"LBArticlesFolderBookmark"];
-        }
-        return;
-      }
+  NSURL *destination = _activeFolderURL;
+  NSURL *receipt = [destination URLByAppendingPathComponent:@".longblog-local-import"];
+  NSString *workspaceID = MDDigest(bookmarkData);
+  if (![[NSString stringWithContentsOfURL:receipt encoding:NSUTF8StringEncoding error:nil] isEqual:workspaceID]) {
+    NSURL *source = [NSURL URLByResolvingBookmarkData:bookmarkData options:0 relativeToURL:nil
+                                bookmarkDataIsStale:NULL error:nil];
+    BOOL local = source && [source.path.stringByStandardizingPath isEqual:destination.path.stringByStandardizingPath];
+    if (!local && (!source || ![self copyPriorWorkspace:source to:destination receipt:workspaceID])) {
+      _workspaceImportNotice = @"原目录暂时无法迁入，原文件已保留。恢复原目录访问后，重新打开 App 可重试。";
+      return;
     }
   }
-
-  // Fallback to Documents/Posts
-  NSString *docDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-  NSString *postsDir = [docDir stringByAppendingPathComponent:@"Posts"];
-  [NSFileManager.defaultManager createDirectoryAtPath:postsDir withIntermediateDirectories:YES attributes:nil error:nil];
-  _activeFolderURL = [NSURL fileURLWithPath:postsDir isDirectory:YES];
-  // Empty folders are populated only by an explicit GitHub sync. Bundled/workspace
-  // content has no repository ownership or SHA baseline and must not be auto-adopted.
+  [defaults removeObjectForKey:@"LBArticlesFolderBookmark"];
+  [defaults removeObjectForKey:@"LBArticlesFolderName"];
 }
 
-- (NSURL *)articlesFolderURL {
-  if (!_activeFolderURL) [self resolveFolder];
-  return _activeFolderURL;
-}
-
-- (BOOL)isCustomFolder {
-  return [NSUserDefaults.standardUserDefaults dataForKey:@"LBArticlesFolderBookmark"] != nil;
-}
-
-- (NSString *)folderDisplayName {
-  NSString *customName = [NSUserDefaults.standardUserDefaults stringForKey:@"LBArticlesFolderName"];
-  if (customName.length) return customName;
-  if (self.isCustomFolder && _activeFolderURL.lastPathComponent.length) {
-    return _activeFolderURL.lastPathComponent;
+- (BOOL)copyPriorWorkspace:(NSURL *)source to:(NSURL *)destination receipt:(NSString *)workspaceID {
+  if (![source startAccessingSecurityScopedResource]) return NO;
+  NSFileManager *files = NSFileManager.defaultManager;
+  NSURL *incoming = [destination.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+      [@"Posts-import-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+  BOOL copied = [files createDirectoryAtURL:incoming withIntermediateDirectories:NO attributes:nil error:nil];
+  NSArray<NSURL *> *entries = copied ? [files contentsOfDirectoryAtURL:source
+      includingPropertiesForKeys:@[ NSURLIsSymbolicLinkKey ] options:0 error:nil] : nil;
+  copied = entries != nil;
+  BOOL copiedAny = NO;
+  for (NSURL *item in entries) {
+    NSString *name = item.lastPathComponent;
+    if (![@[ @"草稿", @"已发布", @"assets" ] containsObject:name] && ![name hasPrefix:@".longblog-"] &&
+        ![@[ @"md", @"html" ] containsObject:name.pathExtension.lowercaseString]) continue;
+    NSNumber *isLink = nil;
+    if (![item getResourceValue:&isLink forKey:NSURLIsSymbolicLinkKey error:nil] || isLink.boolValue ||
+        ![files copyItemAtURL:item toURL:[incoming URLByAppendingPathComponent:name] error:nil]) {
+      copied = NO;
+      break;
+    }
+    copiedAny = YES;
   }
-  return @"默认目录 (Documents/Posts)";
-}
-
-- (BOOL)setFolderURL:(NSURL *)url error:(NSError **)outError {
-  if (self.revertInstalling) { if (outError) *outError = MDError(409, @"正在安装本地撤销，暂不能修改文章或目录"); return NO; }
-  if (!url) return NO;
-  if (_accessingSecurityScope && _scopedFolderURL) {
-    // Stop on the exact instance that started access; a standardized copy has no sandbox extension.
-    [_scopedFolderURL stopAccessingSecurityScopedResource];
-    _accessingSecurityScope = NO;
+  [source stopAccessingSecurityScopedResource];
+  if (copied && !copiedAny) {
+    [files removeItemAtURL:incoming error:nil];
+    return YES;
   }
 
-  BOOL ok = [url startAccessingSecurityScopedResource];
-  NSError *err = nil;
-  NSData *data = [url bookmarkDataWithOptions:0
-               includingResourceValuesForKeys:nil
-                                relativeToURL:nil
-                                        error:&err];
-  if (!data || err) {
-    if (ok) [url stopAccessingSecurityScopedResource];
-    if (outError) *outError = err ?: [NSError errorWithDomain:@"LBMdStore" code:500 userInfo:@{NSLocalizedDescriptionKey:@"无法创建文件夹安全书签"}];
-    [self resolveFolder];
-    return NO;
+  NSArray *priorEntries = [files contentsOfDirectoryAtPath:destination.path error:nil];
+  if (copied && priorEntries && [workspaceID writeToURL:[incoming URLByAppendingPathComponent:@".longblog-local-import"]
+                                             atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+    NSString *backup = priorEntries.count ? [@"Posts-迁入前备份-" stringByAppendingString:NSUUID.UUID.UUIDString] : nil;
+    if ([files replaceItemAtURL:destination withItemAtURL:incoming backupItemName:backup
+                        options:NSFileManagerItemReplacementWithoutDeletingBackupItem resultingItemURL:nil error:nil]) {
+      if (backup) _workspaceImportNotice = [@"原本机目录备份于 Documents/" stringByAppendingString:backup];
+      return YES;
+    }
   }
-
-  [NSUserDefaults.standardUserDefaults setObject:data forKey:@"LBArticlesFolderBookmark"];
-  [NSUserDefaults.standardUserDefaults setObject:url.lastPathComponent ?: @"文章目录" forKey:@"LBArticlesFolderName"];
-  _activeFolderURL = url.URLByStandardizingPath;
-  _scopedFolderURL = url;
-  _accessingSecurityScope = ok;
-
-  [NSNotificationCenter.defaultCenter postNotificationName:LBMdStoreDidChange object:self];
-  return YES;
+  [files removeItemAtURL:incoming error:nil];
+  return NO;
 }
 
-- (void)resetFolderToDefault {
-  if (self.revertInstalling) return;
-  if (_accessingSecurityScope && _scopedFolderURL) {
-    // Stop on the exact instance that started access; a standardized copy has no sandbox extension.
-    [_scopedFolderURL stopAccessingSecurityScopedResource];
-    _accessingSecurityScope = NO;
-  }
-  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"LBArticlesFolderBookmark"];
-  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"LBArticlesFolderName"];
-  [self resolveFolder];
-  [NSNotificationCenter.defaultCenter postNotificationName:LBMdStoreDidChange object:self];
-}
+- (NSURL *)articlesFolderURL { return _activeFolderURL; }
+- (NSString *)folderDisplayName { return @"本机目录"; }
+- (NSString *)workspaceImportNotice { return _workspaceImportNotice; }
 
 - (NSURL *)assetsFolderForNote:(NSString *)noteId {
   if (!MDID(noteId)) return nil;
@@ -1388,18 +1351,31 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
       return [self resumePending:self.state[@"pending"]];
     }
     if ([self.operation isEqual:@"batch"] && !self.batchItems.count) return [self finish:nil];
-    [self.github articleSnapshot:^(NSDictionary *snapshot, NSError *error) {
-      if (error) return [self finish:error];
-      if (![self current]) return [self finish:MDError(409, @"仓库或目录已改变，请重新同步")];
-      self.snapshot = snapshot;
-      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        if ([self.operation isEqual:@"sync"] || [self.operation isEqual:@"forceSync"]) [self prepareSync];
-        else if ([self.operation isEqual:@"revert"]) [self prepareRevert];
-        else if ([self.operation isEqual:@"batch"]) [self prepareBatch];
-        else [self preparePublish];
-      });
-    }];
+    NSString *checkedHead = self.state[@"lastSyncHead"];
+    if ([self.operation isEqual:@"checkSync"] && [checkedHead isKindOfClass:NSString.class] && checkedHead.length == 40) {
+      [self.github headCommit:^(NSDictionary *head, NSError *error) {
+        if (error) return [self finish:error];
+        if (![self current]) return [self finish:MDError(409, @"仓库或目录已改变，请重新同步")];
+        if ([checkedHead isEqual:head[@"sha"]]) return [self finish:nil];
+        [self loadRemoteSnapshot];
+      }];
+      return;
+    }
+    [self loadRemoteSnapshot];
   });
+}
+- (void)loadRemoteSnapshot {
+  [self.github articleSnapshot:^(NSDictionary *snapshot, NSError *error) {
+    if (error) return [self finish:error];
+    if (![self current]) return [self finish:MDError(409, @"仓库或目录已改变，请重新同步")];
+    self.snapshot = snapshot;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      if ([self.operation isEqual:@"sync"] || [self.operation isEqual:@"checkSync"] || [self.operation isEqual:@"forceSync"]) [self prepareSync];
+      else if ([self.operation isEqual:@"revert"]) [self prepareRevert];
+      else if ([self.operation isEqual:@"batch"]) [self prepareBatch];
+      else [self preparePublish];
+    });
+  }];
 }
 - (BOOL)revertSelectionCurrent:(NSError **)error {
   if (![self current]) { if (error) *error = MDError(409, @"仓库或目录已改变，未撤销文章"); return NO; }
@@ -1738,6 +1714,7 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   // Persist the repository binding before writing any files; a failed download never
   // binds, and a failed filesystem write cannot allow another repository to adopt them.
   self.state[@"files"] = self.records;
+  [self.state removeObjectForKey:@"lastSyncHead"];
   if (!MDSaveState(self.root, self.state, &e)) return [self finish:e];
   for (NSString *local in self.paths) {
     @autoreleasepool {
@@ -1802,6 +1779,8 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   self.state[@"files"] = self.records; self.state[@"head"] = self.snapshot[@"head"];
   if (!MDSaveState(self.root, self.state, &e)) return [self finish:e];
   if (!MDArchiveAll(self.root, &e)) return [self finish:e];
+  self.state[@"lastSyncHead"] = self.snapshot[@"head"];
+  if (!MDSaveState(self.root, self.state, &e)) return [self finish:e];
   [self finish:nil];
 }
 - (BOOL)checkBatchRemote:(NSString *)remote local:(NSString *)local removing:(BOOL)removing error:(NSError **)error {

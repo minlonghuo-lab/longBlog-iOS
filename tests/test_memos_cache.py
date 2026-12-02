@@ -83,10 +83,10 @@ class CacheSourceAudits(unittest.TestCase):
             self.assertIn(name, CLIENT)
     def test_no_plaintext_binding_or_defaults(self):
         self.assertNotIn('NSUserDefaults', DISK)
-        self.assertIn('LBCHash(token)', DISK)
-        saved = method(DISK, '+ (void)saveBindingForBase:')
+        self.assertIn('LBCHash(subject)', DISK)
+        saved = method(DISK, '+ (void)saveSubjectBindingForBase:')
         self.assertIn('@"userID":uid', saved)
-        self.assertNotIn('@"token":', DISK)
+        self.assertNotIn(' token:', DISK)
         self.assertNotIn('NSLog(', CLIENT + DISK)
     def test_cold_cache_does_not_grant_writes(self):
         section = method(CLIENT, '- (void)cacheLoadBoundIdentity')
@@ -104,10 +104,15 @@ class CacheSourceAudits(unittest.TestCase):
             self.assertIn('self.cacheLoaded', section)
         section = method(CLIENT, '- (NSURLSessionTask *)downloadResource:')
         self.assertLess(section.index('[self cachedResource:resource]'), section.index('[self ready]'))
-    def test_401_revokes_before_reset(self):
-        section = method(CLIENT, '- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:')
-        self.assertIn('revokeBindingForBase:', section)
-        self.assertLess(section.index('revokeBindingForBase:'), section.index('self.authenticationRequired = YES'))
+    def test_401_renews_unified_session_without_clearing_verified_cache(self):
+        completion = method(CLIENT, '- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:')
+        self.assertIn('c.status == 401 && c.generation == self.generation', completion)
+        self.assertIn('[self handleRejectedBearer:bearer]', completion)
+        recovery = method(CLIENT, '- (void)handleRejectedBearer:')
+        self.assertIn('[auth invalidateAccessTokenIfCurrent:bearer]', recovery)
+        self.assertIn('[auth getValidAccessToken:', recovery)
+        self.assertNotIn('[self reset]', recovery)
+        self.assertNotIn('revokeSubjectBindingForBase:', recovery)
     def test_protection_no_backup_private_support(self):
         for value in ('NSApplicationSupportDirectory', 'NSFileProtectionCompleteUntilFirstUserAuthentication', 'NSURLIsExcludedFromBackupKey', 'NSDataWritingAtomic'):
             self.assertIn(value, DISK)
@@ -195,7 +200,7 @@ class CacheLifecycleP1Tests(unittest.TestCase):
         accept = section.index('self.authenticationRequired = NO; self.user = clean')
         self.assertLess(guard, accept)
         branch = section[guard:accept]
-        self.assertIn('revokeBindingForBase:', branch)
+        self.assertIn('revokeSubjectBindingForBase:', branch)
         self.assertIn('self.authenticationRequired = YES', branch)
         self.assertIn('[self reset]', branch)
         self.assertIn('done(nil, LBStale()); return;', branch)
@@ -258,14 +263,12 @@ class CacheLifecycleP1Tests(unittest.TestCase):
         invalidate = method(DISK, '- (void)invalidateResource:')
         self.assertIn('if (self.invalidated)', invalidate)
         self.assertIn('if (!self.invalidated) [NSFileManager.defaultManager removeItemAtURL:', invalidate)
-    def test_media_401_gate_is_idempotent_and_no_revalidation(self):
-        section = method(CLIENT, '- (void)requireAuthentication {')
+    def test_media_401_has_no_write_or_identity_reverification(self):
+        section = method(CLIENT, '- (void)handleRejectedBearer:')
         self.assertIn('LB_MAIN_RETURN', section)
-        self.assertIn('if (self.authenticationRequired) return;', section)
-        self.assertIn('revokeBindingForBase:', section)
-        self.assertIn('self.authenticationRequired = YES; self.user = nil;', section)
-        self.assertIn('[self reset]', section)
+        self.assertIn('[auth hasCapability:@"memos.owner"]', section)
         self.assertNotIn('[self validate:', section)
+        self.assertNotIn('[self request:', section)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

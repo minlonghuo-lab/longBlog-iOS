@@ -73,11 +73,10 @@ typedef NS_ENUM(NSInteger, LBAppearanceMode) {
 - (NSString *)shortId;
 @end
 
-#pragma mark - API (owner key lives in the Keychain only)
+#pragma mark - Terminal API
 @interface LBAPI : NSObject
 + (instancetype)shared;
-@property (nonatomic, copy) NSString *baseURL;
-@property (nonatomic, copy, nullable) NSString *ownerKey;
+@property (nonatomic, copy, readonly) NSString *baseURL;
 @property (nonatomic, readonly) NSUInteger connectionRevision;
 - (BOOL)configured;
 - (void)fetchSessions:(void (^)(NSArray<LBSession *> *_Nullable s, NSError *_Nullable e))done;
@@ -158,45 +157,34 @@ extern NSString *const LBSiteDataDidChange;
 
 @interface LBGitHub : NSObject
 + (instancetype)shared;
-@property (nonatomic, copy, nullable) NSString *token; // Keychain
 - (BOOL)configured;
-/// Frozen repository + Keychain credential for an entire asynchronous operation.
+/// Capture the bound repository and active session identity for an asynchronous operation.
 - (instancetype)initWithRepository:(NSString *)repository;
 @property (nonatomic, readonly) NSString *repository;
-- (void)getData:(NSString *)path ref:(NSString *)ref done:(void (^)(NSData *_Nullable data, NSString *_Nullable sha, NSError *_Nullable e))done;
-- (void)getBlobData:(NSString *)sha done:(void (^)(NSData *_Nullable data, NSError *_Nullable e))done;
 - (void)getArticleDataAtPath:(NSString *)path head:(NSString *)head expectedSHA:(nullable NSString *)expectedSHA
                         done:(void (^)(NSData *_Nullable data, NSString *_Nullable sha, NSError *_Nullable e))done;
 /// Immutable main snapshot: head, treeSHA, files (path -> Git tree entry). Truncation is an error.
 - (void)articleSnapshot:(void (^)(NSDictionary *_Nullable snapshot, NSError *_Nullable e))done;
-/// NSData writes / NSNull deletions. Creates blobs, one tree + commit, then non-force ref update.
+/// NSData updates and NSNull deletions are sent in a single gateway publish transaction.
 - (void)commitChanges:(NSDictionary<NSString *, id> *)changes snapshot:(NSDictionary *)snapshot message:(NSString *)message
                  done:(void (^)(NSDictionary *_Nullable result, NSError *_Nullable e))done;
-/// prepared runs synchronously on main BEFORE PATCH. Atomically persist pending
+/// prepared runs synchronously on main before the gateway applies the transaction. Persist pending
 /// {repository,credentialID,base,commit,shas}; return NO to stop without updating the ref.
 /// Pending must survive errors/account changes until a read-only recovery confirms it.
 - (void)commitChanges:(NSDictionary<NSString *, id> *)changes snapshot:(NSDictionary *)snapshot message:(NSString *)message
              prepared:(BOOL (^_Nullable)(NSDictionary *pending, NSError *_Nullable *_Nullable error))prepared
                  done:(void (^)(NSDictionary *_Nullable result, NSError *_Nullable e))done;
 /// Required before recovering persisted pending. Random Keychain credentialID
-/// binds to the original token era without persisting the token or its hash.
+/// identifies the session lineage or the same device’s pre-upgrade checkpoint.
 /// NO means preserve pending and require manual reconciliation, never replay it.
 - (BOOL)matchesPendingIdentity:(NSDictionary *)pending;
-/// Pure GET recovery: {state:applied|unchanged|conflict,head}. Applied includes a
+/// Read-only recovery: {state:applied|unchanged|conflict,head}. Applied includes a
 /// descendant of desired commit. Unchanged is NOT permission to resend a write.
 /// Unknown=-2; identity changed=-999. Never force, rebase or recreate the article.
-- (void)confirmCommit:(NSString *)commit base:(NSString *)base
-                 done:(void (^)(NSDictionary *_Nullable result, NSError *_Nullable e))done;
 - (void)confirmPending:(NSDictionary *)pending
                   done:(void (^)(NSDictionary *_Nullable result, NSError *_Nullable e))done;
 - (void)publishSiteConfigChanges:(NSDictionary *)changes baseHead:(NSString *)baseHead baseBlob:(NSString *)baseBlob message:(NSString *)message
                             done:(void (^)(NSString *_Nullable commitSha, NSError *_Nullable e))done;
-- (void)getFile:(NSString *)path ref:(NSString *)ref done:(void (^)(NSString *_Nullable text, NSString *_Nullable sha, NSError *_Nullable e))done;
-- (void)getFile:(NSString *)path done:(void (^)(NSString *_Nullable text, NSString *_Nullable sha, NSError *_Nullable e))done;
-- (void)putFile:(NSString *)path text:(NSString *)text sha:(NSString *)sha message:(NSString *)message
-           done:(void (^)(NSString *_Nullable commitSha, NSError *_Nullable e))done;
-- (void)deleteFile:(NSString *)path sha:(nullable NSString *)sha message:(NSString *)message
-              done:(void (^)(NSError *_Nullable e))done;
 - (void)headCommit:(void (^)(NSDictionary *_Nullable commit, NSError *_Nullable e))done;
 @end
 
@@ -270,6 +258,7 @@ void LBStyleSwipeActions(UITableView *table);
 @interface LBMemosViewController : UIViewController
 @end
 @interface LBSiteConfigViewController : UIViewController
+@property (nonatomic, copy, nullable) void (^returnToPreviousTab)(void);
 @end
 
 void LBOpenURL(UIViewController *from, NSURL *url);
@@ -277,7 +266,8 @@ NSString *LBDateText(NSDate *date);
 UILabel *LBChip(NSString *text, UIColor *color);
 UITableView *LBGlassTable(UIViewController *vc, id<UITableViewDataSource, UITableViewDelegate> owner);
 UIView *LBNotice(NSString *icon, NSString *title, NSString *body, NSString *_Nullable button, void (^_Nullable action)(void));
-/// Presents the connection sheet (owner key, GitHub token, addresses).
+/// Presents the account and personal settings sheet.
 void LBPresentSettings(UIViewController *from);
+UIBarButtonItem *LBAccountBarButton(UIViewController *controller);
 
 NS_ASSUME_NONNULL_END

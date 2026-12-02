@@ -17,7 +17,7 @@ class ChromeContracts(unittest.TestCase):
         self.assertIn('[vc isKindOfClass:LBPostReaderViewController.class]', app)
         self.assertNotIn('UITabBarMinimizeBehaviorOnScrollDown', app)
         self.assertIn('return UITabBarMinimizeBehaviorNever;', app)
-        self.assertIn('((UINavigationController *)spec[3]).delegate = chrome', app)
+        self.assertIn('navigation.delegate = _tabs;', app)
         for hook in ['willShowViewController:', 'didShowViewController:',
                      'didSelectTab:', 'setSelectedTab:', 'setSelectedViewController:',
                      'sceneDidBecomeActive:', 'UIAccessibilityReduceMotionStatusDidChangeNotification']:

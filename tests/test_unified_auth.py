@@ -120,6 +120,28 @@ int main(void) {{
         proc = subprocess.run([str(self.bin_path)], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f'Harness failed with exit code {proc.returncode}: {proc.stderr}')
 
+    def test_delayed_refresh_does_not_revoke_a_replacement_session_or_consume_its_waiters(self):
+        auth = read_src('src/LBAuth.m')
+        def slice_between(start, end):
+            return auth[auth.index(start):auth.index(end)]
+        with tempfile.TemporaryDirectory(prefix='lb-auth-race-') as tmp:
+            tmp = pathlib.Path(tmp)
+            (tmp / 'AuthSessionMethods.inc').write_text(
+                slice_between('static NSError *authErr', 'static NSString *base64URLFromData')
+                + slice_between('static NSError *parseGatewayHTTPError', '#pragma mark - ASWebAuthenticationSession')
+                + slice_between('- (void)bumpIdentityEra', '- (void)cancelPendingSignIn')
+                + slice_between('- (NSString *)currentImmediateAccessToken', '- (void)invalidateCachedChatTicketIfCurrent'),
+                encoding='utf-8',
+            )
+            binary = tmp / 'race-fixture'
+            subprocess.run(
+                ['clang', '-fobjc-arc', '-Wno-nullability-completeness', '-framework', 'Foundation', '-I', str(tmp),
+                 str(ROOT / 'tests/AuthSessionRaceFixtures.m'), '-o', str(binary)],
+                check=True,
+            )
+            proc = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 class UnifiedAuthArchitectureContracts(unittest.TestCase):
     def test_project_yaml_declares_auth_url_scheme_and_framework(self):
@@ -180,7 +202,7 @@ class UnifiedAuthArchitectureContracts(unittest.TestCase):
 
     def test_transactional_publish_persists_checkpoint_before_apply_and_handles_202_unknown(self):
         site = read_src('src/LBSite.m')
-        unified = site[site.index('- (void)startUnified {'):site.index('- (void)next {')]
+        unified = site[site.index('- (void)startUnified {'):site.index('#pragma mark - Site data cache')]
         prep_idx = unified.index('/prepare')
         ckpt_idx = unified.index('self.prepared(pending, &checkpointError)')
         apply_idx = unified.index('/apply')
@@ -197,13 +219,16 @@ class UnifiedAuthArchitectureContracts(unittest.TestCase):
             content = read_src(src_file)
             self.assertNotIn('NSLog(', content, f'Unexpected NSLog in {src_file}')
 
-    def test_fresh_device_exposes_direct_github_login_and_hides_manual_token_inputs(self):
+    def test_fresh_device_exposes_direct_github_login(self):
         settings = read_src('src/LBSettings.m')
-        self.assertIn('_gatewaySection.hidden = !customGateway;', settings)
-        self.assertIn('_advancedCard.hidden = !(hasSavedLegacy || legacy || customGateway);', settings)
-        self.assertIn('_legacyGithubCard.hidden = !(legacy && hasSavedLegacy);', settings)
-        self.assertIn('_legacyMemosCard.hidden = !(legacy && hasSavedLegacy);', settings)
-        self.assertIn('_legacyChatCard.hidden = !(legacy && hasSavedLegacy);', settings)
+        self.assertIn('if (![LBAuthSession.shared.gatewayOrigin isEqualToString:LBDefaultOwnerGatewayOrigin])', settings)
+        self.assertIn('使用 GitHub 统一登录', settings)
+        self.assertIn('signInFromViewController:', settings)
+        credentials = ('owner-key', 'github-token', 'memos-token', 'legacyFallbackEnabled')
+        for source in ('LBAuth.m', 'LBAuth.h', 'LBAPI.m', 'LBSettings.m', 'LBSite.m', 'LBConfig.m', 'LBMemosClient.m', 'LBMemosViews.m'):
+            code = read_src(f'src/{source}')
+            for name in credentials:
+                self.assertNotIn(name, code, f'Old credential path in {source}')
 
         for view_file in ('src/LBDashboard.m', 'src/LBInbox.m', 'src/LBContent.m', 'src/LBMemosTimeline.m', 'src/LBConfig.m'):
             code = read_src(view_file)

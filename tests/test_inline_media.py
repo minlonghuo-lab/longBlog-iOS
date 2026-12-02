@@ -90,7 +90,7 @@ class InlineMediaContracts(unittest.TestCase):
     def test_any_transport_failure_invalidates_all_requests(self):
         fail = MEDIA[MEDIA.index('- (void)fail:'):MEDIA.index('- (void)stop {')]
         self.assertIn('[self stop]', fail)
-        self.assertIn('requireAuthentication', MEDIA)
+        self.assertIn('[LBMemosClient.shared handleRejectedBearer:bearer]', MEDIA)
         self.assertNotIn('AVURLAssetHTTPHeaderFieldsKey', MEDIA)
         self.assertNotIn('removeItemAtURL:', MEDIA)
 

@@ -1,7 +1,7 @@
 #import "LB.h"
 #import <BackgroundTasks/BackgroundTasks.h>
 
-NSString *const LBRefreshTaskID = @"com.huowenlong.longblog.inbox.refresh";
+NSString *const LBRefreshTaskID = @"longBlog.refresh";
 NSString *const LBSyncDidChange = @"LBSyncDidChange";
 NSString *const LBOpenSessionRequest = @"LBOpenSessionRequest";
 static NSString *const kRead = @"LBReadUserSequence";       // sid -> last visitor sequence the owner has seen

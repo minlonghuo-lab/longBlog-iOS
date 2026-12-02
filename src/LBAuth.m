@@ -17,9 +17,6 @@ NSString *const LBAuthErrorDomain = @"LBAuthErrorDomain";
 static NSString *const kKeychainService = @"com.huowenlong.longblog.inbox";
 static NSString *const kUnifiedSessionAccount = @"unified-auth-session-v1";
 static NSString *const kGatewayOriginDefaultsKey = @"LBOwnerGatewayOrigin";
-static NSString *const kLegacyFallbackDefaultsKey = @"LBAuthLegacyFallbackEnabled";
-static NSString *const kLegacyModeExplicitDefaultsKey = @"LBAuthLegacyModeExplicit";
-static NSString *const kMigrationSummaryDefaultsKey = @"LBAuthMigrationSummaryV1";
 static NSString *const kIdentityEraDefaultsKey = @"LBAuthIdentityEraV1";
 
 static NSError *authErr(NSInteger code, NSString *message) {
@@ -82,6 +79,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
   NSMutableDictionary *_bundle;
   NSURLSession *_httpSession;
   ASWebAuthenticationSession *_webAuthSession;
+  NSString *_signInState;
   __weak UIWindow *_presentingWindow;
   NSMutableArray<void (^)(NSString *_Nullable, NSError *_Nullable)> *_refreshWaiters;
   NSMutableArray<void (^)(NSString *_Nullable, NSError *_Nullable)> *_ticketWaiters;
@@ -147,17 +145,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                                             delegateQueue:NSOperationQueue.mainQueue];
 
     [self loadBundleFromKeychain];
-
-    // Same-device first-upgrade preservation: if no unified session exists yet,
-    // and user hasn't explicitly chosen a mode, preserve pre-existing legacy credentials seamlessly!
-    if (!_bundle && ![ud boolForKey:kLegacyModeExplicitDefaultsKey]) {
-      BOOL hasLegacy = ([LBKeychain get:@"owner-key"].length > 0 ||
-                        [LBKeychain get:@"github-token"].length > 0 ||
-                        [LBKeychain get:@"memos-token"].length > 0);
-      if (hasLegacy) {
-        [ud setBool:YES forKey:kLegacyFallbackDefaultsKey];
-      }
-    }
   }
   return self;
 }
@@ -188,13 +175,14 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     return;
   }
   NSDictionary *dict = (NSDictionary *)obj;
-  if (![dict[@"gatewayOrigin"] isEqualToString:self.gatewayOrigin] ||
+  if (![self.gatewayOrigin isEqual:dict[@"gatewayOrigin"]] ||
       ![dict[@"subject"] isKindOfClass:NSString.class] ||
       ![dict[@"refreshToken"] isKindOfClass:NSString.class]) {
     _bundle = nil;
     return;
   }
   _bundle = [dict mutableCopy];
+  _reauthenticationRequired = [dict[@"reauthenticationRequired"] isEqual:@YES];
 }
 
 - (BOOL)saveBundleToKeychain:(NSDictionary *)bundle {
@@ -218,6 +206,25 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 - (void)bumpIdentityEra {
   _identityEra += 1;
   [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)_identityEra forKey:kIdentityEraDefaultsKey];
+  _cachedChatTicket = nil;
+  _cachedChatTicketExpiresAt = 0;
+
+  NSArray *waiters = [_refreshWaiters arrayByAddingObjectsFromArray:_ticketWaiters];
+  [_refreshWaiters removeAllObjects];
+  [_ticketWaiters removeAllObjects];
+  if (waiters.count) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSError *stale = authErr(LBAuthErrorNotSignedIn, @"账号状态已切换");
+      for (void (^cb)(NSString *, NSError *) in waiters) cb(nil, stale);
+    });
+  }
+}
+
+- (void)cancelPendingSignIn {
+  _signInState = nil;
+  ASWebAuthenticationSession *session = _webAuthSession;
+  _webAuthSession = nil;
+  [session cancel];
 }
 
 #pragma mark - Properties
@@ -249,28 +256,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
   return ok;
 }
 
-- (BOOL)legacyFallbackEnabled {
-  return [runOnMainSync(^id{
-    return @([NSUserDefaults.standardUserDefaults boolForKey:kLegacyFallbackDefaultsKey]);
-  }) boolValue];
-}
-
-- (void)setLegacyFallbackEnabled:(BOOL)enabled {
-  runOnMainSync(^id{
-    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-    BOOL prev = [ud boolForKey:kLegacyFallbackDefaultsKey];
-    [ud setBool:YES forKey:kLegacyModeExplicitDefaultsKey];
-    if (prev == enabled) return nil;
-    [ud setBool:enabled forKey:kLegacyFallbackDefaultsKey];
-    [self bumpIdentityEra];
-    [LBMemosClient.shared reset];
-    [LBSync.shared resetBaseline];
-    [LBSiteData.shared resetConnection];
-    [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
-    return nil;
-  });
-}
-
 - (BOOL)signedIn {
   return [runOnMainSync(^id{
     return @(self->_bundle != nil && [self->_bundle[@"subject"] length] > 0);
@@ -297,7 +282,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 - (NSNumber *)repositoryID { return runOnMainSync(^id{ return self->_bundle[@"repositoryID"]; }); }
 - (NSString *)repository { return runOnMainSync(^id{ return self->_bundle[@"repository"]; }); }
 - (NSString *)branch { return runOnMainSync(^id{ return self->_bundle[@"branch"] ?: @"main"; }); }
-- (NSString *)memosTransportBase { return runOnMainSync(^id{ return self->_bundle[@"memosTransportBase"]; }); }
+- (NSString *)memosTransportBase { return runOnMainSync(^id{ return [self->_bundle[@"gatewayOrigin"] stringByAppendingString:@"/v1/memos"]; }); }
 - (NSString *)terminalAPIBase { return runOnMainSync(^id{ return self->_bundle[@"terminalAPIBase"]; }); }
 
 - (NSArray<NSString *> *)capabilities {
@@ -314,16 +299,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
   });
 }
 
-- (NSDictionary<NSString *, NSString *> *)migrationSummary {
-  return runOnMainSync(^id{
-    NSDictionary *m = [NSUserDefaults.standardUserDefaults dictionaryForKey:kMigrationSummaryDefaultsKey];
-    return [m isKindOfClass:NSDictionary.class] ? m : @{};
-  });
-}
-
 - (BOOL)hasCapability:(NSString *)capability {
   return [runOnMainSync(^id{
-    if (self.legacyFallbackEnabled || !self->_bundle || self->_reauthenticationRequired) return @NO;
+    if (!self->_bundle || self->_reauthenticationRequired) return @NO;
     NSArray *caps = self->_bundle[@"capabilities"];
     if (![caps isKindOfClass:NSArray.class] || ![caps containsObject:capability]) return @NO;
     NSDictionary *flags = self->_bundle[@"featureFlags"];
@@ -445,6 +423,10 @@ static NSError *parseGatewayHTTPError(NSInteger status, NSData *data) {
     completion(authErr(LBAuthErrorCancelled, @"请在回到前台后打开登录页"));
     return;
   }
+  if (_signInState) {
+    completion(authErr(LBAuthErrorCancelled, @"GitHub 登录已在进行"));
+    return;
+  }
 
   NSString *origin = self.gatewayOrigin;
   NSString *verifier = randomBase64URL(32);
@@ -468,45 +450,58 @@ static NSError *parseGatewayHTTPError(NSInteger status, NSData *data) {
   }
 
   _presentingWindow = presentingController.view.window;
-  [_webAuthSession cancel];
+  _signInState = appState;
 
   __weak typeof(self) weakSelf = self;
+  __block BOOL didFinish = NO;
+  void (^finish)(NSError *) = ^(NSError *result) {
+    if (didFinish) return;
+    didFinish = YES;
+    typeof(self) owner = weakSelf;
+    if (owner && [owner->_signInState isEqualToString:appState]) owner->_signInState = nil;
+    completion(result);
+  };
   ASWebAuthenticationSessionCallback *cb = [ASWebAuthenticationSessionCallback callbackWithCustomScheme:LBAuthCallbackScheme];
   ASWebAuthenticationSession *authSession = [[ASWebAuthenticationSession alloc]
       initWithURL:startComp.URL
          callback:cb
 completionHandler:^(NSURL *callbackURL, NSError *error) {
-    typeof(self) self = weakSelf;
-    if (!self) return;
-    self->_webAuthSession = nil;
-    if (error) {
-      if (error.code == ASWebAuthenticationSessionErrorCodeCanceledLogin) {
-        completion(authErr(LBAuthErrorCancelled, @"已取消登录"));
-      } else {
-        completion(authErr(LBAuthErrorNetwork, @"系统浏览器授权未能完成"));
+    dispatch_async(dispatch_get_main_queue(), ^{
+      typeof(self) self = weakSelf;
+      if (!self) return;
+      if (![self->_signInState isEqualToString:appState]) {
+        finish(authErr(LBAuthErrorCancelled, @"登录已停止"));
+        return;
       }
-      return;
-    }
-    NSString *code = nil;
-    NSError *parseErr = nil;
-    if (![LBAuthSession validateCallbackURL:callbackURL expectedState:appState code:&code error:&parseErr]) {
-      completion(parseErr);
-      return;
-    }
-    [self exchangeCode:code verifier:verifier origin:origin completion:completion];
+      self->_webAuthSession = nil;
+      if (error) {
+        finish(error.code == ASWebAuthenticationSessionErrorCodeCanceledLogin
+            ? authErr(LBAuthErrorCancelled, @"已取消登录")
+            : authErr(LBAuthErrorNetwork, @"系统浏览器授权未能完成"));
+        return;
+      }
+      NSString *code = nil;
+      NSError *parseErr = nil;
+      if (![LBAuthSession validateCallbackURL:callbackURL expectedState:appState code:&code error:&parseErr]) {
+        finish(parseErr);
+        return;
+      }
+      [self exchangeCode:code verifier:verifier origin:origin state:appState completion:finish];
+    });
   }];
   authSession.presentationContextProvider = self;
   authSession.prefersEphemeralWebBrowserSession = NO;
   _webAuthSession = authSession;
   if (![authSession start]) {
     _webAuthSession = nil;
-    completion(authErr(LBAuthErrorInvalidConfig, @"无法启动系统安全登录会话"));
+    finish(authErr(LBAuthErrorInvalidConfig, @"无法启动系统安全登录会话"));
   }
 }
 
 - (void)exchangeCode:(NSString *)code
             verifier:(NSString *)verifier
               origin:(NSString *)origin
+               state:(NSString *)state
           completion:(void (^)(NSError *_Nullable))completion {
   NSURL *exchangeURL = [NSURL URLWithString:[origin stringByAppendingString:@"/v1/session/exchange"]];
   NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:exchangeURL];
@@ -521,6 +516,10 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   req.HTTPBody = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
 
   [[_httpSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *netErr) {
+    if (![self->_signInState isEqualToString:state]) {
+      completion(authErr(LBAuthErrorCancelled, @"登录已停止"));
+      return;
+    }
     if (netErr) {
       completion(authErr(LBAuthErrorNetwork, @"兑换设备会话时网络异常，请重试"));
       return;
@@ -550,6 +549,10 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
     [meReq setValue:@"application/json" forHTTPHeaderField:@"Accept"];
 
     [[self->_httpSession dataTaskWithRequest:meReq completionHandler:^(NSData *meData, NSURLResponse *meResp, NSError *meNetErr) {
+      if (![self->_signInState isEqualToString:state]) {
+        completion(authErr(LBAuthErrorCancelled, @"登录已停止"));
+        return;
+      }
       if (meNetErr) {
         completion(authErr(LBAuthErrorNetwork, @"读取站长身份信息失败，请重试"));
         return;
@@ -560,7 +563,7 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
         return;
       }
       NSDictionary *me = meData.length ? [NSJSONSerialization JSONObjectWithData:meData options:0 error:nil] : nil;
-      if (![me isKindOfClass:NSDictionary.class]) {
+      if (![me isKindOfClass:NSDictionary.class] || ![sessionId isEqual:me[@"session_id"]]) {
         completion(authErr(LBAuthErrorInvalidCallback, @"站长身份信息格式异常"));
         return;
       }
@@ -584,9 +587,6 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   NSDictionary *services = [me[@"services"] isKindOfClass:NSDictionary.class] ? me[@"services"] : @{};
   NSDictionary *features = [me[@"features"] isKindOfClass:NSDictionary.class] ? me[@"features"] : @{};
 
-  NSString *memosTransport = [services[@"memos_transport_base"] isKindOfClass:NSString.class]
-      ? services[@"memos_transport_base"]
-      : [origin stringByAppendingString:@"/v1/memos"];
   NSString *terminalBase = [services[@"terminal_api_base"] isKindOfClass:NSString.class]
       ? services[@"terminal_api_base"]
       : LBDefaultAPIBase;
@@ -599,13 +599,6 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
                               [_bundle[@"gatewayOrigin"] isEqualToString:origin] &&
                               [_bundle[@"siteID"] isEqualToString:siteId] &&
                               [_bundle[@"subject"] isEqualToString:subject]);
-
-  if (!sameAccountAsBefore && _bundle != nil) {
-    // Switching from a previous account: lock previous private caches first!
-    [self clearSessionStateAndLockLocalCaches];
-  } else if (!sameAccountAsBefore) {
-    [self bumpIdentityEra];
-  }
 
   // Preserve stable publishIdentityID when re-authenticating the exact same (origin, siteId, subject)
   NSString *publishIdentityID = sameAccountAsBefore && [_bundle[@"publishIdentityID"] isKindOfClass:NSString.class]
@@ -628,7 +621,6 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
     @"repositoryID": repoId,
     @"repository": repoName,
     @"branch": [me[@"branch"] isKindOfClass:NSString.class] ? me[@"branch"] : @"main",
-    @"memosTransportBase": memosTransport,
     @"terminalAPIBase": terminalBase,
     @"capabilities": caps,
     @"featureFlags": features,
@@ -639,26 +631,21 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
     return authErr(LBAuthErrorKeychainFailed, @"本机钥匙串保存站长会话失败，请检查应用签名权限");
   }
 
+  if (!sameAccountAsBefore && _bundle) {
+    [LBMemosDiskCache revokeSubjectBindingForBase:_bundle[@"memosInstanceID"] subject:_bundle[@"subject"]];
+  }
+  [self bumpIdentityEra];
   _bundle = nextBundle;
   _reauthenticationRequired = NO;
-  _cachedChatTicket = nil;
-  _cachedChatTicketExpiresAt = 0;
 
-  // Switch off legacy fallback automatically upon successful unified GitHub login
-  NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-  [ud setBool:NO forKey:kLegacyFallbackDefaultsKey];
-  [ud setBool:YES forKey:kLegacyModeExplicitDefaultsKey];
-
-  // Run same-device upgrade migration reconciler (preserving legacy Keychain items untouched until explicit retirement)
-  [self reconcileSameDeviceMigrationWithMeProfile:me];
+  LBStore.repo = repoName;
+  [self resetAuthenticatedServices];
 
   // Bind Memos offline subject identity & trigger service refreshes
   [LBMemosDiskCache saveSubjectBindingForBase:memosInstance subject:subject userID:memosUid done:^(NSError *err) {
     (void)err;
   }];
 
-  LBStore.repo = repoName;
-  [LBMemosClient.shared reset];
   [LBMemosClient.shared validate:^(NSDictionary *u, NSError *e) {
     (void)u;
     if (!e) [LBMemoOutboxManager.shared resumePendingIfNeeded];
@@ -666,47 +653,16 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   [self prefetchChatTicketIfNeeded];
   [LBSync.shared refresh:nil];
   [LBSiteData.shared refreshAll:nil];
-  if ([self hasCapability:@"github.publish"]) {
-    [LBMdStore.shared syncFromGitHub:^(NSError *e) { (void)e; }];
-  }
 
   [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
   return nil;
-}
-
-- (void)reconcileSameDeviceMigrationWithMeProfile:(NSDictionary *)me {
-  NSMutableDictionary<NSString *, NSString *> *summary = [NSMutableDictionary dictionary];
-  NSString *boundRepo = [me[@"repository"] isKindOfClass:NSString.class] ? me[@"repository"] : @"";
-  NSString *prevRepo = LBStore.repo ?: @"";
-  if ([prevRepo.lowercaseString isEqualToString:boundRepo.lowercaseString]) {
-    summary[@"github"] = @"已核对一致（接续本地文章工作区）";
-  } else {
-    summary[@"github"] = [NSString stringWithFormat:@"仓库由 %@ 切换为 %@（原暂存予以隔离保护）", prevRepo, boundRepo];
-  }
-
-  NSString *boundMemos = [LBAuthSession normalizeHTTPSOrigin:me[@"memos_instance_id"]] ?: @"";
-  NSString *prevMemos = [LBAuthSession normalizeHTTPSOrigin:[NSUserDefaults.standardUserDefaults stringForKey:@"LBMemosBaseURL"] ?: @"https://shuoshuo.ssaw.top"] ?: @"";
-  if ([prevMemos isEqualToString:boundMemos]) {
-    summary[@"memos"] = @"已核对一致（接续原实例草稿、缓存与待发队列）";
-  } else {
-    summary[@"memos"] = @"新实例空间（原实例缓存独立保留）";
-  }
-
-  NSString *boundTerminal = [me[@"services"][@"terminal_api_base"] isKindOfClass:NSString.class] ? me[@"services"][@"terminal_api_base"] : LBDefaultAPIBase;
-  if ([LBAPI.shared.baseURL.lowercaseString isEqualToString:boundTerminal.lowercaseString]) {
-    summary[@"chat"] = @"已启用上海终端短期票据直连";
-  } else {
-    summary[@"chat"] = @"已对齐受信任上海终端地址";
-  }
-
-  [NSUserDefaults.standardUserDefaults setObject:summary forKey:kMigrationSummaryDefaultsKey];
 }
 
 #pragma mark - Coalesced Refresh & Ticket Providers
 
 - (NSString *)currentImmediateAccessToken {
   return runOnMainSync(^id{
-    if (self.legacyFallbackEnabled || !self->_bundle || self->_reauthenticationRequired) return nil;
+    if (!self->_bundle || self->_reauthenticationRequired) return nil;
     NSString *token = self->_bundle[@"accessToken"];
     NSTimeInterval exp = [self->_bundle[@"accessExpiresAt"] doubleValue];
     if (token.length && exp - NSDate.date.timeIntervalSince1970 > 45.0) {
@@ -714,6 +670,24 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
     }
     return nil;
   });
+}
+
+- (void)invalidateAccessTokenIfCurrent:(NSString *)accessToken {
+  runOnMainSync(^id{
+    if (accessToken.length && [self->_bundle[@"accessToken"] isEqual:accessToken]) {
+      self->_bundle[@"accessExpiresAt"] = @0;
+    }
+    return nil;
+  });
+}
+
+- (void)markReauthenticationRequired {
+  _reauthenticationRequired = YES;
+  _bundle[@"reauthenticationRequired"] = @YES;
+  [self saveBundleToKeychain:_bundle];
+  [self bumpIdentityEra];
+  [self resetAuthenticatedServices];
+  [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
 }
 
 - (void)getValidAccessToken:(void (^)(NSString *_Nullable, NSError *_Nullable))completion {
@@ -753,14 +727,9 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{ @"refresh_token": refreshToken ?: @"" } options:0 error:nil];
 
   [[_httpSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *netErr) {
+    if (eraAtStart != self->_identityEra) return;
     NSArray *waiters = [self->_refreshWaiters copy];
     [self->_refreshWaiters removeAllObjects];
-
-    if (eraAtStart != self->_identityEra || !self->_bundle) {
-      NSError *stale = authErr(LBAuthErrorNotSignedIn, @"账号状态已切换");
-      for (void (^cb)(NSString *, NSError *) in waiters) cb(nil, stale);
-      return;
-    }
 
     if (netErr) {
       NSError *e = authErr(LBAuthErrorNetwork, @"网络暂不可用，稍后自动重试续期");
@@ -771,13 +740,7 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
     NSInteger st = [(NSHTTPURLResponse *)resp statusCode];
     if (st == 401 || st == 403) {
       // Session revoked or expired: pause background tasks, clear in-memory private views, and preserve local files!
-      self->_reauthenticationRequired = YES;
-      self->_cachedChatTicket = nil;
-      self->_cachedChatTicketExpiresAt = 0;
-      [LBSync.shared resetBaseline];
-      [LBMemosClient.shared reset];
-      [LBSiteData.shared resetConnection];
-      [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
+      [self markReauthenticationRequired];
       NSError *authFailed = parseGatewayHTTPError(st, data);
       for (void (^cb)(NSString *, NSError *) in waiters) cb(nil, authFailed);
       return;
@@ -794,7 +757,8 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
     NSNumber *expiresIn = [j isKindOfClass:NSDictionary.class] ? j[@"expires_in"] : nil;
 
     if (![newAccess isKindOfClass:NSString.class] || !newAccess.length ||
-        ![newRefresh isKindOfClass:NSString.class] || !newRefresh.length) {
+        ![newRefresh isKindOfClass:NSString.class] || !newRefresh.length ||
+        ![self->_bundle[@"sessionID"] isEqual:j[@"session_id"]]) {
       NSError *badFmt = authErr(LBAuthErrorNetwork, @"会话续期响应格式异常");
       for (void (^cb)(NSString *, NSError *) in waiters) cb(nil, badFmt);
       return;
@@ -813,14 +777,19 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
       return;
     }
     self->_bundle = updated;
-    for (void (^cb)(NSString *, NSError *) in waiters) cb(newAccess, nil);
+    for (void (^cb)(NSString *, NSError *) in waiters) {
+      if (eraAtStart == self->_identityEra) cb(newAccess, nil);
+      else cb(nil, authErr(LBAuthErrorNotSignedIn, @"账号状态已切换"));
+    }
   }] resume];
 }
 
-- (void)invalidateCachedChatTicket {
+- (void)invalidateCachedChatTicketIfCurrent:(NSString *)ticket {
   runOnMainSync(^id{
-    self->_cachedChatTicket = nil;
-    self->_cachedChatTicketExpiresAt = 0;
+    if ([self->_cachedChatTicket isEqual:ticket]) {
+      self->_cachedChatTicket = nil;
+      self->_cachedChatTicketExpiresAt = 0;
+    }
     return nil;
   });
 }
@@ -852,60 +821,25 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   if (_ticketWaiters.count > 1) return; // Single-flight coalescing
 
   NSUInteger eraAtStart = _identityEra;
-  [self getValidAccessToken:^(NSString *accessToken, NSError *tokenErr) {
-    if (tokenErr || !accessToken.length) {
-      NSArray *waiters = [self->_ticketWaiters copy];
-      [self->_ticketWaiters removeAllObjects];
-      for (void (^cb)(NSString *, NSError *) in waiters) cb(nil, tokenErr);
-      return;
+  [self performGatewayJSON:@"POST" path:@"/v1/chat-ticket" query:nil body:nil idempotent:YES completion:^(NSDictionary *json, NSInteger status, NSError *error) {
+    (void)status;
+    if (eraAtStart != self->_identityEra) return;
+    NSArray *waiters = [self->_ticketWaiters copy];
+    [self->_ticketWaiters removeAllObjects];
+
+    NSString *ticket = [json[@"token"] isKindOfClass:NSString.class] ? json[@"token"] : nil;
+    NSNumber *expAt = [json[@"expires_at"] isKindOfClass:NSNumber.class] ? json[@"expires_at"] : nil;
+    if (!error && (!ticket.length || !expAt || expAt.doubleValue <= NSDate.date.timeIntervalSince1970)) {
+      error = authErr(LBAuthErrorNetwork, @"终端票据格式异常或已过期，请检查设备时间");
     }
-
-    NSString *origin = self->_bundle[@"gatewayOrigin"] ?: self.gatewayOrigin;
-    NSURL *url = [NSURL URLWithString:[origin stringByAppendingString:@"/v1/chat-ticket"]];
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
-    req.HTTPMethod = @"POST";
-    [req setValue:[@"Bearer " stringByAppendingString:accessToken] forHTTPHeaderField:@"Authorization"];
-    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-
-    [[self->_httpSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *netErr) {
-      NSArray *waiters = [self->_ticketWaiters copy];
-      [self->_ticketWaiters removeAllObjects];
-
-      if (eraAtStart != self->_identityEra || !self->_bundle) {
-        NSError *stale = authErr(LBAuthErrorNotSignedIn, @"账号状态已变更");
-        for (void (^cb)(NSString *, NSError *) in waiters) cb(nil, stale);
-        return;
-      }
-      if (netErr) {
-        NSError *e = authErr(LBAuthErrorNetwork, @"领取上海终端票据失败，稍后自动重试");
-        for (void (^cb)(NSString *, NSError *) in waiters) cb(nil, e);
-        return;
-      }
-
-      NSInteger st = [(NSHTTPURLResponse *)resp statusCode];
-      if (st < 200 || st >= 300) {
-        if (st == 401) {
-          // Force access token expiry check on next call
-          self->_bundle[@"accessExpiresAt"] = @0;
-        }
-        NSError *e = parseGatewayHTTPError(st, data);
-        for (void (^cb)(NSString *, NSError *) in waiters) cb(nil, e);
-        return;
-      }
-
-      NSDictionary *j = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-      NSString *ticket = [j isKindOfClass:NSDictionary.class] ? j[@"token"] : nil;
-      NSNumber *expAt = [j isKindOfClass:NSDictionary.class] ? j[@"expires_at"] : nil;
-      if (![ticket isKindOfClass:NSString.class] || !ticket.length || ![expAt isKindOfClass:NSNumber.class]) {
-        NSError *e = authErr(LBAuthErrorNetwork, @"终端票据格式异常");
-        for (void (^cb)(NSString *, NSError *) in waiters) cb(nil, e);
-        return;
-      }
-
+    if (!error) {
       self->_cachedChatTicket = [ticket copy];
       self->_cachedChatTicketExpiresAt = expAt.doubleValue;
-      for (void (^cb)(NSString *, NSError *) in waiters) cb(ticket, nil);
-    }] resume];
+    }
+    for (void (^cb)(NSString *, NSError *) in waiters) {
+      if (eraAtStart == self->_identityEra) cb(error ? nil : ticket, error);
+      else cb(nil, authErr(LBAuthErrorNotSignedIn, @"账号状态已切换"));
+    }
   }];
 }
 
@@ -935,6 +869,10 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   [self getValidAccessToken:^(NSString *accessToken, NSError *tokenErr) {
     if (tokenErr || !accessToken.length) {
       completion(nil, nil, tokenErr ?: authErr(LBAuthErrorNotSignedIn, @"尚未登录"));
+      return;
+    }
+    if (era != self.identityEra) {
+      completion(nil, nil, authErr(-999, @"站长账号状态已变更，操作已停止"));
       return;
     }
 
@@ -972,11 +910,12 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
         completion(nil, http, authErr(LBAuthErrorNetwork, @"管理网关网络连接失败，请稍后重试"));
         return;
       }
-      if (http.statusCode == 401 && allowRetry && idempotent && self->_bundle && !self->_reauthenticationRequired) {
-        // Access token may have just crossed 15m boundary or been rotated; refresh once for idempotent calls
-        self->_bundle[@"accessExpiresAt"] = @0;
-        [self performGatewayRawInternal:method path:path query:query body:body contentType:contentType idempotent:idempotent timeout:timeout allowRefreshRetry:NO completion:completion];
-        return;
+      if (http.statusCode == 401) {
+        [self invalidateAccessTokenIfCurrent:accessToken];
+        if (allowRetry && idempotent) {
+          [self performGatewayRawInternal:method path:path query:query body:body contentType:contentType idempotent:idempotent timeout:timeout allowRefreshRetry:NO completion:completion];
+          return;
+        }
       }
       if (http.statusCode < 200 || http.statusCode >= 300) {
         completion(data, http, parseGatewayHTTPError(http.statusCode, data));
@@ -1018,7 +957,7 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
 }
 
 - (void)refreshProfileWithCompletion:(void (^)(NSDictionary *_Nullable, NSError *_Nullable))completion {
-  if (!self.signedIn || self.legacyFallbackEnabled) {
+  if (!self.signedIn) {
     if (completion) completion(nil, nil);
     return;
   }
@@ -1028,8 +967,20 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
       NSMutableDictionary *updated = [self->_bundle mutableCopy];
       if ([me[@"capabilities"] isKindOfClass:NSArray.class]) updated[@"capabilities"] = me[@"capabilities"];
       if ([me[@"features"] isKindOfClass:NSDictionary.class]) updated[@"featureFlags"] = me[@"features"];
-      if ([self saveBundleToKeychain:updated]) self->_bundle = updated;
-      [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
+      if (![updated isEqualToDictionary:self->_bundle]) {
+        BOOL hadChat = [self hasCapability:@"chat.owner"];
+        BOOL hadMemos = [self hasCapability:@"memos.owner"];
+        BOOL hadRepository = [self hasCapability:@"github.publish"];
+        [self saveBundleToKeychain:updated];
+        self->_bundle = updated;
+        if (hadChat != [self hasCapability:@"chat.owner"] ||
+            hadMemos != [self hasCapability:@"memos.owner"] ||
+            hadRepository != [self hasCapability:@"github.publish"]) {
+          [self bumpIdentityEra];
+          [self resetAuthenticatedServices];
+        }
+        [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
+      }
     }
     if (completion) completion(me, error);
   }];
@@ -1072,6 +1023,7 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
 }
 
 - (void)clearSessionStateAndLockLocalCaches {
+  [self cancelPendingSignIn];
   NSString *oldInstance = _bundle[@"memosInstanceID"];
   NSString *oldSubject = _bundle[@"subject"];
   if (oldInstance.length && oldSubject.length) {
@@ -1080,17 +1032,17 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   [self deleteBundleFromKeychain];
   _bundle = nil;
   _reauthenticationRequired = NO;
-  _cachedChatTicket = nil;
-  _cachedChatTicketExpiresAt = 0;
   [self bumpIdentityEra];
+  [self resetAuthenticatedServices];
+  [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
+}
 
-  // Privacy lock: clear delivered notifications, reset in-memory views, pause outbox & lock disk cache without deleting local user files!
+- (void)resetAuthenticatedServices {
   [UNUserNotificationCenter.currentNotificationCenter removeAllDeliveredNotifications];
   [UNUserNotificationCenter.currentNotificationCenter setBadgeCount:0 withCompletionHandler:nil];
   [LBSync.shared resetBaseline];
   [LBMemosClient.shared reset];
   [LBSiteData.shared resetConnection];
-  [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
 }
 
 - (void)signOutLocally {

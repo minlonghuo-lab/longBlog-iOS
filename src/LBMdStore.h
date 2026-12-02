@@ -12,6 +12,7 @@ extern NSString *const LBMdStoreDidChange;
 /// Downloads preserve untracked local files, drafts and locally modified article/sidecar/assets;
 /// missing never-tracked assets are still filled for old seeded articles. Remote deletions remove
 /// only clean published mirrors; drafts and edits survive. Repository ownership is folder-scoped.
+- (void)syncAfterSignIn;
 - (void)syncFromGitHub:(void (^)(NSError * _Nullable error))done;
 - (void)forceSyncFromGitHub:(void (^)(NSError * _Nullable error))done;
 - (void)publishArticle:(NSString *)noteId done:(void (^)(NSError * _Nullable error))done;
@@ -20,21 +21,10 @@ extern NSString *const LBMdStoreDidChange;
 - (void)deleteArticle:(NSString *)noteId done:(void (^)(NSError * _Nullable error))done;
 
 /// Root directory where articles are stored (standard .md files).
-/// If a security-scoped bookmark is configured, resolves and accesses the external folder;
-/// otherwise defaults to the app sandbox Documents/Posts directory.
+/// The app’s fixed Documents/Posts workspace.
 @property (nonatomic, readonly) NSURL *articlesFolderURL;
-
-/// Human-readable folder name (e.g. "Posts" or custom folder name).
 @property (nonatomic, readonly) NSString *folderDisplayName;
-
-/// Whether an external folder was selected via UIDocumentPicker.
-@property (nonatomic, readonly) BOOL isCustomFolder;
-
-/// Save a security-scoped bookmark for an external folder picked by user.
-- (BOOL)setFolderURL:(NSURL *)url error:(NSError * _Nullable * _Nullable)outError;
-
-/// Reset back to internal sandbox folder.
-- (void)resetFolderToDefault;
+@property (nonatomic, readonly, nullable) NSString *workspaceImportNotice;
 
 /// Scan and return all articles found in articlesFolderURL.
 /// Each item is a dictionary with id, slug, title, summary, manualSummary,

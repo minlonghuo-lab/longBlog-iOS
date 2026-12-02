@@ -2,9 +2,36 @@
 #import "LBNavigationController.h"
 #import "LBAuth.h"
 
+@interface LBConfigSheetNavigationController : LBNavigationController <UIGestureRecognizerDelegate>
+@property (nonatomic, copy) void (^returnAction)(void);
+@end
+
+@implementation LBConfigSheetNavigationController
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipeBack:)];
+  swipe.direction = UISwipeGestureRecognizerDirectionLeft;
+  swipe.delegate = self;
+  [self.view addGestureRecognizer:swipe];
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+  return self.returnAction && !self.topViewController.modalInPresentation && !self.presentedViewController && !self.transitionCoordinator;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+  for (UIView *view = touch.view; view && view != self.view; view = view.superview) {
+    if ([view isKindOfClass:UIControl.class] || [view conformsToProtocol:@protocol(UITextInput)]) return NO;
+  }
+  return YES;
+}
+- (void)swipeBack:(UISwipeGestureRecognizer *)gesture {
+  if (gesture.state == UIGestureRecognizerStateRecognized && self.returnAction) self.returnAction();
+}
+@end
+
 #pragma mark - Single value editor
 @interface LBValueEditor : UIViewController <UITextViewDelegate>
 - (instancetype)initWithFile:(LBEnvFile *)file key:(NSString *)key help:(NSString *)help done:(void (^)(void))done;
+- (void)requestReturn;
 @end
 
 @implementation LBValueEditor {
@@ -70,6 +97,16 @@
   return YES;
 }
 - (void)cancel { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)requestReturn {
+  if ([_text.text isEqualToString:[_file valueFor:_key] ?: @""]) { [self cancel]; return; }
+  UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"放弃本项修改？" message:nil preferredStyle:UIAlertControllerStyleAlert];
+  [alert addAction:[UIAlertAction actionWithTitle:@"继续编辑" style:UIAlertActionStyleCancel handler:nil]];
+  __weak typeof(self) weakSelf = self;
+  [alert addAction:[UIAlertAction actionWithTitle:@"放弃" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [weakSelf cancel];
+  }]];
+  [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)save {
   NSString *err = [_file updateValue:_text.text forKey:_key];
   if (err) {
@@ -89,13 +126,18 @@
 
 @implementation LBReviewViewController {
   NSString *_orig, *_edited, *_sha, *_head, *_repo;
+  NSUInteger _identityEra;
   void (^_done)(NSString *);
   UITextField *_message;
   UIButton *_commit;
   UILabel *_status;
 }
 - (instancetype)initWithOriginal:(NSString *)o edited:(NSString *)e sha:(NSString *)sha head:(NSString *)head done:(void (^)(NSString *))done {
-  if ((self = [super init])) { _orig = o; _edited = e; _sha = sha; _head = head; _repo = LBGitHub.shared.repository; _done = [done copy]; }
+  if ((self = [super init])) {
+    _orig = o; _edited = e; _sha = sha; _head = head; _repo = LBGitHub.shared.repository;
+    _identityEra = LBAuthSession.shared.identityEra;
+    _done = [done copy];
+  }
   return self;
 }
 /// Line diff by key: the editor only replaces/inserts/removes whole lines.
@@ -178,13 +220,13 @@
 }
 - (void)cancel { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)commit {
-  if (![_repo isEqualToString:LBGitHub.shared.repository]) {
-    _status.text = @"仓库已切换，请返回并重新加载配置";
+  if (_identityEra != LBAuthSession.shared.identityEra || !LBGitHub.shared.configured ||
+      ![_repo isEqualToString:LBGitHub.shared.repository]) {
+    _status.text = @"站长会话或仓库已切换，请返回并重新加载配置";
     _status.textColor = UIColor.systemRedColor;
     return;
   }
-  BOOL unifiedMode = !LBAuthSession.shared.legacyFallbackEnabled;
-  if (unifiedMode && !_head.length) {
+  if (!_head.length) {
     _status.text = @"缺少配置基线提交号，请返回下拉刷新后再提交";
     _status.textColor = UIColor.systemRedColor;
     return;
@@ -218,49 +260,45 @@
     [self dismissViewControllerAnimated:YES completion:nil];
   };
 
-  if (unifiedMode) {
-    LBEnvFile *origEnv = [LBEnvFile parse:_orig ?: @""];
-    LBEnvFile *editedEnv = [LBEnvFile parse:_edited ?: @""];
-    NSDictionary<NSString *, NSString *> *origValues = [origEnv values];
-    NSDictionary<NSString *, NSString *> *editedValues = [editedEnv values];
-    NSMutableDictionary<NSString *, NSString *> *setDict = [NSMutableDictionary dictionary];
-    for (NSString *key in editedValues) {
-      if (![key hasPrefix:@"PUBLIC_"]) continue;
-      NSString *after = editedValues[key];
-      NSString *before = origValues[key];
-      if (!before || ![before isEqualToString:after]) {
-        setDict[key] = after;
-      }
+  LBEnvFile *origEnv = [LBEnvFile parse:_orig ?: @""];
+  LBEnvFile *editedEnv = [LBEnvFile parse:_edited ?: @""];
+  NSDictionary<NSString *, NSString *> *origValues = [origEnv values];
+  NSDictionary<NSString *, NSString *> *editedValues = [editedEnv values];
+  NSMutableDictionary<NSString *, NSString *> *setDict = [NSMutableDictionary dictionary];
+  for (NSString *key in editedValues) {
+    if (![key hasPrefix:@"PUBLIC_"]) continue;
+    NSString *after = editedValues[key];
+    NSString *before = origValues[key];
+    if (!before || ![before isEqualToString:after]) {
+      setDict[key] = after;
     }
-    NSSet<NSNumber *> *editedFriends = [NSSet setWithArray:[editedEnv friendIndexes]];
-    NSMutableArray<NSNumber *> *removedFriends = [NSMutableArray array];
-    for (NSNumber *idx in [origEnv friendIndexes]) {
-      if (![editedFriends containsObject:idx]) {
-        [removedFriends addObject:idx];
-      }
-    }
-    NSMutableArray<NSString *> *unsetKeys = [NSMutableArray array];
-    for (NSString *key in origValues) {
-      if (![key hasPrefix:@"PUBLIC_FRIEND_"] || editedValues[key] != nil) continue;
-      BOOL covered = NO;
-      for (NSNumber *idx in removedFriends) {
-        if ([key hasPrefix:[NSString stringWithFormat:@"PUBLIC_FRIEND_%@_", idx]]) { covered = YES; break; }
-      }
-      if (!covered) [unsetKeys addObject:key];
-    }
-    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
-    if (setDict.count) changes[@"set"] = setDict;
-    if (removedFriends.count) changes[@"remove_friends"] = removedFriends;
-    if (unsetKeys.count) changes[@"unset"] = unsetKeys;
-    [LBGitHub.shared publishSiteConfigChanges:changes baseHead:_head baseBlob:_sha message:msg done:handleCommitResult];
-  } else {
-    [LBGitHub.shared putFile:@".env" text:_edited sha:_sha message:msg done:handleCommitResult];
   }
+  NSSet<NSNumber *> *editedFriends = [NSSet setWithArray:[editedEnv friendIndexes]];
+  NSMutableArray<NSNumber *> *removedFriends = [NSMutableArray array];
+  for (NSNumber *idx in [origEnv friendIndexes]) {
+    if (![editedFriends containsObject:idx]) {
+      [removedFriends addObject:idx];
+    }
+  }
+  NSMutableArray<NSString *> *unsetKeys = [NSMutableArray array];
+  for (NSString *key in origValues) {
+    if (![key hasPrefix:@"PUBLIC_FRIEND_"] || editedValues[key] != nil) continue;
+    BOOL covered = NO;
+    for (NSNumber *idx in removedFriends) {
+      if ([key hasPrefix:[NSString stringWithFormat:@"PUBLIC_FRIEND_%@_", idx]]) { covered = YES; break; }
+    }
+    if (!covered) [unsetKeys addObject:key];
+  }
+  NSMutableDictionary *changes = [NSMutableDictionary dictionary];
+  if (setDict.count) changes[@"set"] = setDict;
+  if (removedFriends.count) changes[@"remove_friends"] = removedFriends;
+  if (unsetKeys.count) changes[@"unset"] = unsetKeys;
+  [LBGitHub.shared publishSiteConfigChanges:changes baseHead:_head baseBlob:_sha message:msg done:handleCommitResult];
 }
 @end
 
 #pragma mark - Config screen
-@interface LBSiteConfigViewController () <UITableViewDataSource, UITableViewDelegate>
+@interface LBSiteConfigViewController () <UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate>
 // Details are projections of the root draft, never independent editors/files.
 - (instancetype)initWithOwner:(LBSiteConfigViewController *)owner selectedSection:(NSDictionary *)section;
 - (LBEnvFile *)file;
@@ -269,6 +307,7 @@
 
 @implementation LBSiteConfigViewController {
   UITableView *_table;
+  UISwipeGestureRecognizer *_returnSwipe;
   LBEnvFile *_file; // root only; details always resolve through -file
   __weak LBSiteConfigViewController *_owner;
   __weak LBSiteConfigViewController *_activeDetail;
@@ -346,6 +385,10 @@
   // Titles live in the native inline navigation bar, not repeated table headers.
   _table.sectionHeaderHeight = 0;
   _table.sectionFooterHeight = 0;
+  _returnSwipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipedBack:)];
+  _returnSwipe.direction = UISwipeGestureRecognizerDirectionLeft;
+  _returnSwipe.delegate = self;
+  [_table addGestureRecognizer:_returnSwipe];
   UIRefreshControl *rc = [UIRefreshControl new];
   [rc addTarget:self action:@selector(pull:) forControlEvents:UIControlEventValueChanged];
   _table.refreshControl = rc;
@@ -359,6 +402,42 @@
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authChanged) name:LBAuthSessionDidChangeNotification object:nil];
   [self dataChanged];
   if (!LBSiteData.shared.envText && LBGitHub.shared.configured) [LBSiteData.shared refreshEnv:nil];
+}
+- (BOOL)canReturnFromConfig {
+  UINavigationController *navigation = self.navigationController;
+  return navigation.topViewController == self && !navigation.transitionCoordinator &&
+      !navigation.presentedViewController && !self.presentedViewController &&
+      (navigation.viewControllers.count > 1 || self.returnToPreviousTab != nil);
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+  return gestureRecognizer != _returnSwipe || [self canReturnFromConfig];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+  if (gestureRecognizer != _returnSwipe) return YES;
+  for (UIView *view = touch.view; view && view != _table; view = view.superview) {
+    if ([view isKindOfClass:UIControl.class] || [view conformsToProtocol:@protocol(UITextInput)]) return NO;
+  }
+  return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+  // Keep normal vertical scrolling and let UIKit arbitrate the native edge-pop.
+  return gestureRecognizer == _returnSwipe && otherGestureRecognizer == _table.panGestureRecognizer;
+}
+- (BOOL)returnFromConfig {
+  if (![self canReturnFromConfig]) return NO;
+  UINavigationController *navigation = self.navigationController;
+  if (navigation.viewControllers.count > 1) {
+    return [navigation popViewControllerAnimated:LBShouldAnimate(YES)] != nil;
+  }
+  self.returnToPreviousTab();
+  return YES;
+}
+- (void)swipedBack:(UISwipeGestureRecognizer *)recognizer {
+  if (recognizer.state == UIGestureRecognizerStateRecognized) [self returnFromConfig];
+}
+- (BOOL)accessibilityPerformEscape {
+  return [self returnFromConfig] || [super accessibilityPerformEscape];
 }
 - (void)authChanged {
   if (!LBGitHub.shared.configured) {
@@ -506,7 +585,7 @@
 }
 - (void)review {
   if (![_baseRepo isEqualToString:LBGitHub.shared.repository]) { [self dataChanged]; return; }
-  if (!_baseSha || (!LBAuthSession.shared.legacyFallbackEnabled && !_baseHead)) {
+  if (!_baseSha || !_baseHead) {
     [LBSiteData.shared refreshEnv:nil];
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"正在同步最新版本" message:@"刚提交过的配置需要先从远端重新读取基线，请稍候再提交。" preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
@@ -532,7 +611,9 @@
     [LBSiteData.shared didCommitEnv:edited commit:commit];
     [s rebuild];
   }];
-  UINavigationController *n = [[LBNavigationController alloc] initWithRootViewController:r];
+  LBConfigSheetNavigationController *n = [[LBConfigSheetNavigationController alloc] initWithRootViewController:r];
+  __weak UIViewController *weakReview = r;
+  n.returnAction = ^{ [weakReview dismissViewControllerAnimated:YES completion:nil]; };
   n.sheetPresentationController.prefersGrabberVisible = YES;
   [self presentViewController:n animated:YES completion:nil];
 }
@@ -727,7 +808,9 @@
   if (!_selectedSection || ![self file]) return;
   __weak typeof(self) w = self;
   LBValueEditor *e = [[LBValueEditor alloc] initWithFile:[self file] key:key help:help done:^{ [w draftChanged]; }];
-  UINavigationController *n = [[LBNavigationController alloc] initWithRootViewController:e];
+  LBConfigSheetNavigationController *n = [[LBConfigSheetNavigationController alloc] initWithRootViewController:e];
+  __weak LBValueEditor *weakEditor = e;
+  n.returnAction = ^{ [weakEditor requestReturn]; };
   n.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent ];
   n.sheetPresentationController.prefersGrabberVisible = YES;
   [self presentViewController:n animated:YES completion:nil];

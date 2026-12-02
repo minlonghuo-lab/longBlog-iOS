@@ -42,6 +42,15 @@ class NativeContracts(unittest.TestCase):
         self.assertNotIn('self.view.bounds.size.height - _composer.frame.origin.y', s)
         self.assertNotIn('_table.verticalScrollIndicatorInsets = in', s)
 
+    def test_reused_chat_bubble_has_one_geometry_owner(self):
+        bubble = read('LBChat.m').split('#pragma mark - Chat', 1)[0]
+        self.assertIn('layerClass { return CAGradientLayer.class; }', bubble)
+        self.assertIn('_fill = (CAGradientLayer *)_bubble.layer;', bubble)
+        self.assertIn('_bubble.cornerConfiguration', bubble)
+        self.assertIn('_text.lineBreakMode = NSLineBreakByWordWrapping;', bubble)
+        self.assertNotIn('_fill.frame', bubble)
+        self.assertNotIn('_bubble.layer.mask', bubble)
+
     def test_history_reading_not_forced_to_bottom(self):
         s = read('LBChat.m')
         for text in ['_table.dragging && !_table.decelerating', '_followBottom = bottom - _table.contentOffset.y <= 44',
@@ -73,9 +82,14 @@ class NativeContracts(unittest.TestCase):
         self.assertIn('if (generation != self->_generation) return', read('LBSync.m'))
 
     def test_keychain_update_preserves_existing_secret_on_failure(self):
-        self.assertIn('SecItemUpdate', read('LBAPI.m'))
-        self.assertIn('SecItemUpdate', read('LBSite.m'))
-        self.assertIn('钥匙串保存失败', read('LBSettings.m'))
+        method = read('LBAuth.m').split('- (BOOL)saveBundleToKeychain:', 1)[1].split('- (void)deleteBundleFromKeychain', 1)[0]
+        self.assertLess(method.index('SecItemUpdate'), method.index('status == errSecItemNotFound'))
+        self.assertLess(method.index('status == errSecItemNotFound'), method.index('SecItemAdd'))
+        self.assertNotIn('SecItemDelete', method)
+        self.assertIn('return status == errSecSuccess;', method)
+        self.assertIn('SecItemUpdate', read('LBSite.m'))  # Independent AI credential storage.
+        self.assertIn('LBAuthErrorKeychainFailed', read('LBAuth.m'))
+        self.assertIn('钥匙串保存 AI 密钥失败', read('LBSettings.m'))
 
     def test_authenticated_redirect_is_not_followed(self):
         s = read('LBAPI.m')

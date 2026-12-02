@@ -46,23 +46,25 @@ class ArticleSyncContracts(unittest.TestCase):
         self.assertIn('@interface LBGitCommitTask : NSObject', SITE)
 
     def test_binary_is_never_decoded_as_text(self):
-        blob = section(SITE, '- (void)getBlobData:', '- (void)getData:')
-        self.assertIn('initWithBase64EncodedString:', blob)
+        blob = section(SITE, '- (void)getArticleDataAtPath:', '- (void)headCommit:')
+        self.assertIn('path:@"/v1/articles/file"', blob)
+        self.assertIn('X-LongBlog-Blob-SHA', blob)
+        self.assertIn('GHBlobSHA(data)', blob)
         self.assertNotIn('initWithData:', blob)
         download = section(MD, '- (void)downloadNext', '- (void)applySync')
-        self.assertIn('getBlobData:entry[@"sha"]', download)
+        self.assertIn('getArticleDataAtPath:remote head:self.snapshot[@"head"] expectedSHA:entry[@"sha"]', download)
         self.assertNotIn('getFile:', download)
         self.assertIn('![local hasPrefix:@"assets/"]', download)
 
-    def test_snapshot_is_immutable_and_truncation_errors(self):
-        snapshot = section(SITE, '- (void)articleSnapshot:', '- (void)commitChanges:')
-        self.assertIn('head[@"treeSHA"]', snapshot)
-        self.assertIn('?recursive=1', snapshot)
-        self.assertIn('if ([j[@"truncated"] boolValue]) return done(nil, httpErr(413', snapshot)
-        self.assertLess(snapshot.index('truncated'), snapshot.index('NSMutableDictionary *files'))
-        self.assertIn('queryItemWithName:@"recursive" value:@"1"', SITE)
+    def test_snapshot_is_immutable_and_gateway_errors_are_propagated(self):
+        snapshot = section(SITE, '- (void)articleSnapshot:', '- (void)confirmPending:')
+        self.assertIn('path:@"/v1/articles/snapshot"', snapshot)
+        self.assertIn('if (e) return done(nil, e);', snapshot)
+        self.assertLess(snapshot.index('if (e)'), snapshot.index('NSMutableDictionary *files'))
+        self.assertIn('GHSHA(j[@"head"])', snapshot)
+        self.assertIn('GHSHA(j[@"treeSHA"])', snapshot)
         self.assertIn('frozenRepository', SITE)
-        self.assertIn('frozenToken', SITE)
+        self.assertNotIn('frozenToken', SITE)
 
     def test_sync_preserves_modified_and_untracked_and_drafts(self):
         sync = section(MD, '- (void)prepareSync', '- (BOOL)checkRemote:')
@@ -88,23 +90,22 @@ class ArticleSyncContracts(unittest.TestCase):
 
     def test_no_credentials_or_redirect_leaks(self):
         gh = section(SITE, '#pragma mark - GitHub', '#pragma mark - Site data cache')
-        self.assertIn('completion(nil)', gh)
-        self.assertIn('config.URLCache = nil', gh)
-        self.assertIn('config.HTTPCookieStorage = nil', gh)
-        self.assertIn('https://api.github.com/repos/', gh)
+        self.assertNotIn('https://api.github.com/repos/', gh)
+        self.assertNotIn('Authorization', gh)
         self.assertNotIn('NSLog', gh)
         self.assertNotIn('localizedDescription', gh)
         self.assertNotIn('j[@"message"]', gh)
         self.assertNotIn('token', section(MD, 'static NSDictionary *MDLoadState', '@interface LBMdStore'))
 
-    def test_single_tree_commit_nonforce_ref(self):
+    def test_single_gateway_transaction_per_publish(self):
         task = section(SITE, '@implementation LBGitCommitTask', '#pragma mark - Site data cache')
-        for endpoint in ('/git/blobs', '/git/trees', '/git/commits', '/git/refs/heads/main'):
+        for endpoint in ('/v1/publishes', '/prepare', '/apply'):
             self.assertIn(endpoint, task)
-        self.assertIn('@"parents":@[self.snapshot[@"head"]]', task)
-        self.assertIn('@"force":@NO', task)
-        self.assertIn('@"sha":NSNull.null', task)
-        self.assertIn('dict(ref[@"object"])[@"sha"]', task)
+        self.assertIn('@"base_head": self.snapshot[@"head"]', task)
+        self.assertIn('@"action": @"delete"', task)
+        self.assertIn('@"expected_old_blob": expectedOld', task)
+        self.assertEqual(task.count('/apply'), 1)
+        self.assertIn('idempotent:NO', task)
         self.assertNotIn('putFile:', task)
         self.assertNotIn('__block', task)
 
@@ -146,8 +147,9 @@ class ArticleSyncContracts(unittest.TestCase):
         self.assertNotIn('dataWithContentsOfURL:[NSURL URLWithString:', publish)  # no remote attachment fetch
 
     def test_sha_integrity_and_attachment_html_is_not_sidecar(self):
-        self.assertIn('GHBlobSHA(data) isEqual:sha', SITE)
-        self.assertIn('GHBlobSHA(data) isEqual:j[@"sha"]', SITE)
+        self.assertIn('GHBlobSHA(data)', SITE)
+        self.assertIn('isEqualToString:computedSha', SITE)
+        self.assertIn('isEqualToString:GHBlobSHA(payload)', SITE)
         self.assertIn('static NSString *MDQuote', MD)
         self.assertIn('MDQuote(meta[@"summary"])', MD)
         self.assertIn('if ([local hasPrefix:@"assets/"] || ![local.pathExtension isEqual:@"html"]', MD)
@@ -234,7 +236,7 @@ class GitAtomicPublicationFixture(unittest.TestCase):
                 if ok:
                     self.assertEqual(p.returncode, 0, p.stderr.decode())
                 return p
-            git('init', '-q')
+            git('init', '-q', '-b', 'main')
             git('config', 'user.name', 'Offline fixture')
             git('config', 'user.email', 'fixture@example.invalid')
             old_md = b'---\nid: "fixture"\npublish: false\n---\nold\n'
@@ -258,13 +260,13 @@ class GitAtomicPublicationFixture(unittest.TestCase):
             commit = git('commit-tree', tree, '-p', head, '-m', 'atomic publish fixture').stdout.strip().decode()
             self.assertEqual(git('rev-parse', 'HEAD').stdout.strip().decode(), head)
             self.assertEqual(git('show', f'{head}:content/posts/fixture.md').stdout, old_md)
-            git('update-ref', 'refs/heads/master', commit, head)
+            git('update-ref', 'refs/heads/main', commit, head)
             self.assertEqual(git('show', f'{commit}:content/posts/fixture.md').stdout, new_md)
             self.assertEqual(git('show', f'{commit}:public/assets/fixture/x.bin').stdout, binary)
             self.assertNotEqual(git('cat-file', '-e', f'{commit}:content/posts/fixture.html', ok=False).returncode, 0)
             # Concurrent writer from the same expected parent must fail CAS.
             competitor = git('commit-tree', tree, '-p', head, '-m', 'competing fixture').stdout.strip().decode()
-            self.assertNotEqual(git('update-ref', 'refs/heads/master', competitor, head, ok=False).returncode, 0)
+            self.assertNotEqual(git('update-ref', 'refs/heads/main', competitor, head, ok=False).returncode, 0)
             self.assertEqual(git('rev-parse', 'HEAD').stdout.strip().decode(), commit)
             # Explicit non-fast-forward ancestry proof used by GitHub force:false.
             self.assertNotEqual(git('merge-base', '--is-ancestor', commit, competitor, ok=False).returncode, 0)

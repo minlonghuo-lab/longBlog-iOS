@@ -1,9 +1,9 @@
-# LongBlog Inbox — native Objective-C, built on-device with ios-dev/scripts/mk.py
-name: LongBlogInbox
+# longBlog — native Objective-C, built on-device with ios-dev/scripts/mk.py
+name: longBlog
 display_name: longBlog
-bundle_id: com.huowenlong.longblog.inbox
+bundle_id: longBlog
 version: "2.16.0"
-build: "69"
+build: "73"
 min_ios: "26.0"
 sdk: ~/.ios-sdk/iPhoneOS26.5.sdk
 sources: [src/*.m]
@@ -20,7 +20,7 @@ info:
         - UISceneConfigurationName: Default Configuration
           UISceneDelegateClassName: LBSceneDelegate
   UIBackgroundModes: [fetch, audio]
-  BGTaskSchedulerPermittedIdentifiers: [com.huowenlong.longblog.inbox.refresh]
+  BGTaskSchedulerPermittedIdentifiers: [longBlog.refresh]
   CFBundleURLTypes:
     - CFBundleTypeRole: Viewer
       CFBundleURLName: com.huowenlong.longblog.inbox.auth

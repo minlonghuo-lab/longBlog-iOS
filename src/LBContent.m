@@ -6,7 +6,6 @@
 #import "LBMdStore.h"
 #import "LBPostEditor.h"
 #import "LBNavigationController.h"
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #pragma mark - Articles Review
 @interface LBArticlesReviewViewController : UIViewController
@@ -156,7 +155,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   });
   return [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:milliseconds / 1000.0]];
 }
-@interface LBPostsViewController () <UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UISearchResultsUpdating, UISearchControllerDelegate, UIDocumentPickerDelegate>
+@interface LBPostsViewController () <UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UISearchResultsUpdating, UISearchControllerDelegate>
 @end
 
 @implementation LBPostsViewController {
@@ -323,53 +322,15 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     [strongSelf reload];
   }];
   draft.state = [mode isEqualToString:@"DRAFT"] ? UIMenuElementStateOn : UIMenuElementStateOff;
-  UIAction *folder = [UIAction actionWithTitle:@"选择文章目录…" image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(UIAction *a) {
-    [weakSelf chooseFolder];
-  }];
   UIAction *forceSync = [UIAction actionWithTitle:@"云端强制覆盖…" image:[UIImage systemImageNamed:@"arrow.triangle.2.circlepath.circle"] identifier:nil handler:^(UIAction *a) {
     [weakSelf promptForceSyncArticles];
   }];
   forceSync.attributes = UIMenuElementAttributesDestructive;
 
   UIMenu *filterGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ all, pub, draft ]];
-  UIMenu *manageGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ folder, conn ]];
+  UIMenu *manageGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ conn ]];
   UIMenu *dangerGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ forceSync ]];
   return [UIMenu menuWithChildren:@[ filterGroup, manageGroup, dangerGroup ]];
-}
-
-- (BOOL)organizeArticleFolder {
-  if (_syncingArticles || _articleOperation) { [self updateArticleFeedback]; return NO; }
-  NSError *error = nil;
-  if (![LBMdStore.shared migrateToArticleFoldersWithError:&error]) {
-    [self showArticleError:error ?: [NSError errorWithDomain:@"LBMdStore" code:500 userInfo:@{NSLocalizedDescriptionKey:@"目录整理未完成，旧文件已保留"}]];
-    return NO;
-  }
-  [self loadArticles];
-  return YES;
-}
-
-- (void)chooseFolder {
-  if (_syncingArticles || _articleOperation) { [self updateArticleFeedback]; return; }
-  UIDocumentPickerViewController *doc = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
-  doc.delegate = self;
-  doc.allowsMultipleSelection = NO;
-  [self presentViewController:doc animated:YES completion:nil];
-}
-
-- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-  if (!urls.count) return;
-  NSURL *url = urls.firstObject;
-  NSError *err = nil;
-  BOOL ok = [LBMdStore.shared setFolderURL:url error:&err];
-  if (ok) {
-    [LBPostReaderViewController invalidatePrewarmedCache];
-    if (![self organizeArticleFolder]) return;
-    [self syncArticles:nil];
-  } else {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"绑定目录失败" message:err.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
-  }
 }
 
 - (void)composePost {
@@ -795,9 +756,8 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
                                 : @"使用 GitHub 统一登录后自动同步站点线上文章与附件，支持新建、发布与下架。",
                          @"使用 GitHub 统一登录", ^{ LBStartUnifiedSignIn(w); });
     } else {
-      _notice = LBNotice(@"folder", @"暂无文章",
-                         [NSString stringWithFormat:@"当前目录「%@」暂无 .md 文章，可点右上角新建或选择已有文章目录。", LBMdStore.shared.folderDisplayName],
-                         @"选择文章目录", ^{ [w chooseFolder]; });
+      _notice = LBNotice(@"folder", @"暂无文章", @"可在本机新建文章，或从云端同步已有文章。",
+                         @"同步文章", ^{ [w syncArticles:nil]; });
     }
   }
   _table.backgroundView = _notice;

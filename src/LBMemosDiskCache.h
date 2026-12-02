@@ -8,9 +8,6 @@
 + (NSString *)fingerprint:(NSDictionary *)resource;
 // Private protected binding uses SHA256(base + SHA256(exact credential)); no
 // plaintext credential is persisted. Loading a binding NEVER validates writes.
-+ (void)loadBindingForBase:(NSString *)base token:(NSString *)token done:(void (^)(NSNumber *uid))done;
-+ (void)saveBindingForBase:(NSString *)base token:(NSString *)token userID:(NSNumber *)uid done:(void (^)(NSError *error))done;
-+ (void)revokeBindingForBase:(NSString *)base token:(NSString *)token;
 + (void)loadSubjectBindingForBase:(NSString *)base subject:(NSString *)subject done:(void (^)(NSNumber *uid))done;
 + (void)saveSubjectBindingForBase:(NSString *)base subject:(NSString *)subject userID:(NSNumber *)uid done:(void (^)(NSError *error))done;
 + (void)revokeSubjectBindingForBase:(NSString *)base subject:(NSString *)subject;

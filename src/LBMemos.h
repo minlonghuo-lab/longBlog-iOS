@@ -7,15 +7,13 @@ extern NSString *const LBMemosDidChange;
 // the public LBSiteData mirror.
 @interface LBMemosClient : NSObject
 + (instancetype)shared;
-@property (nonatomic, copy) NSString *baseURL;
-@property (nonatomic, copy, readonly) NSString *transportBaseURL;
-@property (nonatomic, copy, nullable) NSString *token;
+@property (nonatomic, copy, readonly) NSString *baseURL;
+@property (nonatomic, copy, readonly, nullable) NSString *transportBaseURL;
 @property (nonatomic, readonly, nullable) NSDictionary *user;
 @property (nonatomic, readonly) NSUInteger generation;
 @property (nonatomic, readonly) BOOL busy;
 @property (nonatomic, readonly) BOOL configured;
 @property (nonatomic, readonly) BOOL authenticationRequired;
-- (BOOL)configureBaseURL:(NSString *)base token:(nullable NSString *)token;
 - (void)resolveBearerToken:(void (^)(NSString *_Nullable bearer, NSError *_Nullable error))done;
 - (void)validate:(void (^)(NSDictionary *_Nullable user, NSError *_Nullable error))done;
 - (void)listState:(NSString *)state text:(NSString *)text tag:(NSString *)tag offset:(NSUInteger)offset

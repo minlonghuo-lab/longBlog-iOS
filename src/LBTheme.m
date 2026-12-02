@@ -1,4 +1,5 @@
 #import "LB.h"
+#import "LBAuth.h"
 #import <CoreText/CoreText.h>
 
 NSString *const LBAppearanceDidChange = @"LBAppearanceDidChange";
@@ -97,6 +98,8 @@ static UIColor *dyn(UInt32 light, UInt32 dark) {
   return LBAppearanceLight;
 }
 + (UIUserInterfaceStyle)resolvedInterfaceStyle {
+  LBAuthSession *auth = LBAuthSession.shared;
+  if (!auth.signedIn || auth.reauthenticationRequired) return UIUserInterfaceStyleUnspecified;
   switch ([self appearanceMode]) {
     case LBAppearanceLight: return UIUserInterfaceStyleLight;
     case LBAppearanceDark: return UIUserInterfaceStyleDark;

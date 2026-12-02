@@ -55,7 +55,7 @@ static NSURL *LBMMFileURL(NSString *transportBase, NSNumber *identifier) {
       !LBMMInteger(identifier, YES) || (c.port && (!LBMMInteger(c.port, YES) || c.port.integerValue > 65535))) return nil;
   NSString *prefix = c.path ?: @"";
   while ([prefix hasSuffix:@"/"]) prefix = [prefix substringToIndex:prefix.length - 1];
-  if (prefix.length && ![prefix isEqual:@"/v1/memos"]) return nil;
+  if (![prefix isEqual:@"/v1/memos"]) return nil;
   c.scheme = @"https"; c.host = c.host.lowercaseString;
   if ([c.port isEqual:@443]) c.port = nil;
   c.path = [NSString stringWithFormat:@"%@/api/v1/resource/%lld/file", prefix, identifier.longLongValue];
@@ -273,9 +273,11 @@ static BOOL LBMMWindow(int64_t offset, int64_t current, NSInteger length, BOOL t
   if (!valid) {
     completionHandler(NSURLSessionResponseCancel);
     BOOL unauthorized = r.status == 401; NSUInteger generation = self.generation;
-    [self fail:r code:unauthorized ? 401 : 1006 message:unauthorized ? @"媒体身份验证失败，请重新验证连接。" : @"媒体响应的范围、大小或类型无效；服务器须支持字节范围播放。"];
+    NSString *authorization = unauthorized ? [task.originalRequest valueForHTTPHeaderField:@"Authorization"] : nil;
+    NSString *bearer = [authorization hasPrefix:@"Bearer "] ? [authorization substringFromIndex:7] : nil;
+    [self fail:r code:unauthorized ? 401 : 1006 message:unauthorized ? @"媒体身份验证失败，请稍后重试播放。" : @"媒体响应的范围、大小或类型无效；服务器须支持字节范围播放。"];
     if (unauthorized) dispatch_async(dispatch_get_main_queue(), ^{
-      if (generation == LBMemosClient.shared.generation) [LBMemosClient.shared requireAuthentication];
+      if (generation == LBMemosClient.shared.generation) [LBMemosClient.shared handleRejectedBearer:bearer];
     });
     return;
   }

@@ -3,14 +3,21 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 def src(n):return (ROOT/'src'/n).read_text()
 class MemosIntegration(unittest.TestCase):
- def test_connection_atomic_before_reset_notification(self):
-  client=src('LBMemosClient.m');body=client.split('- (BOOL)configureBaseURL:')[1].split('- (NSString *)token')[0]
-  self.assertLess(body.index('self->_baseURL ='),body.index('[self reset]'))
-  self.assertLess(body.index('[LBKeychain set:key'),body.index('[self reset]'))
-  views=src('LBMemosViews.m');self.assertIn('configureBaseURL:_base.text token:key',views)
-  self.assertNotIn('api.baseURL =',views)
+ def test_connection_uses_verified_gateway_and_shared_sign_in(self):
+  client=src('LBMemosClient.m')
+  endpoint=client.split('static NSURL *LBTransportEndpointURL')[1].split('static NSString *LBSafeName')[0]
+  self.assertIn('if (![prefix isEqual:@"/v1/memos"]) return nil;',endpoint)
+  self.assertIn('return LBAuthSession.shared.memosTransportBase;',client)
+  self.assertNotIn('configureBaseURL:',client)
+  views=src('LBMemosViews.m')
+  self.assertIn('LBPresentSettings(from)',views)
+  self.assertNotIn('@interface LBMemosConnection',views)
  def test_401_cannot_trigger_reverification_loop(self):
-  s=src('LBMemosClient.m');self.assertIn('self.authenticationRequired = YES; self.user = nil; [self reset]',s)
+  s=src('LBMemosClient.m')
+  recovery=s.split('- (void)handleRejectedBearer:')[1].split('- (void)cacheIndexResources')[0]
+  self.assertIn('invalidateAccessTokenIfCurrent:bearer',recovery)
+  self.assertNotIn('[self reset]',recovery)
+  self.assertNotIn('[self validate:',recovery)
   timeline=src('LBMemosTimeline.m');self.assertIn('if (client.authenticationRequired)',timeline)
   reset=timeline.split('if (_context != LBMemosClient.shared.generation) {')[1].split('NSDictionary *memo')[0]
   self.assertNotIn('[self refresh]',reset)

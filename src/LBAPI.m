@@ -3,9 +3,6 @@
 #import <Security/Security.h>
 
 NSString *const LBDefaultAPIBase = @"https://shuoshuo.huowenlong.com/terminal-chat";
-static NSString *const kKeychainService = @"com.huowenlong.longblog.inbox";
-static NSString *const kKeychainAccount = @"owner-key";
-static NSString *const kBaseDefaults = @"LBAPIBase";
 
 static BOOL LBID(id value) {
   return [value isKindOfClass:NSString.class] && [value rangeOfString:@"^[a-f0-9]{32}$" options:NSRegularExpressionSearch].location != NSNotFound;
@@ -65,7 +62,6 @@ static BOOL LBInteger(id value, long long minimum, long long maximum) {
 @end
 @implementation LBAPI {
   NSURLSession *_session;
-  NSUInteger _generation;
 }
 + (instancetype)shared {
   static LBAPI *a; static dispatch_once_t once;
@@ -82,57 +78,9 @@ static BOOL LBInteger(id value, long long minimum, long long maximum) {
   }
   return self;
 }
-- (NSString *)baseURL {
-  if ([LBAuthSession.shared hasCapability:@"chat.owner"] && LBAuthSession.shared.terminalAPIBase.length) {
-    return LBAuthSession.shared.terminalAPIBase;
-  }
-  NSString *v = [NSUserDefaults.standardUserDefaults stringForKey:kBaseDefaults];
-  return v.length ? v : LBDefaultAPIBase;
-}
-- (void)setBaseURL:(NSString *)baseURL {
-  NSString *previous = self.baseURL;
-  NSString *t = [baseURL stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-  while ([t hasSuffix:@"/"]) t = [t substringToIndex:t.length - 1];
-  [NSUserDefaults.standardUserDefaults setObject:t.length ? t : LBDefaultAPIBase forKey:kBaseDefaults];
-  if (![previous isEqualToString:self.baseURL]) _generation++;
-}
-
-#pragma mark Keychain
-- (NSDictionary *)keyQuery {
-  return @{ (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
-            (__bridge id)kSecAttrService : kKeychainService,
-            (__bridge id)kSecAttrAccount : kKeychainAccount };
-}
-- (NSString *)ownerKey {
-  NSMutableDictionary *q = [[self keyQuery] mutableCopy];
-  q[(__bridge id)kSecReturnData] = @YES;
-  q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
-  CFTypeRef out = NULL;
-  if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) != errSecSuccess || !out) return nil;
-  NSData *d = (__bridge_transfer NSData *)out;
-  return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
-}
-- (void)setOwnerKey:(NSString *)ownerKey {
-  NSString *t = [ownerKey stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-  if ([self.ownerKey ?: @"" isEqualToString:t ?: @""]) return;
-  _generation++;
-  if (!t.length) { SecItemDelete((__bridge CFDictionaryRef)[self keyQuery]); return; }
-  NSDictionary *update = @{ (__bridge id)kSecValueData : [t dataUsingEncoding:NSUTF8StringEncoding] };
-  OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)[self keyQuery], (__bridge CFDictionaryRef)update);
-  if (status == errSecSuccess || status != errSecItemNotFound) return;
-  NSMutableDictionary *q = [[self keyQuery] mutableCopy];
-  q[(__bridge id)kSecValueData] = [t dataUsingEncoding:NSUTF8StringEncoding];
-  // Background refresh must read it after first unlock; never synced to iCloud.
-  q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-  SecItemAdd((__bridge CFDictionaryRef)q, NULL);
-}
-- (NSUInteger)connectionRevision {
-  return _generation + LBAuthSession.shared.identityEra * 100000UL;
-}
-- (BOOL)configured {
-  if ([LBAuthSession.shared hasCapability:@"chat.owner"]) return YES;
-  return LBAuthSession.shared.legacyFallbackEnabled && self.ownerKey.length > 0;
-}
+- (NSString *)baseURL { return LBAuthSession.shared.terminalAPIBase ?: LBDefaultAPIBase; }
+- (NSUInteger)connectionRevision { return LBAuthSession.shared.identityEra; }
+- (BOOL)configured { return [LBAuthSession.shared hasCapability:@"chat.owner"]; }
 
 #pragma mark HTTP
 static NSError *LBErr(NSInteger code, NSString *msg) {
@@ -145,6 +93,12 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
 - (void)callInternal:(NSString *)method path:(NSString *)path query:(NSDictionary *)query body:(NSDictionary *)body
     allowTicketRetry:(BOOL)allowTicketRetry
                 done:(void (^)(NSDictionary *json, NSError *e))done {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [self callInternal:method path:path query:query body:body allowTicketRetry:allowTicketRetry done:done];
+    });
+    return;
+  }
   NSUInteger revision = self.connectionRevision;
   void (^finish)(NSDictionary *, NSError *) = ^(NSDictionary *j, NSError *e) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -153,7 +107,7 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
     });
   };
 
-  void (^sendWithBearer)(NSString *, BOOL) = ^(NSString *bearer, BOOL usingUnifiedTicket) {
+  void (^sendWithBearer)(NSString *) = ^(NSString *bearer) {
     if (revision != self.connectionRevision) return finish(nil, LBErr(409, @"连接已变更，请重新刷新"));
     NSURLComponents *c = [NSURLComponents componentsWithString:[self.baseURL stringByAppendingString:path]];
     if (!c.URL || ![c.scheme isEqualToString:@"https"] || !c.host.length || c.user.length || c.password.length) {
@@ -176,14 +130,20 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
     [[self->_session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
       if (error) return finish(nil, LBErr(-1, @"网络不可用，稍后自动重试"));
       NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
-      if (status == 401 && usingUnifiedTicket) {
-        [LBAuthSession.shared invalidateCachedChatTicket];
-        if (allowTicketRetry) {
-          dispatch_async(dispatch_get_main_queue(), ^{
+      if (status == 401) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (revision != self.connectionRevision) {
+            finish(nil, LBErr(409, @"连接已变更，请重新刷新"));
+            return;
+          }
+          [LBAuthSession.shared invalidateCachedChatTicketIfCurrent:bearer];
+          if (allowTicketRetry) {
             [self callInternal:method path:path query:query body:body allowTicketRetry:NO done:done];
-          });
-          return;
-        }
+          } else {
+            finish(nil, LBErr(401, @"终端票据已失效，请重新操作"));
+          }
+        });
+        return;
       }
       if (data.length > 2 * 1024 * 1024) return finish(nil, LBErr(413, @"服务器返回数据过大"));
       id j = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
@@ -196,25 +156,15 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
     }] resume];
   };
 
-  if ([LBAuthSession.shared hasCapability:@"chat.owner"]) {
-    [LBAuthSession.shared getValidChatTicket:^(NSString *ticket, NSError *ticketErr) {
-      if (ticketErr || !ticket.length) {
-        finish(nil, LBErr(ticketErr.code ?: 401, ticketErr.localizedDescription ?: @"尚未登录站长账号"));
-        return;
-      }
-      sendWithBearer(ticket, YES);
-    }];
-    return;
-  }
 
-  if (LBAuthSession.shared.legacyFallbackEnabled) {
-    NSString *key = self.ownerKey;
-    if (!key.length) return finish(nil, LBErr(401, @"尚未配置兼容模式站长密钥"));
-    sendWithBearer(key, NO);
-    return;
-  }
-
-  finish(nil, LBErr(401, @"请先使用 GitHub 登录站长账号"));
+  if (!self.configured) return finish(nil, LBErr(401, @"请先使用 GitHub 登录站长账号"));
+  [LBAuthSession.shared getValidChatTicket:^(NSString *ticket, NSError *ticketErr) {
+    if (ticketErr || !ticket.length) {
+      finish(nil, LBErr(ticketErr.code ?: 401, ticketErr.localizedDescription ?: @"尚未登录站长账号"));
+      return;
+    }
+    sendWithBearer(ticket);
+  }];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
