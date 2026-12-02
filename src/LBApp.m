@@ -1,4 +1,5 @@
 #import "LBLayout.h"
+#import "LBAuth.h"
 #import "LBNavigationController.h"
 #import "LBPostReader.h"
 #import "LBMemos.h"
@@ -353,14 +354,17 @@ static UINavigationController *navFor(UIViewController *vc) {
   }];
   [NSNotificationCenter.defaultCenter addObserverForName:LBSyncDidChange object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
     typeof(self) owner = weakSelf; if (!owner) return;
-    NSInteger u = [LBSync.shared unreadCount];
+    NSInteger u = [LBAPI.shared configured] ? [LBSync.shared unreadCount] : 0;
     owner->_inboxTab.badgeValue = u ? [NSString stringWithFormat:@"%ld", (long)u] : nil;
   }];
   [UNUserNotificationCenter.currentNotificationCenter requestAuthorizationWithOptions:
       UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge completionHandler:^(BOOL ok, NSError *e) {}];
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+  (void)scene;
   [(LBTabBarController *)_tabs updateMinimizePolicy];
+  [LBAuthSession.shared refreshProfileWithCompletion:nil];
+  [LBAuthSession.shared prefetchChatTicketIfNeeded];
   [LBSync.shared startForegroundPolling];
   [LBMemoOutboxManager.shared resumePendingIfNeeded];
 }

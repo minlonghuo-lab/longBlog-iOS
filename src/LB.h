@@ -165,6 +165,8 @@ extern NSString *const LBSiteDataDidChange;
 @property (nonatomic, readonly) NSString *repository;
 - (void)getData:(NSString *)path ref:(NSString *)ref done:(void (^)(NSData *_Nullable data, NSString *_Nullable sha, NSError *_Nullable e))done;
 - (void)getBlobData:(NSString *)sha done:(void (^)(NSData *_Nullable data, NSError *_Nullable e))done;
+- (void)getArticleDataAtPath:(NSString *)path head:(NSString *)head expectedSHA:(nullable NSString *)expectedSHA
+                        done:(void (^)(NSData *_Nullable data, NSString *_Nullable sha, NSError *_Nullable e))done;
 /// Immutable main snapshot: head, treeSHA, files (path -> Git tree entry). Truncation is an error.
 - (void)articleSnapshot:(void (^)(NSDictionary *_Nullable snapshot, NSError *_Nullable e))done;
 /// NSData writes / NSNull deletions. Creates blobs, one tree + commit, then non-force ref update.
@@ -185,6 +187,10 @@ extern NSString *const LBSiteDataDidChange;
 /// Unknown=-2; identity changed=-999. Never force, rebase or recreate the article.
 - (void)confirmCommit:(NSString *)commit base:(NSString *)base
                  done:(void (^)(NSDictionary *_Nullable result, NSError *_Nullable e))done;
+- (void)confirmPending:(NSDictionary *)pending
+                  done:(void (^)(NSDictionary *_Nullable result, NSError *_Nullable e))done;
+- (void)publishSiteConfigChanges:(NSDictionary *)changes baseHead:(NSString *)baseHead baseBlob:(NSString *)baseBlob message:(NSString *)message
+                            done:(void (^)(NSString *_Nullable commitSha, NSError *_Nullable e))done;
 - (void)getFile:(NSString *)path ref:(NSString *)ref done:(void (^)(NSString *_Nullable text, NSString *_Nullable sha, NSError *_Nullable e))done;
 - (void)getFile:(NSString *)path done:(void (^)(NSString *_Nullable text, NSString *_Nullable sha, NSError *_Nullable e))done;
 - (void)putFile:(NSString *)path text:(NSString *)text sha:(NSString *)sha message:(NSString *)message
@@ -224,7 +230,7 @@ extern NSString *const LBSiteDataDidChange;
 @property (nonatomic, readonly, nullable) NSArray<NSDictionary *> *posts;   // newest first
 @property (nonatomic, readonly, nullable) NSArray<NSDictionary *> *memos;   // newest first
 @property (nonatomic, readonly, nullable) NSDictionary *memosVersion;
-@property (nonatomic, readonly, nullable) NSString *envText, *envSha;
+@property (nonatomic, readonly, nullable) NSString *envText, *envSha, *envHead;
 @property (nonatomic, readonly, nullable) NSDictionary *head;   // sha, message, date, url
 @property (nonatomic, readonly, nullable) NSDictionary *build;  // commit, builtAt
 @property (nonatomic, readonly) NSDictionary<NSString *, id> *certs; // host -> NSDate | NSError

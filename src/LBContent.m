@@ -1,6 +1,7 @@
 #import "LBCardZoom.h"
 #import "LBLayout.h"
 #import "LB.h"
+#import "LBAuth.h"
 #import "LBPostReader.h"
 #import "LBMdStore.h"
 #import "LBPostEditor.h"
@@ -189,9 +190,11 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   UIBarButtonItem *_filterItem;
   UIBarButtonItem *_reviewItem;
   UIBarButtonItem *_revertItem;
+  UISearchController *_searchController;
   NSArray *_rowSignatures; // per visible row: item + badge state, for in-place updates
   NSMutableDictionary<NSString *, NSNumber *> *_rowHeights;
   NSString *_lastMenuFilterMode;
+  BOOL _lastMenuConfigured;
   BOOL _swipeActive;       // a row's swipe actions are open or closing
   BOOL _pendingReload;     // data arrived during a swipe; apply once it ends
   BOOL _openingDetail;     // prevents overlapping push/pop zoom transitions
@@ -208,7 +211,8 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   _table.refreshControl = rc;
 
   // Header Title View with Animated SF Symbol Micro-icon
-  _navHeaderView = [UIView new];
+  _navHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 220, 42)];
+  _navHeaderView.translatesAutoresizingMaskIntoConstraints = NO;
   _navTitleLabel = [UILabel new];
   _navTitleLabel.text = @"文章";
   _navTitleLabel.font = [LBTheme rounded:18 weight:UIFontWeightBold];
@@ -237,13 +241,15 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   navStack.translatesAutoresizingMaskIntoConstraints = NO;
   [_navHeaderView addSubview:navStack];
   [NSLayoutConstraint activateConstraints:@[
-    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor],
-    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor],
+    [_navHeaderView.heightAnchor constraintGreaterThanOrEqualToConstant:40],
+    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor constant:2],
+    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor constant:-2],
     [navStack.leadingAnchor constraintEqualToAnchor:_navHeaderView.leadingAnchor],
     [navStack.trailingAnchor constraintEqualToAnchor:_navHeaderView.trailingAnchor]
   ]];
   self.navigationItem.titleView = _navHeaderView;
 
+  _lastMenuConfigured = LBGitHub.shared.configured;
   _composeItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.pencil"] style:UIBarButtonItemStyleProminent target:self action:@selector(composePost)];
   _composeItem.accessibilityLabel = @"新建文章";
   _filterItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease"] menu:[self filterMenu]];
@@ -260,20 +266,41 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   sc.hidesNavigationBarDuringPresentation = NO;
   sc.obscuresBackgroundDuringPresentation = NO;
   sc.searchBar.placeholder = @"搜索标题或摘要";
+  _searchController = sc;
   self.navigationItem.searchController = sc;
+  if (!LBGitHub.shared.configured) self.navigationItem.searchController = nil;
   self.navigationItem.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
   self.navigationItem.hidesSearchBarWhenScrolling = NO;
   self.navigationItem.searchBarPlacementAllowsToolbarIntegration = NO;
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(articlesDidChange:) name:LBMdStoreDidChange object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(editorDidFinish:) name:LBPostEditorDidFinish object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:) name:LBAuthSessionDidChangeNotification object:nil];
   // Site/memos notifications are unrelated to the local article metadata snapshot.
   _transitioningArticles = [NSMutableDictionary dictionary];
   [self loadArticles];
   if (LBGitHub.shared.configured) [self checkRemoteCommitAndSyncIfNeeded:nil];
 }
 
+- (void)authSessionDidChange:(NSNotification *)note {
+  (void)note;
+  if (!LBGitHub.shared.configured && self.navigationController.viewControllers.count > 1) {
+    [self.navigationController popToRootViewControllerAnimated:NO];
+  }
+  [self updateArticleFeedback];
+  [self reload];
+  if (_visible && LBGitHub.shared.configured && !_syncingArticles && !_articleOperation) {
+    [self checkRemoteCommitAndSyncIfNeeded:nil];
+  }
+}
+
 - (UIMenu *)filterMenu {
   __weak typeof(self) weakSelf = self;
+  UIAction *conn = [UIAction actionWithTitle:@"账号与连接设置…" image:[UIImage systemImageNamed:@"person.crop.circle"] identifier:nil handler:^(UIAction *a) {
+    LBPresentSettings(weakSelf);
+  }];
+  if (!LBGitHub.shared.configured) {
+    return [UIMenu menuWithChildren:@[ conn ]];
+  }
   NSString *mode = _filterMode ?: @"ALL";
   UIAction *all = [UIAction actionWithTitle:@"全部文章" image:[UIImage systemImageNamed:@"doc.richtext"] identifier:nil handler:^(UIAction *a) {
     typeof(self) strongSelf = weakSelf;
@@ -303,9 +330,6 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     [weakSelf promptForceSyncArticles];
   }];
   forceSync.attributes = UIMenuElementAttributesDestructive;
-  UIAction *conn = [UIAction actionWithTitle:@"连接与设置…" image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a) {
-    LBPresentSettings(weakSelf);
-  }];
 
   UIMenu *filterGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ all, pub, draft ]];
   UIMenu *manageGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ folder, conn ]];
@@ -415,15 +439,18 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 }
 
 - (void)updateArticleFeedback {
-  BOOL busy = _syncingArticles || _articleOperation != nil;
-  NSString *message = _syncingArticles ? @"正在同步文章与附件…" : (_articleOperationMessage ?: _articleSyncMessage);
+  BOOL configured = LBGitHub.shared.configured;
+  BOOL busy = configured && (_syncingArticles || _articleOperation != nil);
+  NSString *message = configured ? (_syncingArticles ? @"正在同步文章与附件…" : (_articleOperationMessage ?: _articleSyncMessage)) : nil;
   [self updateRightBarButtons:NO];
   // Sync feedback belongs to the navigation header, never a duplicate footer.
-  NSString *subText = message.length ? message : (_stagedArticles.count
-      ? [NSString stringWithFormat:@"共 %lu 篇 · %lu 篇待提交修改", (unsigned long)_articles.count, (unsigned long)_stagedArticles.count]
-      : (_articles.count
-         ? [NSString stringWithFormat:@"共 %lu 篇 · %@", (unsigned long)_articles.count, LBMdStore.shared.folderDisplayName]
-         : LBMdStore.shared.folderDisplayName));
+  NSString *subText = !configured
+      ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录")
+      : (message.length ? message : (_stagedArticles.count
+          ? [NSString stringWithFormat:@"共 %lu 篇 · %lu 篇待提交修改", (unsigned long)_articles.count, (unsigned long)_stagedArticles.count]
+          : (_articles.count
+             ? [NSString stringWithFormat:@"共 %lu 篇 · %@", (unsigned long)_articles.count, LBMdStore.shared.folderDisplayName]
+             : LBMdStore.shared.folderDisplayName)));
   self.navigationItem.subtitle = nil;
   if (![_navSubtitleLabel.text isEqualToString:subText]) {
     if (self.isViewLoaded && self.view.window != nil) {
@@ -438,12 +465,14 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 
   // Native SF Symbol effects: they survive backgrounding (a CA spin is dropped)
   // and only swap the glyph when the state actually changes.
-  NSString *symbol = busy ? @"arrow.triangle.2.circlepath"
+  NSString *symbol = !configured ? @"folder"
+      : (busy ? @"arrow.triangle.2.circlepath"
       : ([message containsString:@"失败"] ? @"exclamationmark.circle"
-      : (message.length ? @"checkmark.circle" : @"folder"));
-  _navSyncIcon.tintColor = busy ? LBTheme.accent
+      : (message.length ? @"checkmark.circle" : @"folder")));
+  _navSyncIcon.tintColor = !configured ? LBTheme.muted
+      : (busy ? LBTheme.accent
       : ([message containsString:@"失败"] ? UIColor.systemRedColor
-      : (message.length ? UIColor.systemGreenColor : LBTheme.muted));
+      : (message.length ? UIColor.systemGreenColor : LBTheme.muted)));
   if (![_navSyncSymbol isEqualToString:symbol]) {
     BOOL first = _navSyncSymbol == nil;
     _navSyncSymbol = symbol;
@@ -496,7 +525,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   if (_syncingArticles) return; // Do not stop an already-running pull indicator.
   if (_articleOperation) { [refresh endRefreshing]; [self updateArticleFeedback]; return; }
   if (!LBGitHub.shared.configured) {
-    _articleSyncMessage = @"尚未配置 GitHub，本地文章已保留";
+    _articleSyncMessage = @"尚未登录站长账号，本地文章已保留";
     [refresh endRefreshing];
     [self updateArticleFeedback];
     return;
@@ -526,7 +555,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 - (void)promptForceSyncArticles {
   if (_syncingArticles || _articleOperation) { [self updateArticleFeedback]; return; }
   if (!LBGitHub.shared.configured) {
-    [self showArticleError:[NSError errorWithDomain:@"LBContent" code:400 userInfo:@{NSLocalizedDescriptionKey:@"尚未配置 GitHub，无法从云端覆盖本地"}]];
+    [self showArticleError:[NSError errorWithDomain:@"LBContent" code:400 userInfo:@{NSLocalizedDescriptionKey:@"尚未登录站长账号，无法从云端覆盖本地"}]];
     return;
   }
   UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"确定从云端强制覆盖？"
@@ -609,15 +638,16 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   [self reload];
 }
 - (void)updateRightBarButtons:(BOOL)animated {
-  BOOL hasStaged = _stagedArticles.count > 0 && LBGitHub.shared.configured;
+  BOOL configured = LBGitHub.shared.configured;
+  BOOL hasStaged = _stagedArticles.count > 0 && configured;
   BOOL busy = _syncingArticles || _articleOperation != nil;
   _reviewItem.enabled = !busy;
   _revertItem.enabled = !busy;
   _composeItem.enabled = !busy;
   _filterItem.enabled = !busy;
-  NSArray<UIBarButtonItem *> *targetItems = hasStaged
-      ? @[ _reviewItem, _revertItem, _composeItem, _filterItem ]
-      : @[ _composeItem, _filterItem ];
+  NSArray<UIBarButtonItem *> *targetItems = !configured
+      ? @[ _filterItem ]
+      : (hasStaged ? @[ _reviewItem, _revertItem, _composeItem, _filterItem ] : @[ _composeItem, _filterItem ]);
   if ([self.navigationItem.rightBarButtonItems isEqualToArray:targetItems]) return;
   BOOL shouldAnimate = animated && self.isViewLoaded && self.view.window != nil;
   [self.navigationItem setRightBarButtonItems:targetItems animated:shouldAnimate];
@@ -686,9 +716,17 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   for (NSDictionary *s in _stagedArticles) {
     if (s[@"id"]) _stagedDict[s[@"id"]] = s[@"action"];
   }
-  if (![_lastMenuFilterMode isEqualToString:_filterMode ?: @"ALL"]) {
+  BOOL configured = LBGitHub.shared.configured;
+  BOOL reauth = LBAuthSession.shared.reauthenticationRequired;
+  if (![_lastMenuFilterMode isEqualToString:_filterMode ?: @"ALL"] || _lastMenuConfigured != configured) {
     _lastMenuFilterMode = [_filterMode ?: @"ALL" copy];
+    _lastMenuConfigured = configured;
     _filterItem.menu = [self filterMenu];
+  }
+  UISearchController *targetSearch = configured ? _searchController : nil;
+  if (self.navigationItem.searchController != targetSearch) {
+    if (!configured && _searchController.isActive) _searchController.active = NO;
+    self.navigationItem.searchController = targetSearch;
   }
   [self updateRightBarButtons:YES];
   [self updateArticleFeedback];
@@ -709,23 +747,23 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     return;
   }
   _pendingReload = NO;
-  NSArray *all = _articles ?: @[];
+  NSArray *all = configured ? (_articles ?: @[]) : @[];
   if ([_filterMode isEqualToString:@"PUBLISHED"]) {
     all = [all filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"publish == YES OR publish == nil"]];
   } else if ([_filterMode isEqualToString:@"DRAFT"]) {
     all = [all filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"publish == NO"]];
   }
 
-  NSDictionary *key = @{ @"rows": all, @"query": _query ?: @"",
-      @"loaded": @(all.count > 0), @"configured": @(YES),
+  NSDictionary *key = @{ @"rows": all, @"query": configured ? (_query ?: @"") : @"",
+      @"loaded": @(all.count > 0), @"configured": @(configured), @"reauth": @(reauth),
       @"filter": _filterMode ?: @"ALL",
-      @"staged": _stagedArticles ?: @[],
-      @"folder": LBMdStore.shared.folderDisplayName ?: @"" };
+      @"staged": configured ? (_stagedArticles ?: @[]) : @[],
+      @"folder": configured ? (LBMdStore.shared.folderDisplayName ?: @"") : @"" };
   if ([_renderKey isEqual:key]) return;
   _renderKey = key;
   NSArray *oldItems = _items;
   NSArray *oldSignatures = _rowSignatures;
-  _items = _query.length ? [all filteredArrayUsingPredicate:
+  _items = (configured && _query.length) ? [all filteredArrayUsingPredicate:
       [NSPredicate predicateWithFormat:@"title CONTAINS[cd] %@ OR summary CONTAINS[cd] %@", _query, _query]] : all;
   NSMutableArray *signatures = [NSMutableArray arrayWithCapacity:_items.count];
   for (NSDictionary *p in _items) {
@@ -750,9 +788,17 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   _notice = nil;
   if (!all.count) {
     __weak typeof(self) w = self;
-    _notice = LBNotice(@"folder", @"暂无文章",
-                       [NSString stringWithFormat:@"当前目录「%@」暂无 .md 文章，可点右上角新建或选择已有文章目录。", LBMdStore.shared.folderDisplayName],
-                       @"选择文章目录", ^{ [w chooseFolder]; });
+    if (!configured) {
+      _notice = LBNotice(@"person.crop.circle.badge.checkmark",
+                         reauth ? @"登录已过期" : @"需要登录站长账号",
+                         reauth ? @"当前设备的站长会话已过期或已被撤销，重新验证 GitHub 身份后即可恢复管理文章。"
+                                : @"使用 GitHub 统一登录后自动同步站点线上文章与附件，支持新建、发布与下架。",
+                         @"使用 GitHub 统一登录", ^{ LBStartUnifiedSignIn(w); });
+    } else {
+      _notice = LBNotice(@"folder", @"暂无文章",
+                         [NSString stringWithFormat:@"当前目录「%@」暂无 .md 文章，可点右上角新建或选择已有文章目录。", LBMdStore.shared.folderDisplayName],
+                         @"选择文章目录", ^{ [w chooseFolder]; });
+    }
   }
   _table.backgroundView = _notice;
   [_table reloadData];

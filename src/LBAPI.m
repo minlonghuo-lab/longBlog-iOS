@@ -1,4 +1,5 @@
 #import "LB.h"
+#import "LBAuth.h"
 #import <Security/Security.h>
 
 NSString *const LBDefaultAPIBase = @"https://shuoshuo.huowenlong.com/terminal-chat";
@@ -82,6 +83,9 @@ static BOOL LBInteger(id value, long long minimum, long long maximum) {
   return self;
 }
 - (NSString *)baseURL {
+  if ([LBAuthSession.shared hasCapability:@"chat.owner"] && LBAuthSession.shared.terminalAPIBase.length) {
+    return LBAuthSession.shared.terminalAPIBase;
+  }
   NSString *v = [NSUserDefaults.standardUserDefaults stringForKey:kBaseDefaults];
   return v.length ? v : LBDefaultAPIBase;
 }
@@ -122,8 +126,13 @@ static BOOL LBInteger(id value, long long minimum, long long maximum) {
   q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
   SecItemAdd((__bridge CFDictionaryRef)q, NULL);
 }
-- (NSUInteger)connectionRevision { return _generation; }
-- (BOOL)configured { return self.ownerKey.length > 0; }
+- (NSUInteger)connectionRevision {
+  return _generation + LBAuthSession.shared.identityEra * 100000UL;
+}
+- (BOOL)configured {
+  if ([LBAuthSession.shared hasCapability:@"chat.owner"]) return YES;
+  return LBAuthSession.shared.legacyFallbackEnabled && self.ownerKey.length > 0;
+}
 
 #pragma mark HTTP
 static NSError *LBErr(NSInteger code, NSString *msg) {
@@ -131,43 +140,81 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
 }
 - (void)call:(NSString *)method path:(NSString *)path query:(NSDictionary *)query body:(NSDictionary *)body
         done:(void (^)(NSDictionary *json, NSError *e))done {
-  NSUInteger generation = _generation;
+  [self callInternal:method path:path query:query body:body allowTicketRetry:[method isEqualToString:@"GET"] done:done];
+}
+- (void)callInternal:(NSString *)method path:(NSString *)path query:(NSDictionary *)query body:(NSDictionary *)body
+    allowTicketRetry:(BOOL)allowTicketRetry
+                done:(void (^)(NSDictionary *json, NSError *e))done {
+  NSUInteger revision = self.connectionRevision;
   void (^finish)(NSDictionary *, NSError *) = ^(NSDictionary *j, NSError *e) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (generation != self->_generation) return done(nil, LBErr(409, @"连接已变更，请重新刷新"));
+      if (revision != self.connectionRevision) return done(nil, LBErr(409, @"连接已变更，请重新刷新"));
       done(j, e);
     });
   };
-  NSString *key = self.ownerKey;
-  if (!key.length) return finish(nil, LBErr(401, @"尚未设置站长密钥"));
-  NSURLComponents *c = [NSURLComponents componentsWithString:[self.baseURL stringByAppendingString:path]];
-  if (!c.URL || ![c.scheme isEqualToString:@"https"] || !c.host.length || c.user.length || c.password.length) return finish(nil, LBErr(400, @"接口地址必须是 HTTPS"));
-  if (query.count) {
-    NSMutableArray *items = [NSMutableArray array];
-    [query enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
-      [items addObject:[NSURLQueryItem queryItemWithName:k value:[v description]]];
-    }];
-    c.queryItems = items;
-  }
-  NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:c.URL];
-  r.HTTPMethod = method;
-  [r setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
-  if (body) {
-    r.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
-    [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-  }
-  [[_session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
-    if (error) return finish(nil, LBErr(-1, @"网络不可用，稍后自动重试"));
-    NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
-    if (data.length > 2 * 1024 * 1024) return finish(nil, LBErr(413, @"服务器返回数据过大"));
-    id j = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if (![j isKindOfClass:NSDictionary.class]) return finish(nil, LBErr(status, [NSString stringWithFormat:@"服务器返回异常（%ld）", (long)status]));
-    if (status < 200 || status >= 300) {
-      NSString *msg = [j[@"error"] isKindOfClass:NSString.class] ? j[@"error"] : @"请求失败";
-      return finish(nil, LBErr(status, msg));
+
+  void (^sendWithBearer)(NSString *, BOOL) = ^(NSString *bearer, BOOL usingUnifiedTicket) {
+    if (revision != self.connectionRevision) return finish(nil, LBErr(409, @"连接已变更，请重新刷新"));
+    NSURLComponents *c = [NSURLComponents componentsWithString:[self.baseURL stringByAppendingString:path]];
+    if (!c.URL || ![c.scheme isEqualToString:@"https"] || !c.host.length || c.user.length || c.password.length) {
+      return finish(nil, LBErr(400, @"接口地址必须是 HTTPS"));
     }
-    finish(j, nil);
-  }] resume];
+    if (query.count) {
+      NSMutableArray *items = [NSMutableArray array];
+      [query enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+        [items addObject:[NSURLQueryItem queryItemWithName:k value:[v description]]];
+      }];
+      c.queryItems = items;
+    }
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:c.URL];
+    r.HTTPMethod = method;
+    [r setValue:[@"Bearer " stringByAppendingString:bearer] forHTTPHeaderField:@"Authorization"];
+    if (body) {
+      r.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+      [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    }
+    [[self->_session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
+      if (error) return finish(nil, LBErr(-1, @"网络不可用，稍后自动重试"));
+      NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
+      if (status == 401 && usingUnifiedTicket) {
+        [LBAuthSession.shared invalidateCachedChatTicket];
+        if (allowTicketRetry) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            [self callInternal:method path:path query:query body:body allowTicketRetry:NO done:done];
+          });
+          return;
+        }
+      }
+      if (data.length > 2 * 1024 * 1024) return finish(nil, LBErr(413, @"服务器返回数据过大"));
+      id j = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+      if (![j isKindOfClass:NSDictionary.class]) return finish(nil, LBErr(status, [NSString stringWithFormat:@"服务器返回异常（%ld）", (long)status]));
+      if (status < 200 || status >= 300) {
+        NSString *msg = [j[@"error"] isKindOfClass:NSString.class] ? j[@"error"] : @"请求失败";
+        return finish(nil, LBErr(status, msg));
+      }
+      finish(j, nil);
+    }] resume];
+  };
+
+  if ([LBAuthSession.shared hasCapability:@"chat.owner"]) {
+    [LBAuthSession.shared getValidChatTicket:^(NSString *ticket, NSError *ticketErr) {
+      if (ticketErr || !ticket.length) {
+        finish(nil, LBErr(ticketErr.code ?: 401, ticketErr.localizedDescription ?: @"尚未登录站长账号"));
+        return;
+      }
+      sendWithBearer(ticket, YES);
+    }];
+    return;
+  }
+
+  if (LBAuthSession.shared.legacyFallbackEnabled) {
+    NSString *key = self.ownerKey;
+    if (!key.length) return finish(nil, LBErr(401, @"尚未配置兼容模式站长密钥"));
+    sendWithBearer(key, NO);
+    return;
+  }
+
+  finish(nil, LBErr(401, @"请先使用 GitHub 登录站长账号"));
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response

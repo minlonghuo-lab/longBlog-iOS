@@ -1,4 +1,5 @@
 #import "LBMemos.h"
+#import "LBAuth.h"
 #import "LBNavigationController.h"
 #import "LBPostReader.h"
 #import <QuickLook/QuickLook.h>
@@ -135,6 +136,10 @@ UIViewController *LBMemoMarkdownPreview(NSDictionary *memo) {
 }
 @end
 void LBMemosPresentConnection(UIViewController *from) {
+  if (!LBAuthSession.shared.legacyFallbackEnabled) {
+    LBPresentSettings(from);
+    return;
+  }
   UIViewController *top = from; while (top.presentedViewController) top = top.presentedViewController;
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:[LBMemosConnection new]];
   nav.modalPresentationStyle = UIModalPresentationPageSheet; nav.sheetPresentationController.prefersGrabberVisible = YES;

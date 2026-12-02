@@ -114,7 +114,7 @@ class NativeBatchSafetyContracts(unittest.TestCase):
     def test_batch_recovery_uses_only_confirmation_never_resubmission(self):
         recovery = section('- (void)resumePending:(NSDictionary *)pending {', '- (void)prepareSync')
         self.assertIn('matchesPendingIdentity:pending', recovery)
-        self.assertIn('confirmCommit:commit base:base', recovery)
+        self.assertIn('confirmPending:pending', recovery)
         self.assertIn('MDBatchItemsValid(pending[@"items"])', recovery)
         self.assertIn('MDRecoveryAction(status.UTF8String', recovery)
         self.assertIn('[self applyBatch:', recovery)

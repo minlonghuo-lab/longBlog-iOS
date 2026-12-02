@@ -1,4 +1,5 @@
 #import "LBLayout.h"
+#import "LBAuth.h"
 #import <objc/runtime.h>
 
 // Monitor-only selectors stay private; LB.h remains the public data contract.
@@ -22,7 +23,8 @@
   NSMutableArray<UIImageView *> *_statIcons;
   NSMutableArray<UIVisualEffectView *> *_statCards;
   UIStackView *_commitRow, *_headErrorRow, *_buildRow, *_heartbeatRow, *_certStack;
-  UIVisualEffectView *_deployCard, *_setupNotice;
+  UIVisualEffectView *_heroCard, *_deployCard, *_certCard, *_setupNotice;
+  UIView *_statsRowTop, *_statsRowBottom, *_deployHeader, *_certHeader;
   NSMutableDictionary<NSString *, UIStackView *> *_certRows;
   NSArray<NSString *> *_certHosts;
   NSString *_envText, *_buildDateText;
@@ -48,15 +50,17 @@
   self.title = @"仪表盘";
 
   // Header Title View (Consistent typography with Posts and Memos tabs)
-  _navHeaderView = [UIView new];
+  _navHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 220, 42)];
+  _navHeaderView.translatesAutoresizingMaskIntoConstraints = NO;
   _navTitleLabel = [UILabel new];
   _navTitleLabel.text = @"仪表盘";
   _navTitleLabel.font = [LBTheme rounded:18 weight:UIFontWeightBold];
   _navTitleLabel.textColor = LBTheme.ink;
 
+  BOOL initialAuthed = LBGitHub.shared.configured;
   _navSyncIcon = [UIImageView new];
   _navSyncIcon.contentMode = UIViewContentModeScaleAspectFit;
-  _navSyncIcon.tintColor = [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0];
+  _navSyncIcon.tintColor = initialAuthed ? [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0] : LBTheme.muted;
   _navSyncIcon.image = [UIImage systemImageNamed:@"gauge.with.dots.needle.67percent"];
   [_navSyncIcon.widthAnchor constraintEqualToConstant:12].active = YES;
   [_navSyncIcon.heightAnchor constraintEqualToConstant:12].active = YES;
@@ -65,7 +69,9 @@
   _navSubtitleLabel.font = [LBTheme rounded:12 weight:UIFontWeightMedium];
   _navSubtitleLabel.textColor = LBTheme.muted;
   NSString *siteHost = [NSURL URLWithString:LBStore.siteURL].host ?: @"huowenlong.com";
-  _navSubtitleLabel.text = [NSString stringWithFormat:@"站点运行中 · %@", siteHost];
+  _navSubtitleLabel.text = initialAuthed
+      ? [NSString stringWithFormat:@"站点运行中 · %@", siteHost]
+      : (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录站长账号");
 
   _navSubtitleStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _navSyncIcon, _navSubtitleLabel ]];
   _navSubtitleStack.axis = UILayoutConstraintAxisHorizontal;
@@ -79,8 +85,9 @@
   navStack.translatesAutoresizingMaskIntoConstraints = NO;
   [_navHeaderView addSubview:navStack];
   [NSLayoutConstraint activateConstraints:@[
-    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor],
-    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor],
+    [_navHeaderView.heightAnchor constraintGreaterThanOrEqualToConstant:40],
+    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor constant:2],
+    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor constant:-2],
     [navStack.leadingAnchor constraintEqualToAnchor:_navHeaderView.leadingAnchor],
     [navStack.trailingAnchor constraintEqualToAnchor:_navHeaderView.trailingAnchor]
   ]];
@@ -100,8 +107,8 @@
   _stack.translatesAutoresizingMaskIntoConstraints = NO;
   [_scroll addSubview:_stack];
   [NSLayoutConstraint activateConstraints:@[
-    [_stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:8],
-    [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-28],
+    [_stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:12],
+    [_stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-36],
     [_stack.leadingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.leadingAnchor constant:16],
     [_stack.trailingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.trailingAnchor constant:-16],
   ]];
@@ -118,13 +125,14 @@
   [self buildDashboard];
   for (NSString *n in @[ LBSiteDataDidChange, LBSyncDidChange ])
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestUpdate) name:n object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestUpdate) name:LBAuthSessionDidChangeNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestUpdate) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
   for (NSString *n in @[ UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification ])
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive) name:n object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:) name:UIApplicationWillResignActiveNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:) name:UISceneWillDeactivateNotification object:nil];
   [self requestUpdate];
-  [LBSiteData.shared refreshAll:nil];
+  if (LBGitHub.shared.configured) [LBSiteData.shared refreshAll:nil];
 }
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
@@ -165,6 +173,7 @@
       if (!s || ![s isActiveDashboard]) return;
       [s requestUpdate];
       if (s->_scroll.dragging || s->_scroll.decelerating || s->_refreshInFlight || s->_refreshSettling) return;
+      if (!LBGitHub.shared.configured) return;
       BOOL pending = NO;
       [LBSiteData.shared deployState:nil pending:&pending];
       if (pending) [LBSiteData.shared refreshDeploy:nil];
@@ -177,12 +186,12 @@
     _pendingTick = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *timer) {
       (void)timer;
       LBDashboardViewController *s = w;
-      if (!s || ![s isActiveDashboard] || s->_scroll.tracking || s->_scroll.dragging ||
+      if (!s || ![s isActiveDashboard] || !LBGitHub.shared.configured || s->_scroll.tracking || s->_scroll.dragging ||
           s->_scroll.decelerating || s->_refreshInFlight || s->_refreshSettling) return;
       if ([LBSiteData.shared wantsFastDeployChecks]) [LBSiteData.shared monitorDeploy];
     }];
   }
-  [LBSiteData.shared refreshDeployOnActivation];
+  if (LBGitHub.shared.configured) [LBSiteData.shared refreshDeployOnActivation];
   [self requestUpdate];
 }
 - (void)resignedActive:(NSNotification *)note {
@@ -197,6 +206,11 @@
 - (void)pull:(UIRefreshControl *)rc {
   (void)rc;
   if (_refreshInFlight) return;
+  if (!LBGitHub.shared.configured) {
+    _refreshNeedsEnding = YES;
+    [self requestUpdate];
+    return;
+  }
   _refreshInFlight = YES;
   [LBSync.shared refresh:nil];
   __weak typeof(self) w = self;
@@ -512,17 +526,31 @@
   UIStackView *hero = [[UIStackView alloc] initWithArrangedSubviews:@[ _prompt, _name, _subtitle, chipRow ]];
   hero.axis = UILayoutConstraintAxisVertical; hero.spacing = 4;
   [hero setCustomSpacing:12 afterView:_subtitle];
-  [_stack addArrangedSubview:[self card:hero tint:LBTheme.accentSoft radius:30]];
+  BOOL authed = LBGitHub.shared.configured;
+  _heroCard = [self card:hero tint:LBTheme.accentSoft radius:30];
+  _heroCard.hidden = !authed;
+  [_stack addArrangedSubview:_heroCard];
   __weak typeof(self) w = self;
-  [_stack addArrangedSubview:[self row:@[
+  UIView *notice = LBNotice(@"person.crop.circle.badge.checkmark", @"连接站长账号解锁全部能力", @"使用 GitHub 统一登录后即可发说说、回复终端留言、同步发布文章并编辑站点配置，无需手动填写任何密钥。",
+                           @"使用 GitHub 统一登录", ^{ LBStartUnifiedSignIn(w); });
+  _setupNotice = [self card:notice tint:LBTheme.accentSoft radius:28];
+  _setupNotice.hidden = authed;
+  [_stack addArrangedSubview:_setupNotice];
+  _statsRowTop = [self row:@[
     [self stat:@"doc.richtext" value:@"…" title:@"文章" detail:@"" color:LBTheme.accent action:^{ [w selectTab:@"posts"]; }],
     [self stat:@"text.bubble" value:@"…" title:@"公开说说" detail:@"" color:UIColor.systemTealColor action:^{ [w selectTab:@"memos"]; }],
-  ]]];
-  [_stack addArrangedSubview:[self row:@[
+  ]];
+  _statsRowTop.hidden = !authed;
+  [_stack addArrangedSubview:_statsRowTop];
+  _statsRowBottom = [self row:@[
     [self stat:@"apple.terminal" value:@"—" title:@"终端留言" detail:@"" color:UIColor.systemIndigoColor action:^{ [w selectTab:@"inbox"]; }],
     [self stat:@"link" value:@"—" title:@"友链" detail:@"" color:UIColor.systemPinkColor action:^{ [w selectTab:@"config"]; }],
-  ]]];
-  [_stack addArrangedSubview:[self sectionTitle:@"部署"]];
+  ]];
+  _statsRowBottom.hidden = !authed;
+  [_stack addArrangedSubview:_statsRowBottom];
+  _deployHeader = [self sectionTitle:@"部署"];
+  _deployHeader.hidden = !authed;
+  [_stack addArrangedSubview:_deployHeader];
   _commitRow = (UIStackView *)[self line:@"arrow.triangle.branch" color:LBTheme.ink title:@"最新提交" detail:@""];
   _commitMessage = [self label:@"" font:[LBTheme wenkai:13 weight:UIFontWeightRegular] color:LBTheme.muted];
   _commitMessage.numberOfLines = 2;
@@ -534,17 +562,17 @@
   UIStackView *deployStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _commitRow, _commitMessage, _headErrorRow, _buildRow, _heartbeatRow ]];
   deployStack.axis = UILayoutConstraintAxisVertical; deployStack.spacing = 10;
   _deployCard = [self card:deployStack tint:nil radius:24];
+  _deployCard.hidden = !authed;
   [_deployCard addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openCommit)]];
   [_stack addArrangedSubview:_deployCard];
-  [_stack addArrangedSubview:[self sectionTitle:@"HTTPS 证书"]];
+  _certHeader = [self sectionTitle:@"HTTPS 证书"];
+  _certHeader.hidden = !authed;
+  [_stack addArrangedSubview:_certHeader];
   _certStack = [UIStackView new];
   _certStack.axis = UILayoutConstraintAxisVertical; _certStack.spacing = 20;
-  [_stack addArrangedSubview:[self card:_certStack tint:nil radius:24]];
-  UIView *notice = LBNotice(@"key.horizontal", @"连接 GitHub 解锁更多", @"填入 GitHub 令牌后可查看文章、部署状态，并在 App 里修改站点配置。",
-                           @"去设置", ^{ [w openSettings]; });
-  _setupNotice = [self card:notice tint:LBTheme.accentSoft radius:28];
-  _setupNotice.hidden = LBGitHub.shared.configured;
-  [_stack addArrangedSubview:_setupNotice];
+  _certCard = [self card:_certStack tint:nil radius:24];
+  _certCard.hidden = !authed;
+  [_stack addArrangedSubview:_certCard];
 }
 // Certificate configuration is the only variable-length section. Reconcile it
 // only when hosts change; ordinary expiry/error notifications reuse every row.
@@ -626,7 +654,7 @@
   // Stats
   NSArray *posts = d.posts, *memos = d.memos;
   NSString *postsValue = posts ? [NSString stringWithFormat:@"%lu", (unsigned long)posts.count] : (LBGitHub.shared.configured ? @"…" : @"—");
-  NSString *postsDetail = @"需 GitHub 令牌";
+  NSString *postsDetail = @"需登录站长账号";
   if (posts.count) postsDetail = [NSString stringWithFormat:@"最近：%@", LBRelativeTime([[posts valueForKeyPath:@"@max.publishedAt"] longLongValue])];
   else if (d.errors[@"posts"]) postsDetail = d.errors[@"posts"].localizedDescription;
   else if (LBGitHub.shared.configured) postsDetail = @"加载中";
@@ -651,7 +679,7 @@
     _statCards[2].effect = effect;
   }
   [self updateStat:3 value:_friendIndexes ? [NSString stringWithFormat:@"%ld", (long)_enabledFriends] : @"—"
-             detail:_friendIndexes ? [NSString stringWithFormat:@"共 %lu 个，%ld 个展示", (unsigned long)_friendIndexes.count, (long)_enabledFriends] : @"需 GitHub 令牌"];
+             detail:_friendIndexes ? [NSString stringWithFormat:@"共 %lu 个，%ld 个展示", (unsigned long)_friendIndexes.count, (long)_enabledFriends] : @"需登录站长账号"];
 
   // Optional deployment rows remain installed, even while hidden.
   _commitRow.hidden = !d.head;
@@ -710,6 +738,20 @@
       [self updateCertificateRow:_certRows[h] icon:@"lock" color:LBTheme.muted detail:@"检查中…"];
     }
   }
+  BOOL authed = LBGitHub.shared.configured;
+  [self setText:authed
+      ? [NSString stringWithFormat:@"站点运行中 · %@", host]
+      : (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录站长账号")
+          label:_navSubtitleLabel];
+  UIColor *navTint = authed ? [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0] : LBTheme.muted;
+  if (![_navSyncIcon.tintColor isEqual:navTint]) _navSyncIcon.tintColor = navTint;
+  _heroCard.hidden = !authed;
+  _statsRowTop.hidden = !authed;
+  _statsRowBottom.hidden = !authed;
+  _deployHeader.hidden = !authed;
+  _deployCard.hidden = !authed;
+  _certHeader.hidden = !authed;
+  _certCard.hidden = !authed;
   _setupNotice.hidden = LBGitHub.shared.configured;
 }
 - (void)openCommit { LBOpenURL(self, [NSURL URLWithString:LBSiteData.shared.head[@"url"]]); }

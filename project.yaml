@@ -2,12 +2,12 @@
 name: LongBlogInbox
 display_name: longBlog
 bundle_id: com.huowenlong.longblog.inbox
-version: "2.15.19"
-build: "67"
+version: "2.16.0"
+build: "69"
 min_ios: "26.0"
 sdk: ~/.ios-sdk/iPhoneOS26.5.sdk
 sources: [src/*.m]
-frameworks: [UIKit, Foundation, CoreGraphics, CoreText, QuartzCore, Security, UserNotifications, BackgroundTasks, WebKit, ImageIO, PhotosUI, UniformTypeIdentifiers, QuickLook, AVFoundation, AVKit, CoreMedia, MediaPlayer, Symbols, Network]
+frameworks: [UIKit, Foundation, CoreGraphics, CoreText, QuartzCore, Security, UserNotifications, BackgroundTasks, WebKit, ImageIO, PhotosUI, UniformTypeIdentifiers, QuickLook, AVFoundation, AVKit, CoreMedia, MediaPlayer, Symbols, Network, AuthenticationServices]
 cflags: [-Wall, -Wextra, -Werror, -Wno-unused-parameter, -Wno-nullability-completeness]
 resources: [resources/*.png, resources/Reader, resources/Fonts]
 info:
@@ -21,6 +21,11 @@ info:
           UISceneDelegateClassName: LBSceneDelegate
   UIBackgroundModes: [fetch, audio]
   BGTaskSchedulerPermittedIdentifiers: [com.huowenlong.longblog.inbox.refresh]
+  CFBundleURLTypes:
+    - CFBundleTypeRole: Viewer
+      CFBundleURLName: com.huowenlong.longblog.inbox.auth
+      CFBundleURLSchemes:
+        - com.huowenlong.longblog.inbox.auth
   CFBundleIcons:
     CFBundlePrimaryIcon:
       CFBundleIconName: AppIcon

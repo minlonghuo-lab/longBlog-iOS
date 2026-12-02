@@ -1,4 +1,5 @@
 #import "LB.h"
+#import "LBAuth.h"
 #import "LBMdStore.h"
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -183,6 +184,13 @@ static NSString *GHBlobSHA(NSData *data) {
   for (NSUInteger i = 0; i < sizeof(digest); i++) [sha appendFormat:@"%02x", digest[i]];
   return sha;
 }
+static NSString *GHSHA256Hex(NSData *data) {
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+  NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+  for (NSUInteger i = 0; i < sizeof(digest); i++) [hex appendFormat:@"%02x", digest[i]];
+  return hex;
+}
 // Pure policy functions are also compiled by the offline fault-injection tests.
 // GH_POLICY_BEGIN
 static double GHRequestTimeout(int binary) { return binary ? 60.0 : 8.0; }
@@ -240,6 +248,8 @@ static BOOL GHReserveRetry(void) {
 @property (nonatomic, copy) NSString *frozenRepository;
 @property (nonatomic, copy) NSString *frozenToken;
 @property (nonatomic) NSUInteger credentialGeneration;
+@property (nonatomic) BOOL frozenUnifiedMode;
+@property (nonatomic) NSUInteger frozenIdentityEra;
 @property (nonatomic, strong) NSURLSession *transportSession, *binarySession;
 @property (nonatomic, copy) NSString *credentialID;
 - (NSURLSession *)sessionForBinary:(BOOL)binary;
@@ -264,8 +274,14 @@ static BOOL GHReserveRetry(void) {
 @property (nonatomic, strong) NSArray *paths;
 @property (nonatomic, strong) NSMutableArray *entries;
 @property (nonatomic, strong) NSMutableDictionary *shas;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSData *> *itemPayloads;
+@property (nonatomic, strong) NSArray<NSDictionary *> *pendingUploadItems;
+@property (nonatomic, copy) NSString *publishID;
+@property (nonatomic, copy) NSString *operationID;
 @property (nonatomic) NSUInteger index;
+@property (nonatomic) NSUInteger uploadIndex;
 - (void)next;
+- (void)startUnified;
 @end
 @implementation LBGitHub
 + (instancetype)shared {
@@ -274,10 +290,21 @@ static BOOL GHReserveRetry(void) {
 }
 - (instancetype)initWithRepository:(NSString *)repository {
   if ((self = [super init])) {
-    _frozenRepository = [repository copy]; _frozenToken = [[LBKeychain get:@"github-token"] copy] ?: @""; _credentialGeneration = GHCredentialGeneration;
-    NSString *identity = [LBKeychain get:@"github-credential-id"];
-    if (!identity.length) { identity = NSUUID.UUID.UUIDString; [LBKeychain set:identity account:@"github-credential-id"]; }
-    _credentialID = [identity copy];
+    _frozenRepository = [repository copy];
+    if (!LBAuthSession.shared.legacyFallbackEnabled && LBAuthSession.shared.signedIn) {
+      _frozenUnifiedMode = YES;
+      _frozenIdentityEra = LBAuthSession.shared.identityEra;
+      _credentialID = [LBAuthSession.shared.publishIdentityID copy] ?: @"";
+      _frozenToken = @"";
+      _credentialGeneration = GHCredentialGeneration;
+    } else {
+      _frozenUnifiedMode = NO;
+      _frozenToken = [[LBKeychain get:@"github-token"] copy] ?: @"";
+      _credentialGeneration = GHCredentialGeneration;
+      NSString *identity = [LBKeychain get:@"github-credential-id"];
+      if (!identity.length) { identity = NSUUID.UUID.UUIDString; [LBKeychain set:identity account:@"github-credential-id"]; }
+      _credentialID = [identity copy];
+    }
   } return self;
 }
 - (void)dealloc { [_transportSession invalidateAndCancel]; [_binarySession invalidateAndCancel]; }
@@ -296,12 +323,27 @@ static BOOL GHReserveRetry(void) {
   return session;
 }
 - (BOOL)identityCurrent {
-  return !self.frozenRepository || (self.credentialGeneration == GHCredentialGeneration &&
+  if (!self.frozenRepository) return YES;
+  if (self.frozenUnifiedMode) {
+    NSString *boundRepo = LBAuthSession.shared.repository ?: LBStore.repo;
+    return !LBAuthSession.shared.legacyFallbackEnabled &&
+           LBAuthSession.shared.signedIn &&
+           self.frozenIdentityEra == LBAuthSession.shared.identityEra &&
+           [self.credentialID isEqualToString:(LBAuthSession.shared.publishIdentityID ?: @"")] &&
+           [self.frozenRepository.lowercaseString isEqualToString:boundRepo.lowercaseString];
+  }
+  return (self.credentialGeneration == GHCredentialGeneration &&
     [self.frozenRepository.lowercaseString isEqual:LBStore.repo.lowercaseString] &&
     [self.frozenToken isEqual:([LBKeychain get:@"github-token"] ?: @"")] &&
     [self.credentialID isEqual:[LBKeychain get:@"github-credential-id"]]);
 }
-- (NSString *)repository { return self.frozenRepository ?: LBStore.repo; }
+- (NSString *)repository {
+  if (self.frozenRepository) return self.frozenRepository;
+  if (!LBAuthSession.shared.legacyFallbackEnabled && LBAuthSession.shared.repository.length) {
+    return LBAuthSession.shared.repository;
+  }
+  return LBStore.repo;
+}
 - (NSString *)token { return self.frozenRepository ? self.frozenToken : [LBKeychain get:@"github-token"]; }
 - (void)setToken:(NSString *)token {
   if (!self.frozenRepository) {
@@ -316,11 +358,24 @@ static BOOL GHReserveRetry(void) {
 - (BOOL)matchesPendingIdentity:(NSDictionary *)pending {
   if (!self.frozenRepository) return [[[LBGitHub alloc] initWithRepository:self.repository] matchesPendingIdentity:pending];
   NSString *identity = str(pending[@"credentialID"]);
-  return [self identityCurrent] && identity.length && [identity isEqual:self.credentialID] &&
-    [identity isEqual:[LBKeychain get:@"github-credential-id"]] &&
-    [str(pending[@"repository"]).lowercaseString isEqual:self.repository.lowercaseString];
+  if (![self identityCurrent] || !identity.length || ![str(pending[@"repository"]).lowercaseString isEqual:self.repository.lowercaseString]) {
+    return NO;
+  }
+  if (self.frozenUnifiedMode) {
+    if ([identity isEqualToString:self.credentialID]) return YES;
+    // Allow read-only recovery of pre-upgrade legacy checkpoints created on THIS device for the verified repository
+    NSString *legacyDeviceCredentialID = [LBKeychain get:@"github-credential-id"];
+    return !pending[@"publishID"] && legacyDeviceCredentialID.length > 0 && [identity isEqualToString:legacyDeviceCredentialID];
+  }
+  return [identity isEqual:self.credentialID] && [identity isEqual:[LBKeychain get:@"github-credential-id"]];
 }
-- (BOOL)configured { return self.token.length > 0; }
+- (BOOL)configured {
+  if (self.frozenRepository) {
+    return self.frozenUnifiedMode ? [LBAuthSession.shared hasCapability:@"github.publish"] : (self.frozenToken.length > 0);
+  }
+  if ([LBAuthSession.shared hasCapability:@"github.publish"]) return YES;
+  return LBAuthSession.shared.legacyFallbackEnabled && self.token.length > 0;
+}
 - (NSDictionary *)headers {
   NSMutableDictionary *h = [@{ @"Accept": @"application/vnd.github+json", @"X-GitHub-Api-Version": @"2022-11-28" } mutableCopy];
   if (self.token.length) h[@"Authorization"] = [@"Bearer " stringByAppendingString:self.token]; return h;
@@ -402,7 +457,54 @@ static BOOL GHReserveRetry(void) {
     done(text, sha, e ?: (!text ? httpErr(500, @"文件不是 UTF-8 文本") : nil));
   }];
 }
+- (void)getArticleDataAtPath:(NSString *)path head:(NSString *)head expectedSHA:(NSString *)expectedSHA done:(void (^)(NSData *, NSString *, NSError *))done {
+  if (!GHSafePath(path) || !GHSHA(head)) return done(nil, nil, httpErr(400, @"读取需要安全路径与固定提交 SHA"));
+  if (!self.frozenRepository) { [[[LBGitHub alloc] initWithRepository:self.repository] getArticleDataAtPath:path head:head expectedSHA:expectedSHA done:done]; return; }
+  if (![self identityCurrent]) return done(nil, nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+
+  if (self.frozenUnifiedMode) {
+    [LBAuthSession.shared performGatewayRaw:@"GET"
+                                       path:@"/v1/articles/file"
+                                      query:@{ @"head": head, @"path": path }
+                                       body:nil
+                                contentType:nil
+                                 idempotent:YES
+                                    timeout:60.0
+                                 completion:^(NSData *data, NSHTTPURLResponse *http, NSError *error) {
+      if (![self identityCurrent]) return done(nil, nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+      if (error) return done(nil, nil, error);
+      NSString *headerSha = [http valueForHTTPHeaderField:@"X-LongBlog-Blob-SHA"] ?: @"";
+      NSString *computedSha = data ? GHBlobSHA(data) : @"";
+      if (!data || !GHSHA(computedSha) || (headerSha.length && ![headerSha isEqualToString:computedSha]) ||
+          (expectedSHA.length && ![expectedSHA isEqualToString:computedSha])) {
+        return done(nil, nil, httpErr(500, @"网关返回的文件内容摘要校验不匹配"));
+      }
+      done(data, computedSha, nil);
+    }];
+    return;
+  }
+
+  if (GHSHA(expectedSHA)) {
+    [self getBlobData:expectedSHA done:^(NSData *d, NSError *e) {
+      done(d, e ? nil : expectedSHA, e);
+    }];
+    return;
+  }
+  [self getData:path ref:head done:done];
+}
 - (void)headCommit:(void (^)(NSDictionary *, NSError *))done {
+  if (!self.frozenRepository) { [[[LBGitHub alloc] initWithRepository:self.repository] headCommit:done]; return; }
+  if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+  if (self.frozenUnifiedMode) {
+    [LBAuthSession.shared performGatewayJSON:@"GET" path:@"/v1/site/head" query:nil body:nil idempotent:YES completion:^(NSDictionary *headResp, NSInteger st, NSError *e) {
+      (void)st;
+      if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+      if (e) return done(nil, e);
+      if (!GHSHA(headResp[@"sha"]) || !GHSHA(headResp[@"treeSHA"])) return done(nil, httpErr(500, @"提交信息异常"));
+      done(@{@"sha":headResp[@"sha"], @"treeSHA":headResp[@"treeSHA"], @"message":str(headResp[@"message"]), @"date":str(headResp[@"date"]), @"url":str(headResp[@"url"])}, nil);
+    }];
+    return;
+  }
   [self request:@"GET" suffix:@"/commits/main" body:nil done:^(NSDictionary *j, NSError *e) {
     if (e) return done(nil, e);
     NSDictionary *commit = dict(j[@"commit"]), *committer = dict(commit[@"committer"]), *tree = dict(commit[@"tree"]);
@@ -412,6 +514,25 @@ static BOOL GHReserveRetry(void) {
 }
 - (void)articleSnapshot:(void (^)(NSDictionary *, NSError *))done {
   if (!self.frozenRepository) { [[[LBGitHub alloc] initWithRepository:self.repository] articleSnapshot:done]; return; }
+  if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+  if (self.frozenUnifiedMode) {
+    [LBAuthSession.shared performGatewayJSON:@"GET" path:@"/v1/articles/snapshot" query:nil body:nil idempotent:YES completion:^(NSDictionary *j, NSInteger st, NSError *e) {
+      (void)st;
+      if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+      if (e) return done(nil, e);
+      if (!GHSHA(j[@"head"]) || !GHSHA(j[@"treeSHA"]) || ![j[@"files"] isKindOfClass:NSDictionary.class]) {
+        return done(nil, httpErr(500, @"文章快照响应格式异常"));
+      }
+      NSMutableDictionary *files = [NSMutableDictionary dictionary];
+      for (NSString *path in j[@"files"]) {
+        NSDictionary *entry = dict(j[@"files"][path]);
+        if (!entry || !GHSafePath(path) || !GHSHA(entry[@"sha"])) return done(nil, httpErr(400, @"文章快照包含不安全路径"));
+        files[path] = entry;
+      }
+      done(@{@"head":j[@"head"], @"treeSHA":j[@"treeSHA"], @"files":files}, nil);
+    }];
+    return;
+  }
   [self headCommit:^(NSDictionary *head, NSError *e) {
     if (e) return done(nil, e);
     // The recursive parameter is constant, not user input.
@@ -432,8 +553,55 @@ static BOOL GHReserveRetry(void) {
     }];
   }];
 }
+- (void)confirmPending:(NSDictionary *)pending done:(void (^)(NSDictionary *, NSError *))done {
+  if (!self.frozenRepository) { [[[LBGitHub alloc] initWithRepository:self.repository] confirmPending:pending done:done]; return; }
+  if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+  NSString *commit = str(pending[@"commit"]), *base = str(pending[@"base"]);
+  if (!GHSHA(commit) || !GHSHA(base)) return done(nil, httpErr(400, @"无效恢复提交 SHA"));
+
+  if (self.frozenUnifiedMode) {
+    NSString *pubId = str(pending[@"publishID"]);
+    if (pubId.length) {
+      NSString *enc = [pubId stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+      [LBAuthSession.shared performGatewayJSON:@"GET" path:[@"/v1/publishes/" stringByAppendingString:enc ?: pubId] query:nil body:nil idempotent:YES completion:^(NSDictionary *j, NSInteger st, NSError *e) {
+        (void)st;
+        if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+        if (e) return done(nil, (e.code == 401 || e.code == 403 || e.code == 5031 || e.code == -999) ? e : httpErr(-2, @"提交结果仍未知；已保留恢复记录，请稍后核对"));
+        NSString *status = str(j[@"status"]);
+        NSString *head = str(j[@"head"]);
+        if ([status isEqualToString:@"applied"]) return done(@{@"state": @"applied", @"head": head}, nil);
+        if ([status isEqualToString:@"conflict"]) return done(@{@"state": @"conflict", @"head": head}, nil);
+        done(@{@"state": @"unchanged", @"head": head}, nil);
+      }];
+      return;
+    }
+    // Pre-upgrade legacy checkpoint: read-only ancestry verification via /v1/publishes/verify-legacy
+    [LBAuthSession.shared performGatewayJSON:@"POST"
+                                        path:@"/v1/publishes/verify-legacy"
+                                       query:nil
+                                        body:@{ @"base_head": base, @"target_commit": commit, @"repository": self.repository }
+                                  idempotent:YES
+                                  completion:^(NSDictionary *j, NSInteger st, NSError *e) {
+      (void)st;
+      if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+      if (e) return done(nil, (e.code == 401 || e.code == 403 || e.code == 5031 || e.code == -999) ? e : httpErr(-2, @"提交结果仍未知；已保留恢复记录，请稍后核对"));
+      NSString *state = str(j[@"state"]);
+      NSString *head = str(j[@"head"]);
+      if ([state isEqualToString:@"applied"]) return done(@{@"state": @"applied", @"head": head}, nil);
+      if ([state isEqualToString:@"conflict"]) return done(@{@"state": @"conflict", @"head": head}, nil);
+      done(@{@"state": @"unchanged", @"head": head}, nil);
+    }];
+    return;
+  }
+
+  [self confirmCommit:commit base:base done:done];
+}
 - (void)confirmCommit:(NSString *)commit base:(NSString *)base done:(void (^)(NSDictionary *, NSError *))done {
   if (!self.frozenRepository) { [[[LBGitHub alloc] initWithRepository:self.repository] confirmCommit:commit base:base done:done]; return; }
+  if (self.frozenUnifiedMode) {
+    [self confirmPending:@{ @"commit": commit ?: @"", @"base": base ?: @"" } done:done];
+    return;
+  }
   if (!GHSHA(commit) || !GHSHA(base)) return done(nil, httpErr(400, @"无效恢复提交 SHA"));
   [self request:@"GET" suffix:@"/git/ref/heads/main" body:nil done:^(NSDictionary *ref, NSError *error) {
     if (error) return done(nil, (error.code == -999 || error.code == 401 || error.code == 403) ? error : httpErr(-2, @"提交结果仍未知；已保留恢复记录，请稍后核对"));
@@ -466,7 +634,84 @@ static BOOL GHReserveRetry(void) {
   for (NSString *path in task.paths) {
     if (!GHSafePath(path) || (![path hasPrefix:@"content/posts/"] && ![path hasPrefix:@"public/assets/"]) || (![changes[path] isKindOfClass:NSData.class] && changes[path] != NSNull.null)) return done(nil, httpErr(400, @"提交路径或数据不安全"));
   }
+  if (task.github.frozenUnifiedMode) {
+    [task startUnified];
+    return;
+  }
   [task next];
+}
+- (void)publishSiteConfigChanges:(NSDictionary *)changes baseHead:(NSString *)baseHead baseBlob:(NSString *)baseBlob message:(NSString *)message done:(void (^)(NSString *, NSError *))done {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self publishSiteConfigChanges:changes baseHead:baseHead baseBlob:baseBlob message:message done:done]; });
+    return;
+  }
+  if (!self.frozenRepository) {
+    [[[LBGitHub alloc] initWithRepository:self.repository] publishSiteConfigChanges:changes baseHead:baseHead baseBlob:baseBlob message:message done:done];
+    return;
+  }
+  if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+  if (!GHSHA(baseHead) || !GHSHA(baseBlob)) return done(nil, httpErr(400, @"缺少有效的站点配置基线 SHA"));
+  if (!self.frozenUnifiedMode) return done(nil, httpErr(400, @"当前处于旧版独立令牌模式"));
+
+  NSString *opId = [NSString stringWithFormat:@"cfg_%@", [NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""].lowercaseString];
+  NSDictionary *createBody = @{
+    @"operation_id": opId,
+    @"kind": @"config",
+    @"base_head": baseHead,
+    @"base_blob": baseBlob,
+    @"message": message.length ? message : @"chore: 通过站长 App 更新站点配置",
+    @"changes": changes ?: @{},
+  };
+  [LBAuthSession.shared performGatewayJSON:@"POST" path:@"/v1/publishes" query:nil body:createBody idempotent:YES completion:^(NSDictionary *created, NSInteger st1, NSError *e1) {
+    (void)st1;
+    if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+    if (e1) return done(nil, e1);
+    NSString *publishId = str(created[@"publish_id"]);
+    if (!publishId.length) return done(nil, httpErr(500, @"网关未返回配置发布事务 ID"));
+    NSString *encPub = [publishId stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet] ?: publishId;
+
+    [LBAuthSession.shared performGatewayJSON:@"POST"
+                                        path:[NSString stringWithFormat:@"/v1/publishes/%@/prepare", encPub]
+                                       query:nil
+                                        body:@{}
+                                  idempotent:YES
+                                  completion:^(NSDictionary *prep, NSInteger st2, NSError *e2) {
+      (void)st2;
+      if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+      if (e2) return done(nil, e2);
+      NSString *targetCommit = str(prep[@"target_commit"]);
+      if (!GHSHA(targetCommit)) return done(nil, httpErr(500, @"网关未返回有效目标提交 SHA"));
+
+      NSData *emptyJSON = [NSJSONSerialization dataWithJSONObject:@{} options:0 error:nil];
+      [LBAuthSession.shared performGatewayRaw:@"POST"
+                                         path:[NSString stringWithFormat:@"/v1/publishes/%@/apply", encPub]
+                                        query:nil
+                                         body:emptyJSON
+                                  contentType:@"application/json"
+                                   idempotent:NO
+                                      timeout:30.0
+                                   completion:^(NSData *applyData, NSHTTPURLResponse *http, NSError *applyErr) {
+        if (![self identityCurrent]) return done(nil, httpErr(-999, @"站长账号或仓库已变更，操作已停止"));
+        NSInteger status = http.statusCode;
+        NSDictionary *applyJSON = applyData.length ? dict([NSJSONSerialization JSONObjectWithData:applyData options:0 error:nil]) : nil;
+        if (!applyErr && status == 200 && [str(applyJSON[@"status"]) isEqualToString:@"applied"]) {
+          return done(targetCommit, nil);
+        }
+        if (!applyErr && status == 202) {
+          return done(nil, httpErr(-2, @"配置提交结果暂未确认，请稍后刷新查看远端状态，切勿重复提交"));
+        }
+        if (applyErr && (status == 401 || status == 403 || status == 409 || status == 422 || applyErr.code == 5031 || applyErr.code == 5032 || applyErr.code == -999)) {
+          return done(nil, applyErr);
+        }
+        [self confirmPending:@{ @"commit": targetCommit, @"base": baseHead, @"publishID": publishId } done:^(NSDictionary *conf, NSError *ce) {
+          if (ce) return done(nil, ce);
+          if ([conf[@"state"] isEqualToString:@"applied"]) return done(targetCommit, nil);
+          if ([conf[@"state"] isEqualToString:@"conflict"]) return done(nil, httpErr(409, @"远端分支已变化且未包含本次配置修改；请重新刷新后再试"));
+          done(nil, httpErr(-2, @"分支尚未显示本次配置提交，结果仍未知；请稍后刷新确认"));
+        }];
+      }];
+    }];
+  }];
 }
 - (void)putFile:(NSString *)path text:(NSString *)text sha:(NSString *)sha message:(NSString *)message done:(void (^)(NSString *, NSError *))done {
   NSMutableDictionary *body = [@{@"message":message ?: @"update file", @"branch":@"main", @"content":[[text dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0]} mutableCopy];
@@ -520,6 +765,154 @@ static BOOL GHReserveRetry(void) {
 @end
 @implementation LBGitCommitTask
 - (void)finish:(NSDictionary *)result error:(NSError *)error { void (^callback)(NSDictionary *, NSError *) = self.done; self.done = nil; self.prepared = nil; if (callback) callback(result, error); }
+- (void)startUnified {
+  if (![self.github identityCurrent]) return [self finish:nil error:httpErr(-999, @"站长账号或仓库已变更，操作已停止")];
+  self.operationID = [NSString stringWithFormat:@"ios_%@", [NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""].lowercaseString];
+  self.itemPayloads = [NSMutableDictionary dictionary];
+  NSDictionary *snapFiles = dict(self.snapshot[@"files"]) ?: @{};
+  NSMutableArray *items = [NSMutableArray arrayWithCapacity:self.paths.count];
+  for (NSUInteger idx = 0; idx < self.paths.count; idx++) {
+    NSString *path = self.paths[idx];
+    NSString *itemId = [NSString stringWithFormat:@"item_%lu", (unsigned long)idx];
+    NSDictionary *snapEntry = dict(snapFiles[path]);
+    NSString *oldSha = str(snapEntry[@"sha"]);
+    id expectedOld = GHSHA(oldSha) ? oldSha : NSNull.null;
+    id val = self.changes[path];
+    if (val == NSNull.null) {
+      [items addObject:@{
+        @"item_id": itemId,
+        @"path": path,
+        @"action": @"delete",
+        @"expected_old_blob": expectedOld,
+      }];
+    } else {
+      NSData *data = (NSData *)val;
+      self.shas[path] = GHBlobSHA(data);
+      self.itemPayloads[itemId] = data;
+      [items addObject:@{
+        @"item_id": itemId,
+        @"path": path,
+        @"action": @"upsert",
+        @"expected_old_blob": expectedOld,
+        @"size": @(data.length),
+        @"sha256": GHSHA256Hex(data),
+      }];
+    }
+  }
+  NSDictionary *body = @{
+    @"operation_id": self.operationID,
+    @"kind": @"articles",
+    @"base_head": self.snapshot[@"head"],
+    @"message": self.message ?: @"content: 更新博客文章",
+    @"items": items,
+  };
+  [LBAuthSession.shared performGatewayJSON:@"POST" path:@"/v1/publishes" query:nil body:body idempotent:YES completion:^(NSDictionary *created, NSInteger st, NSError *e) {
+    (void)st;
+    if (![self.github identityCurrent]) return [self finish:nil error:httpErr(-999, @"站长账号或仓库已变更，操作已停止")];
+    if (e) return [self finish:nil error:e];
+    NSString *pubId = str(created[@"publish_id"]);
+    if (!pubId.length) return [self finish:nil error:httpErr(500, @"网关未返回发布事务 ID")];
+    self.publishID = pubId;
+    self.pendingUploadItems = [created[@"pending_items"] isKindOfClass:NSArray.class] ? created[@"pending_items"] : @[];
+    self.uploadIndex = 0;
+    [self uploadNextUnifiedItem];
+  }];
+}
+- (void)uploadNextUnifiedItem {
+  if (![self.github identityCurrent]) return [self finish:nil error:httpErr(-999, @"站长账号或仓库已变更，操作已停止")];
+  if (self.uploadIndex < self.pendingUploadItems.count) {
+    NSDictionary *item = dict(self.pendingUploadItems[self.uploadIndex++]);
+    NSString *itemId = str(item[@"item_id"]);
+    NSString *path = str(item[@"path"]);
+    NSData *payload = self.itemPayloads[itemId];
+    if (!itemId.length || !payload) return [self finish:nil error:httpErr(500, @"待上传清单项异常")];
+    NSString *encPub = [self.publishID stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet] ?: self.publishID;
+    NSString *encItem = [itemId stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet] ?: itemId;
+    [LBAuthSession.shared performGatewayRaw:@"PUT"
+                                       path:[NSString stringWithFormat:@"/v1/publishes/%@/files/%@", encPub, encItem]
+                                      query:nil
+                                       body:payload
+                                contentType:@"application/octet-stream"
+                                 idempotent:YES
+                                    timeout:90.0
+                                 completion:^(NSData *respData, NSHTTPURLResponse *http, NSError *err) {
+      (void)http;
+      if (![self.github identityCurrent]) return [self finish:nil error:httpErr(-999, @"站长账号或仓库已变更，操作已停止")];
+      if (err) return [self finish:nil error:err];
+      NSDictionary *j = respData.length ? dict([NSJSONSerialization JSONObjectWithData:respData options:0 error:nil]) : nil;
+      NSString *blobSha = str(j[@"blob_sha"]);
+      if (!GHSHA(blobSha) || ![blobSha isEqualToString:GHBlobSHA(payload)]) {
+        return [self finish:nil error:httpErr(500, @"网关上传 Blob 摘要校验不匹配")];
+      }
+      if (path.length) self.shas[path] = blobSha;
+      [self uploadNextUnifiedItem];
+    }];
+    return;
+  }
+  [self prepareAndApplyUnified];
+}
+- (void)prepareAndApplyUnified {
+  NSString *encPub = [self.publishID stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet] ?: self.publishID;
+  [LBAuthSession.shared performGatewayJSON:@"POST"
+                                      path:[NSString stringWithFormat:@"/v1/publishes/%@/prepare", encPub]
+                                     query:nil
+                                      body:@{}
+                                idempotent:YES
+                                completion:^(NSDictionary *prep, NSInteger st, NSError *e) {
+    (void)st;
+    if (![self.github identityCurrent]) return [self finish:nil error:httpErr(-999, @"站长账号或仓库已变更，操作已停止")];
+    if (e) return [self finish:nil error:e];
+    NSString *targetCommit = str(prep[@"target_commit"]);
+    NSDictionary *serverShas = dict(prep[@"shas"]) ?: @{};
+    if (!GHSHA(targetCommit)) return [self finish:nil error:httpErr(500, @"网关未返回有效的目标提交 SHA")];
+    for (NSString *p in self.shas) {
+      if (![str(serverShas[p]) isEqualToString:self.shas[p]]) {
+        return [self finish:nil error:httpErr(500, @"网关生成的目标提交文件摘要与本地不一致")];
+      }
+    }
+    NSDictionary *pending = @{
+      @"repository": self.github.repository.lowercaseString,
+      @"credentialID": self.github.credentialID,
+      @"base": self.snapshot[@"head"],
+      @"commit": targetCommit,
+      @"shas": [self.shas copy],
+      @"publishID": self.publishID,
+      @"operationID": self.operationID,
+    };
+    NSError *checkpointError = nil;
+    if (self.prepared && !self.prepared(pending, &checkpointError)) {
+      return [self finish:nil error:checkpointError ?: httpErr(-2, @"未能保存提交恢复记录，尚未更新分支")];
+    }
+    NSData *emptyJSON = [NSJSONSerialization dataWithJSONObject:@{} options:0 error:nil];
+    [LBAuthSession.shared performGatewayRaw:@"POST"
+                                       path:[NSString stringWithFormat:@"/v1/publishes/%@/apply", encPub]
+                                      query:nil
+                                       body:emptyJSON
+                                contentType:@"application/json"
+                                 idempotent:NO
+                                    timeout:35.0
+                                 completion:^(NSData *applyData, NSHTTPURLResponse *http, NSError *applyErr) {
+      if (![self.github identityCurrent]) return [self finish:nil error:httpErr(-999, @"站长账号或仓库已变更，操作已停止")];
+      NSInteger status = http.statusCode;
+      NSDictionary *applyJSON = applyData.length ? dict([NSJSONSerialization JSONObjectWithData:applyData options:0 error:nil]) : nil;
+      if (!applyErr && status == 200 && [str(applyJSON[@"status"]) isEqualToString:@"applied"]) {
+        return [self finish:@{ @"commit": targetCommit, @"shas": self.shas } error:nil];
+      }
+      if (!applyErr && status == 202) {
+        return [self finish:nil error:httpErr(-2, @"分支尚未显示本次提交，结果仍未知；已保留恢复记录")];
+      }
+      if (applyErr && (status == 401 || status == 403 || status == 409 || status == 422 || applyErr.code == 5031 || applyErr.code == 5032 || applyErr.code == -999)) {
+        return [self finish:nil error:applyErr];
+      }
+      [self.github confirmPending:pending done:^(NSDictionary *confirmation, NSError *confirmErr) {
+        if (confirmErr) return [self finish:nil error:confirmErr];
+        if ([confirmation[@"state"] isEqual:@"applied"]) return [self finish:@{ @"commit": targetCommit, @"shas": self.shas } error:nil];
+        if ([confirmation[@"state"] isEqual:@"conflict"]) return [self finish:nil error:httpErr(409, @"远端分支已变化且未包含本次提交；请核对冲突")];
+        [self finish:nil error:httpErr(-2, @"分支尚未显示本次提交，结果仍未知；已保留恢复记录")];
+      }];
+    }];
+  }];
+}
 - (void)next {
   if (self.index < self.paths.count) {
     NSString *path = self.paths[self.index++]; id data = self.changes[path];
@@ -590,7 +983,7 @@ static BOOL GHReserveRetry(void) {
 }
 - (void)resetConnection {
   _generation++;
-  _posts = nil; _memos = nil; _memosVersion = nil; _envText = nil; _envSha = nil;
+  _posts = nil; _memos = nil; _memosVersion = nil; _envText = nil; _envSha = nil; _envHead = nil;
   _head = nil; _build = nil; _pendingCommit = nil; _pendingSince = nil;
   _headAtMilliseconds = 0; _builtAtMilliseconds = 0;
   [_errors removeAllObjects]; [_certs removeAllObjects];
@@ -667,10 +1060,32 @@ static long long msFromDateString(NSString *s) {
 
 - (void)refreshEnv:(void (^)(void))done {
   NSUInteger generation = _generation;
+  if ([LBAuthSession.shared hasCapability:@"github.publish"]) {
+    [LBAuthSession.shared performGatewayJSON:@"GET" path:@"/v1/site/config" query:nil body:nil idempotent:YES completion:^(NSDictionary *j, NSInteger st, NSError *e) {
+      (void)st;
+      if (generation != self->_generation) { if (done) done(); return; }
+      if (!e) {
+        NSString *head = str(j[@"head"]);
+        NSString *baseBlob = str(j[@"base_blob"]);
+        NSString *pubText = [j[@"public_text"] isKindOfClass:NSString.class] ? j[@"public_text"] : nil;
+        if (!GHSHA(head) || !GHSHA(baseBlob) || !pubText) {
+          e = httpErr(500, @"网关返回的站点配置格式异常");
+        } else {
+          self->_envText = pubText;
+          self->_envSha = baseBlob;
+          self->_envHead = head;
+        }
+      }
+      [self set:@"env" error:e];
+      [self changed];
+      if (done) done();
+    }];
+    return;
+  }
   [LBGitHub.shared getFile:@".env" done:^(NSString *text, NSString *sha, NSError *e) {
     if (generation != self->_generation) { if (done) done(); return; }
     [self set:@"env" error:e];
-    if (!e) { self->_envText = text; self->_envSha = sha; }
+    if (!e) { self->_envText = text; self->_envSha = sha; self->_envHead = nil; }
     [self changed];
     if (done) done();
   }];
@@ -678,6 +1093,7 @@ static long long msFromDateString(NSString *s) {
 - (void)didCommitEnv:(NSString *)text commit:(NSString *)commitSha {
   _envText = text;
   _envSha = nil; // must re-read the new blob sha before the next edit
+  _envHead = nil;
   _pendingCommit = commitSha;
   _pendingSince = [NSDate date];
   [self refreshEnv:nil];
@@ -723,11 +1139,11 @@ static long long msFromDateString(NSString *s) {
   _deployInFlight = YES;
   _deployAttemptAt = [NSDate date];
   NSUInteger generation = _generation;
-  NSString *site = [LBStore.siteURL copy], *repo = [LBStore.repo copy];
+  NSString *site = [LBStore.siteURL copy], *repo = [LBGitHub.shared.repository copy];
   NSArray<NSString *> *hosts = [LBStore.certHosts copy];
   BOOL (^current)(void) = ^BOOL {
     return generation == self->_generation && [site isEqualToString:LBStore.siteURL] &&
-      [repo isEqualToString:LBStore.repo] && [hosts isEqualToArray:LBStore.certHosts];
+      [repo isEqualToString:LBGitHub.shared.repository] && [hosts isEqualToArray:LBStore.certHosts];
   };
   dispatch_group_t g = dispatch_group_create();
   if (LBGitHub.shared.configured) {
@@ -812,7 +1228,7 @@ static long long msFromDateString(NSString *s) {
     NSTimeInterval since = NSDate.date.timeIntervalSince1970 - (_pendingSince && [_pendingCommit isEqualToString:head] ? _pendingSince.timeIntervalSince1970 : headAt / 1000.0);
     if (since > 20 * 60) { text = @"最新提交 20 分钟仍未上线，请检查 EdgeOne 构建"; c = UIColor.systemRedColor; waiting = NO; }
     else { text = @"等待 EdgeOne 构建部署…"; c = UIColor.systemOrangeColor; }
-  } else { text = @"已部署（未连接 GitHub，无法比对提交）"; }
+  } else { text = @"已部署（未登录站长账号，无法比对提交）"; }
   if (_errors[@"build"] || _errors[@"head"]) {
     text = [text stringByAppendingString:@" · 复核失败（保留上次结果）"];
     c = UIColor.systemOrangeColor;

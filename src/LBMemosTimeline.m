@@ -1,5 +1,6 @@
 #import "LBCardZoom.h"
 #import "LBLayout.h"
+#import "LBAuth.h"
 #import "LBMemos.h"
 #import "LBMemosOutbox.h"
 #import "LBMemosCache.h"
@@ -33,7 +34,10 @@
   UIImageView *_navSyncIcon;
   NSString *_navSyncSymbol;
   UILabel *_navSubtitleLabel;
+  UIBarButtonItem *_composeItem;
   UIBarButtonItem *_filterItem;
+  UISearchController *_searchController;
+  BOOL _lastMenuConfigured;
   BOOL _swipeActive; // swipe actions open/closing: reloadData would tear the row
   BOOL _checkingCloud;
   NSCache<NSString *, UIImage *> *_thumbnails;
@@ -61,7 +65,8 @@
   UIRefreshControl *rc = [UIRefreshControl new]; [rc addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged]; _table.refreshControl = rc;
 
   // Header Title View with Animated SF Symbol Micro-icon (Matching Articles Tab)
-  _navHeaderView = [UIView new];
+  _navHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 220, 42)];
+  _navHeaderView.translatesAutoresizingMaskIntoConstraints = NO;
   _navTitleLabel = [UILabel new];
   _navTitleLabel.text = [_state isEqual:@"NORMAL"] ? @"说说" : @"说说归档";
   _navTitleLabel.font = [LBTheme rounded:18 weight:UIFontWeightBold];
@@ -90,8 +95,9 @@
   navStack.translatesAutoresizingMaskIntoConstraints = NO;
   [_navHeaderView addSubview:navStack];
   [NSLayoutConstraint activateConstraints:@[
-    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor],
-    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor],
+    [_navHeaderView.heightAnchor constraintGreaterThanOrEqualToConstant:40],
+    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor constant:2],
+    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor constant:-2],
     [navStack.leadingAnchor constraintEqualToAnchor:_navHeaderView.leadingAnchor],
     [navStack.trailingAnchor constraintEqualToAnchor:_navHeaderView.trailingAnchor]
   ]];
@@ -100,24 +106,42 @@
   UISearchController *search = [[UISearchController alloc] initWithSearchResultsController:nil];
   search.searchResultsUpdater = self; search.delegate = self; search.obscuresBackgroundDuringPresentation = NO; search.hidesNavigationBarDuringPresentation = NO;
   search.searchBar.placeholder = @"搜索说说…";
+  _searchController = search;
   self.navigationItem.searchController = search; self.navigationItem.hidesSearchBarWhenScrolling = NO;
+  if (!LBMemosClient.shared.configured) self.navigationItem.searchController = nil;
   self.navigationItem.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
   self.navigationItem.searchBarPlacementAllowsToolbarIntegration = NO;
+  _lastMenuConfigured = LBMemosClient.shared.configured;
   UIBarButtonItem *compose = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.pencil"] style:UIBarButtonItemStyleProminent target:self action:@selector(compose)];
   compose.accessibilityLabel = @"新建说说";
+  _composeItem = compose;
   _filterItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease"] menu:[self filters]];
   _filterItem.accessibilityLabel = @"筛选与连接菜单";
-  self.navigationItem.rightBarButtonItems = @[ compose, _filterItem ];
+  self.navigationItem.rightBarButtonItems = LBMemosClient.shared.configured ? @[ _composeItem, _filterItem ] : @[ _filterItem ];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed:) name:LBMemosDidChange object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authChanged:) name:LBAuthSessionDidChangeNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cacheChanged:) name:LBMemosCacheDidChange object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outboxChanged:) name:LBMemoOutboxDidChangeNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outboxProgress:) name:LBMemoOutboxProgressNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:) name:UIApplicationWillResignActiveNotification object:nil];
 }
+- (void)authChanged:(NSNotification *)note {
+  if (!LBMemosClient.shared.configured) {
+    _rows = @[]; _display = @[]; _outboxJobs = @[]; _filteredRows = nil; _hasLocalSeed = NO; _error = nil;
+    if ([_state isEqual:@"NORMAL"] && self.navigationController.viewControllers.count > 1) {
+      [self.navigationController popToRootViewControllerAnimated:NO];
+    }
+  }
+  [self changed:note];
+  if (_visible && LBMemosClient.shared.configured && !_loading) [self refresh];
+}
 - (UIMenu *)filters {
   __weak typeof(self) weakSelf = self;
-  UIAction *connection = [UIAction actionWithTitle:@"Memos连接与令牌…" image:[UIImage systemImageNamed:@"key.horizontal"] identifier:nil handler:^(UIAction *a) { LBMemosPresentConnection(weakSelf); }];
+  UIAction *connection = [UIAction actionWithTitle:@"账号与连接设置…" image:[UIImage systemImageNamed:@"person.crop.circle"] identifier:nil handler:^(UIAction *a) { LBMemosPresentConnection(weakSelf); }];
+  if (!LBMemosClient.shared.configured) {
+    return [UIMenu menuWithChildren:@[ connection ]];
+  }
   UIAction *tags = [UIAction actionWithTitle:@"按标签筛选…" image:[UIImage systemImageNamed:@"number"] identifier:nil handler:^(UIAction *a) { [weakSelf pickTag]; }];
   if (_tag.length) {
     tags.state = UIMenuElementStateOn;
@@ -192,6 +216,12 @@
 - (void)becameActive:(NSNotification *)note { (void)note; if (_visible) { [self startSyncTimer]; if (!_loading && !LBMemosClient.shared.authenticationRequired) [self checkCloudChangesAndSyncIfNeeded]; } }
 - (void)resignedActive:(NSNotification *)note { (void)note; [_syncTimer invalidate]; _syncTimer = nil; }
 - (void)loadCachedRows {
+  if (!LBMemosClient.shared.configured) {
+    _rows = @[];
+    _hasLocalSeed = NO;
+    [self render];
+    return;
+  }
   // Cache access may resolve a previous exact-credential binding for offline
   // reading; it never sets the client's verified user or enables writes.
   NSArray *cached = [LBMemosClient.shared cachedState:_state];
@@ -296,6 +326,17 @@
   _needsRender = YES;
   if (!_visible || _searchDismissing || _swipeActive || _table.dragging || _table.decelerating) return;
   _needsRender = NO;
+  BOOL configured = LBMemosClient.shared.configured;
+  if (!configured && _rows.count) _rows = @[];
+  UISearchController *targetSearch = configured ? _searchController : nil;
+  if (self.navigationItem.searchController != targetSearch) {
+    if (!configured && _searchController.isActive) _searchController.active = NO;
+    self.navigationItem.searchController = targetSearch;
+  }
+  NSArray<UIBarButtonItem *> *barItems = configured ? @[ _composeItem, _filterItem ] : @[ _filterItem ];
+  if (![self.navigationItem.rightBarButtonItems isEqualToArray:barItems]) {
+    self.navigationItem.rightBarButtonItems = barItems;
+  }
   // Resource progress does not change the immutable rows/query/tag inputs.
   // Refilter only when one changes; retain all records for counts and writes.
   if (_filteredRows != _rows || ![_filteredQuery isEqualToString:_query] || ![_filteredTag isEqualToString:_tag]) {
@@ -312,23 +353,24 @@
   NSUInteger archived = [_state isEqual:@"ARCHIVED"] ? _rows.count : _otherStateCount.unsignedIntegerValue;
   NSString *counts = _otherStateCount ? [NSString stringWithFormat:@"共 %lu 条", (unsigned long)(normal+archived)] : [NSString stringWithFormat:@"共 %lu 条", (unsigned long)_rows.count];
   if (_query.length || _tag.length) counts = [NSString stringWithFormat:@"%lu 条匹配", (unsigned long)_display.count];
-  NSString *status = !LBMemosClient.shared.configured ? @"未连接" : _loading ? @"正在同步说说…" : _error ? @"未联网" : counts;
+  NSString *status = !configured ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录") : _loading ? @"正在同步说说…" : _error ? @"未联网" : counts;
   if (_display.count && _loading) status = [counts stringByAppendingString:@" · 同步中"];
   self.navigationItem.subtitle = nil;
   _navSubtitleLabel.text = status;
-  if (!_lastMenuTag || ![_lastMenuTag isEqualToString:_tag ?: @""]) {
+  if (!_lastMenuTag || ![_lastMenuTag isEqualToString:_tag ?: @""] || _lastMenuConfigured != configured) {
     _lastMenuTag = [_tag ?: @"" copy];
+    _lastMenuConfigured = configured;
     _filterItem.menu = [self filters];
   }
 
-  BOOL busy = _loading;
+  BOOL busy = configured && _loading;
   NSString *symbol = busy ? @"arrow.triangle.2.circlepath"
-      : (_error ? @"exclamationmark.circle"
-      : (!LBMemosClient.shared.configured ? @"key.horizontal"
+      : (_error && configured ? @"exclamationmark.circle"
+      : (!configured ? @"key.horizontal"
       : (_rows.count ? @"checkmark.circle" : @"text.bubble")));
   _navSyncIcon.tintColor = busy ? LBTheme.accent
-      : (_error ? UIColor.systemRedColor
-      : (!LBMemosClient.shared.configured ? LBTheme.muted
+      : (_error && configured ? UIColor.systemRedColor
+      : (!configured ? LBTheme.muted
       : (_rows.count ? [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0] : LBTheme.muted)));
   if (![_navSyncSymbol isEqualToString:symbol]) {
     BOOL first = _navSyncSymbol == nil;
@@ -339,11 +381,11 @@
     if (busy) {
       [_navSyncIcon addSymbolEffect:[NSSymbolRotateEffect rotateClockwiseEffect]
           options:[NSSymbolEffectOptions optionsWithRepeatBehavior:[NSSymbolEffectOptionsRepeatBehavior behaviorContinuous]]];
-    } else if (!first && !_error && LBMemosClient.shared.configured && _rows.count) {
+    } else if (!first && !_error && configured && _rows.count) {
       [_navSyncIcon addSymbolEffect:[NSSymbolBounceEffect effect] options:[NSSymbolEffectOptions optionsWithNonRepeating]];
     }
   }
-  BOOL showOutbox = [_state isEqualToString:@"NORMAL"] && !_query.length && !_tag.length;
+  BOOL showOutbox = configured && [_state isEqualToString:@"NORMAL"] && !_query.length && !_tag.length;
   _outboxJobs = showOutbox ? [LBMemoOutboxManager.shared jobsForCurrentAccount] : @[];
   NSMutableArray<NSString *> *outboxSig = [NSMutableArray arrayWithCapacity:_outboxJobs.count];
   for (LBMemoOutboxJob *j in _outboxJobs) {
@@ -351,10 +393,11 @@
   }
   if (!_display.count && !_outboxJobs.count) {
     __weak typeof(self) weakSelf = self;
-    BOOL configured = LBMemosClient.shared.configured;
-    _table.backgroundView = LBNotice(configured ? @"text.bubble" : @"key.horizontal", !configured ? @"连接Memos开始管理" : _loading ? @"正在读取…" : _error ? @"读取失败" : @"没有匹配的说说",
-      !configured ? @"直连Workers，管理本人公开、登录可见及私密说说。" : _error ? _error.localizedDescription : @"新建默认仅自己可见；归档与永久删除是不同操作。",
-      !configured ? @"连接Memos" : _error ? @"重试" : nil, !configured ? ^{ LBMemosPresentConnection(weakSelf); } : _error ? ^{ [weakSelf refresh]; } : nil);
+    BOOL reauth = LBAuthSession.shared.reauthenticationRequired;
+    _table.backgroundView = LBNotice(configured ? @"text.bubble" : @"person.crop.circle.badge.checkmark",
+      !configured ? (reauth ? @"登录已过期" : @"登录站长账号管理说说") : _loading ? @"正在读取…" : _error ? @"读取失败" : @"没有匹配的说说",
+      !configured ? (reauth ? @"当前设备的站长会话已过期或已被撤销，重新验证 GitHub 身份后即可恢复管理说说。" : @"使用 GitHub 统一登录后，即可管理本人公开、登录可见及私密说说与归档。") : _error ? _error.localizedDescription : @"新建默认仅自己可见；归档与永久删除是不同操作。",
+      !configured ? @"使用 GitHub 统一登录" : _error ? @"重试" : nil, !configured ? ^{ LBStartUnifiedSignIn(weakSelf); } : _error ? ^{ [weakSelf refresh]; } : nil);
   } else _table.backgroundView = nil;
   NSDictionary *progress = [LBMemosClient.shared cacheProgress];
   BOOL caching = [progress[@"running"] boolValue] || [progress[@"failed"] unsignedIntegerValue] > 0 || [progress[@"error"] boolValue];

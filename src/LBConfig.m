@@ -1,5 +1,6 @@
 #import "LBLayout.h"
 #import "LBNavigationController.h"
+#import "LBAuth.h"
 
 #pragma mark - Single value editor
 @interface LBValueEditor : UIViewController <UITextViewDelegate>
@@ -83,18 +84,18 @@
 
 #pragma mark - Commit review
 @interface LBReviewViewController : UIViewController
-- (instancetype)initWithOriginal:(NSString *)orig edited:(NSString *)edited sha:(NSString *)sha done:(void (^)(NSString *commit))done;
+- (instancetype)initWithOriginal:(NSString *)orig edited:(NSString *)edited sha:(NSString *)sha head:(nullable NSString *)head done:(void (^)(NSString *commit))done;
 @end
 
 @implementation LBReviewViewController {
-  NSString *_orig, *_edited, *_sha, *_repo;
+  NSString *_orig, *_edited, *_sha, *_head, *_repo;
   void (^_done)(NSString *);
   UITextField *_message;
   UIButton *_commit;
   UILabel *_status;
 }
-- (instancetype)initWithOriginal:(NSString *)o edited:(NSString *)e sha:(NSString *)sha done:(void (^)(NSString *))done {
-  if ((self = [super init])) { _orig = o; _edited = e; _sha = sha; _repo = LBStore.repo; _done = [done copy]; }
+- (instancetype)initWithOriginal:(NSString *)o edited:(NSString *)e sha:(NSString *)sha head:(NSString *)head done:(void (^)(NSString *))done {
+  if ((self = [super init])) { _orig = o; _edited = e; _sha = sha; _head = head; _repo = LBGitHub.shared.repository; _done = [done copy]; }
   return self;
 }
 /// Line diff by key: the editor only replaces/inserts/removes whole lines.
@@ -128,7 +129,7 @@
   [super viewDidLoad];
   self.view.backgroundColor = LBTheme.paper;
   self.title = @"确认提交";
-  self.navigationItem.subtitle = [NSString stringWithFormat:@"%@ · main · .env", LBStore.repo];
+  self.navigationItem.subtitle = [NSString stringWithFormat:@"%@ · main · .env", LBGitHub.shared.repository];
   self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
   UITextView *diff = [UITextView new];
   diff.editable = NO;
@@ -177,8 +178,14 @@
 }
 - (void)cancel { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)commit {
-  if (![_repo isEqualToString:LBStore.repo]) {
+  if (![_repo isEqualToString:LBGitHub.shared.repository]) {
     _status.text = @"仓库已切换，请返回并重新加载配置";
+    _status.textColor = UIColor.systemRedColor;
+    return;
+  }
+  BOOL unifiedMode = !LBAuthSession.shared.legacyFallbackEnabled;
+  if (unifiedMode && !_head.length) {
+    _status.text = @"缺少配置基线提交号，请返回下拉刷新后再提交";
     _status.textColor = UIColor.systemRedColor;
     return;
   }
@@ -192,7 +199,8 @@
   _commit.configuration = c;
   _status.text = @"提交中…";
   _status.textColor = LBTheme.ink;
-  [LBGitHub.shared putFile:@".env" text:_edited sha:_sha message:msg done:^(NSString *commit, NSError *e) {
+
+  void (^handleCommitResult)(NSString *, NSError *) = ^(NSString *commit, NSError *e) {
     self.modalInPresentation = NO;
     self.navigationItem.leftBarButtonItem.enabled = YES;
     UIButtonConfiguration *c2 = self->_commit.configuration;
@@ -208,7 +216,46 @@
     [[UINotificationFeedbackGenerator feedbackGeneratorForView:self.view] notificationOccurred:UINotificationFeedbackTypeSuccess];
     if (self->_done) self->_done(commit);
     [self dismissViewControllerAnimated:YES completion:nil];
-  }];
+  };
+
+  if (unifiedMode) {
+    LBEnvFile *origEnv = [LBEnvFile parse:_orig ?: @""];
+    LBEnvFile *editedEnv = [LBEnvFile parse:_edited ?: @""];
+    NSDictionary<NSString *, NSString *> *origValues = [origEnv values];
+    NSDictionary<NSString *, NSString *> *editedValues = [editedEnv values];
+    NSMutableDictionary<NSString *, NSString *> *setDict = [NSMutableDictionary dictionary];
+    for (NSString *key in editedValues) {
+      if (![key hasPrefix:@"PUBLIC_"]) continue;
+      NSString *after = editedValues[key];
+      NSString *before = origValues[key];
+      if (!before || ![before isEqualToString:after]) {
+        setDict[key] = after;
+      }
+    }
+    NSSet<NSNumber *> *editedFriends = [NSSet setWithArray:[editedEnv friendIndexes]];
+    NSMutableArray<NSNumber *> *removedFriends = [NSMutableArray array];
+    for (NSNumber *idx in [origEnv friendIndexes]) {
+      if (![editedFriends containsObject:idx]) {
+        [removedFriends addObject:idx];
+      }
+    }
+    NSMutableArray<NSString *> *unsetKeys = [NSMutableArray array];
+    for (NSString *key in origValues) {
+      if (![key hasPrefix:@"PUBLIC_FRIEND_"] || editedValues[key] != nil) continue;
+      BOOL covered = NO;
+      for (NSNumber *idx in removedFriends) {
+        if ([key hasPrefix:[NSString stringWithFormat:@"PUBLIC_FRIEND_%@_", idx]]) { covered = YES; break; }
+      }
+      if (!covered) [unsetKeys addObject:key];
+    }
+    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
+    if (setDict.count) changes[@"set"] = setDict;
+    if (removedFriends.count) changes[@"remove_friends"] = removedFriends;
+    if (unsetKeys.count) changes[@"unset"] = unsetKeys;
+    [LBGitHub.shared publishSiteConfigChanges:changes baseHead:_head baseBlob:_sha message:msg done:handleCommitResult];
+  } else {
+    [LBGitHub.shared putFile:@".env" text:_edited sha:_sha message:msg done:handleCommitResult];
+  }
 }
 @end
 
@@ -226,7 +273,7 @@
   __weak LBSiteConfigViewController *_owner;
   __weak LBSiteConfigViewController *_activeDetail;
   NSDictionary *_selectedSection;
-  NSString *_baseText, *_baseSha, *_baseRepo;
+  NSString *_baseText, *_baseSha, *_baseHead, *_baseRepo;
   NSArray<NSDictionary *> *_sections;
   NSDictionary *_renderKey;
   UIBarButtonItem *_review, *_revert;
@@ -235,6 +282,7 @@
   UIStackView *_navSubtitleStack;
   UIImageView *_navSyncIcon;
   UILabel *_navSubtitleLabel;
+  BOOL _didInitialTopSnap;
 }
 - (instancetype)initWithOwner:(LBSiteConfigViewController *)owner selectedSection:(NSDictionary *)section {
   if ((self = [super init])) { _owner = owner; _selectedSection = section; }
@@ -250,7 +298,8 @@
   self.title = _selectedSection ? _selectedSection[@"title"] : @"站点配置";
 
   // Header Title View (Consistent typography with Posts, Memos, Dashboard, Inbox)
-  _navHeaderView = [UIView new];
+  _navHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 220, 42)];
+  _navHeaderView.translatesAutoresizingMaskIntoConstraints = NO;
   _navTitleLabel = [UILabel new];
   _navTitleLabel.text = _selectedSection ? _selectedSection[@"title"] : @"站点配置";
   _navTitleLabel.font = [LBTheme rounded:18 weight:UIFontWeightBold];
@@ -266,7 +315,9 @@
   _navSubtitleLabel = [UILabel new];
   _navSubtitleLabel.font = [LBTheme rounded:12 weight:UIFontWeightMedium];
   _navSubtitleLabel.textColor = LBTheme.muted;
-  _navSubtitleLabel.text = LBStore.repo ?: @"minlonghuo-lab/longBlog";
+  _navSubtitleLabel.text = LBGitHub.shared.configured
+      ? (LBGitHub.shared.repository ?: @"minlonghuo-lab/longBlog")
+      : (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录");
 
   _navSubtitleStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _navSyncIcon, _navSubtitleLabel ]];
   _navSubtitleStack.axis = UILayoutConstraintAxisHorizontal;
@@ -280,8 +331,9 @@
   navStack.translatesAutoresizingMaskIntoConstraints = NO;
   [_navHeaderView addSubview:navStack];
   [NSLayoutConstraint activateConstraints:@[
-    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor],
-    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor],
+    [_navHeaderView.heightAnchor constraintGreaterThanOrEqualToConstant:40],
+    [navStack.topAnchor constraintEqualToAnchor:_navHeaderView.topAnchor constant:2],
+    [navStack.bottomAnchor constraintEqualToAnchor:_navHeaderView.bottomAnchor constant:-2],
     [navStack.leadingAnchor constraintEqualToAnchor:_navHeaderView.leadingAnchor],
     [navStack.trailingAnchor constraintEqualToAnchor:_navHeaderView.trailingAnchor]
   ]];
@@ -304,8 +356,28 @@
                                             target:self action:@selector(revert)];
   _revert.accessibilityLabel = @"放弃未提交修改";
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dataChanged) name:LBSiteDataDidChange object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authChanged) name:LBAuthSessionDidChangeNotification object:nil];
   [self dataChanged];
   if (!LBSiteData.shared.envText && LBGitHub.shared.configured) [LBSiteData.shared refreshEnv:nil];
+}
+- (void)authChanged {
+  if (!LBGitHub.shared.configured) {
+    _file = nil; _baseText = nil; _baseSha = nil; _baseHead = nil; _baseRepo = nil;
+    if (self.navigationController.viewControllers.count > 1) {
+      [self.navigationController popToRootViewControllerAnimated:NO];
+    }
+  }
+  [self dataChanged];
+  if (!LBSiteData.shared.envText && LBGitHub.shared.configured) [LBSiteData.shared refreshEnv:nil];
+}
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  if (!_didInitialTopSnap && _table.window != nil && _table.adjustedContentInset.top > 44.0) {
+    _didInitialTopSnap = YES;
+    if (!_table.isTracking && !_table.isDragging && !_table.isDecelerating) {
+      [_table setContentOffset:CGPointMake(0, -_table.adjustedContentInset.top) animated:NO];
+    }
+  }
 }
 - (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [self dataChanged]; }
 - (BOOL)dirty {
@@ -315,9 +387,10 @@
 - (void)dataChanged {
   if (_selectedSection) { [_owner dataChanged]; [self rebuild]; return; }
   LBSiteData *d = LBSiteData.shared;
-  if (_baseRepo && ![_baseRepo isEqualToString:LBStore.repo]) {
+  NSString *currentRepo = LBGitHub.shared.repository;
+  if (_baseRepo && ![_baseRepo isEqualToString:currentRepo]) {
     // Configs belong to a repository. Never carry an old draft into a new repo.
-    _file = nil; _baseText = nil; _baseSha = nil; _baseRepo = nil;
+    _file = nil; _baseText = nil; _baseSha = nil; _baseHead = nil; _baseRepo = nil;
   }
   // Never replace local unsaved edits with a background refresh; after a commit,
   // adopt the new blob sha once the re-read text matches what we committed.
@@ -326,7 +399,8 @@
       BOOL keepEdits = _file && !_baseSha && [d.envText isEqualToString:_baseText];
       _baseText = d.envText;
       _baseSha = d.envSha;
-      _baseRepo = LBStore.repo;
+      _baseHead = d.envHead;
+      _baseRepo = currentRepo;
       if (!keepEdits) _file = [LBEnvFile parse:_baseText];
     }
   }
@@ -345,7 +419,7 @@
     _sections = current ? @[ current ] : @[];
     BOOL dirty = self.dirty;
     self.navigationItem.subtitle = nil;
-    _navSubtitleLabel.text = dirty ? @"有未提交修改" : (LBStore.repo ?: @"minlonghuo-lab/longBlog");
+    _navSubtitleLabel.text = dirty ? @"有未提交修改" : (LBGitHub.shared.repository ?: @"minlonghuo-lab/longBlog");
     _navSyncIcon.tintColor = dirty ? UIColor.systemOrangeColor : LBTheme.muted;
     if (dirty) {
       UIBarButtonItem *rev = [[UIBarButtonItem alloc] initWithTitle:@"保存预览" style:UIBarButtonItemStyleProminent target:self action:@selector(subReview)];
@@ -359,13 +433,18 @@
     return;
   }
   LBSiteData *data = LBSiteData.shared;
-  NSDictionary *key = @{ @"text": [_file serialize] ?: @"", @"base": _baseText ?: @"",
-      @"loaded": @(_file != nil), @"configured": @(LBGitHub.shared.configured),
-      @"repo": LBStore.repo ?: @"", @"error": data.errors[@"env"].localizedDescription ?: @"" };
+  BOOL configured = LBGitHub.shared.configured;
+  BOOL reauth = LBAuthSession.shared.reauthenticationRequired;
+  NSDictionary *key = @{ @"text": configured ? ([_file serialize] ?: @"") : @"",
+      @"base": configured ? (_baseText ?: @"") : @"",
+      @"loaded": @(configured && _file != nil), @"configured": @(configured), @"reauth": @(reauth),
+      @"repo": configured ? (LBGitHub.shared.repository ?: @"") : @"",
+      @"error": configured ? (data.errors[@"env"].localizedDescription ?: @"") : @"" };
   if ([_renderKey isEqual:key]) return; // other site datasets cannot shake header geometry
   _renderKey = key;
-  _sections = _file ? [_file sections] : @[];
-  BOOL dirty = self.dirty;
+  BOOL wasEmpty = _sections.count == 0;
+  _sections = (configured && _file) ? [_file sections] : @[];
+  BOOL dirty = configured && self.dirty;
   self.navigationItem.rightBarButtonItems = dirty ? @[ _review, _revert ] : @[];
   NSUInteger changed = 0;
   if (dirty) {
@@ -375,16 +454,26 @@
     for (NSString *k in keys) if (![a[k] isEqual:b[k]]) changed++;
   }
   self.navigationItem.subtitle = nil;
-  _navSubtitleLabel.text = dirty ? [NSString stringWithFormat:@"%lu 项未提交修改", (unsigned long)changed] : (LBStore.repo ?: @"minlonghuo-lab/longBlog");
-  _navSyncIcon.tintColor = dirty ? UIColor.systemOrangeColor : LBTheme.muted;
+  _navSubtitleLabel.text = !configured
+      ? (reauth ? @"登录已过期" : @"未登录")
+      : (dirty ? [NSString stringWithFormat:@"%lu 项未提交修改", (unsigned long)changed] : (LBGitHub.shared.repository ?: @"minlonghuo-lab/longBlog"));
+  _navSyncIcon.tintColor = (!configured || !dirty) ? LBTheme.muted : UIColor.systemOrangeColor;
   LBSiteData *d = LBSiteData.shared;
   __weak typeof(self) w = self;
-  if (!LBGitHub.shared.configured)
-    _table.backgroundView = LBNotice(@"key.horizontal", @"需要 GitHub 令牌", @"站点配置保存在仓库的 .env 中，需要具有 contents 写权限的令牌。", @"去设置", ^{ LBPresentSettings(w); });
+  if (!configured)
+    _table.backgroundView = LBNotice(@"person.crop.circle.badge.checkmark",
+                                     reauth ? @"登录已过期" : @"需要登录站长账号",
+                                     reauth ? @"当前设备的站长会话已过期或已被撤销，重新验证 GitHub 身份后即可恢复编辑站点配置。"
+                                            : @"使用 GitHub 统一登录后即可安全编辑站点公开配置（.env）并触发构建，无需在手机保存仓库令牌。",
+                                     @"使用 GitHub 统一登录", ^{ LBStartUnifiedSignIn(w); });
   else if (!_file && d.errors[@"env"])
     _table.backgroundView = LBNotice(@"exclamationmark.triangle", @"加载失败", d.errors[@"env"].localizedDescription, nil, nil);
   else _table.backgroundView = nil;
   [_table reloadData];
+  if (wasEmpty && _sections.count && _table.window != nil && _table.adjustedContentInset.top > 0 &&
+      !_table.isTracking && !_table.isDragging && !_table.isDecelerating) {
+    [_table setContentOffset:CGPointMake(0, -_table.adjustedContentInset.top) animated:NO];
+  }
   [_activeDetail rebuild];
 }
 - (void)subReview {
@@ -401,6 +490,7 @@
 }
 - (void)pull:(UIRefreshControl *)rc {
   if (_selectedSection) { [_owner pull:rc]; return; }
+  if (!LBGitHub.shared.configured) { [rc endRefreshing]; return; }
   if (self.dirty) { [rc endRefreshing]; return; } // keep edits; use revert first
   [LBSiteData.shared refreshEnv:^{ [rc endRefreshing]; }];
 }
@@ -415,10 +505,10 @@
   [self presentViewController:a animated:YES completion:nil];
 }
 - (void)review {
-  if (![_baseRepo isEqualToString:LBStore.repo]) { [self dataChanged]; return; }
-  if (!_baseSha) {
+  if (![_baseRepo isEqualToString:LBGitHub.shared.repository]) { [self dataChanged]; return; }
+  if (!_baseSha || (!LBAuthSession.shared.legacyFallbackEnabled && !_baseHead)) {
     [LBSiteData.shared refreshEnv:nil];
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"正在同步最新版本" message:@"刚提交过的配置需要先从 GitHub 重新读取，请稍候再提交。" preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"正在同步最新版本" message:@"刚提交过的配置需要先从远端重新读取基线，请稍候再提交。" preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:a animated:YES completion:nil];
     return;
@@ -433,11 +523,12 @@
   }
   NSString *edited = [_file serialize];
   __weak typeof(self) w = self;
-  LBReviewViewController *r = [[LBReviewViewController alloc] initWithOriginal:_baseText edited:edited sha:_baseSha done:^(NSString *commit) {
+  LBReviewViewController *r = [[LBReviewViewController alloc] initWithOriginal:_baseText edited:edited sha:_baseSha head:_baseHead done:^(NSString *commit) {
     typeof(self) s = w;
     if (!s) return;
     s->_baseText = edited;
     s->_baseSha = nil;
+    s->_baseHead = nil;
     [LBSiteData.shared didCommitEnv:edited commit:commit];
     [s rebuild];
   }];

@@ -329,7 +329,7 @@ UITableView *LBGlassTable(UIViewController *vc, id<UITableViewDataSource, UITabl
   t.delegate = owner;
   t.rowHeight = UITableViewAutomaticDimension;
   t.estimatedRowHeight = 110;
-  t.contentInset = UIEdgeInsetsMake(4, 0, 24, 0);
+  t.contentInset = UIEdgeInsetsMake(8, 0, 28, 0);
   [t registerClass:LBCardCell.class forCellReuseIdentifier:@"card"];
   LBInstallContentScrollView(vc, t, nil);
   return t;

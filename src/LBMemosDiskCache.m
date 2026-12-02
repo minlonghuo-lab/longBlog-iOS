@@ -116,6 +116,43 @@ static BOOL LBCRows(id rows, NSNumber *uid, NSString *state) {
   NSURL *url = [self bindingURLForBase:base token:token]; if (!url) return;
   dispatch_async([self bindingQueue], ^{ [NSFileManager.defaultManager removeItemAtURL:url error:NULL]; });
 }
++ (NSURL *)subjectBindingURLForBase:(NSString *)base subject:(NSString *)subject {
+  if (!base.length || !subject.length) return nil;
+  NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+  NSURL *directory = [support URLByAppendingPathComponent:@"MemosCacheBindings-v1" isDirectory:YES];
+  NSString *key = LBCHash([NSString stringWithFormat:@"subject-v1\n%@\n%@", base, LBCHash(subject)]);
+  return [directory URLByAppendingPathComponent:[key stringByAppendingString:@".json"]];
+}
++ (void)loadSubjectBindingForBase:(NSString *)base subject:(NSString *)subject done:(void (^)(NSNumber *))done {
+  NSURL *url = [self subjectBindingURLForBase:base subject:subject];
+  dispatch_async([self bindingQueue], ^{
+    NSDictionary *attrs = url ? [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:NULL] : nil;
+    id raw = nil;
+    if ([attrs[NSFileType] isEqual:NSFileTypeRegular] && [attrs[NSFileSize] unsignedLongLongValue] <= 1024) {
+      NSData *data = [NSData dataWithContentsOfURL:url options:0 error:NULL];
+      raw = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    }
+    NSNumber *uid = [raw isKindOfClass:NSDictionary.class] && [raw[@"version"] isEqual:@1] && [raw[@"userID"] isKindOfClass:NSNumber.class] ? raw[@"userID"] : nil;
+    if (uid && (CFGetTypeID((__bridge CFTypeRef)uid) == CFBooleanGetTypeID() || uid.doubleValue < 1 || uid.doubleValue > 9007199254740991.0 || uid.doubleValue != (double)uid.unsignedLongLongValue)) uid = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{ done(uid); });
+  });
+}
++ (void)saveSubjectBindingForBase:(NSString *)base subject:(NSString *)subject userID:(NSNumber *)uid done:(void (^)(NSError *))done {
+  NSURL *url = [self subjectBindingURLForBase:base subject:subject];
+  dispatch_async([self bindingQueue], ^{
+    NSURL *directory = url.URLByDeletingLastPathComponent;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"version":@1, @"userID":uid} options:0 error:NULL];
+    BOOL ok = url && [fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:@{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication} error:NULL] && LBCProtect(directory) && [data writeToURL:url options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:NULL] && LBCProtect(url);
+    NSError *error = ok ? nil : LBCErr(@"离线身份绑定保存失败，下次启动需联网验证后读取缓存。");
+    dispatch_async(dispatch_get_main_queue(), ^{ done(error); });
+  });
+}
++ (void)revokeSubjectBindingForBase:(NSString *)base subject:(NSString *)subject {
+  NSURL *url = [self subjectBindingURLForBase:base subject:subject];
+  if (!url) return;
+  dispatch_async([self bindingQueue], ^{ [NSFileManager.defaultManager removeItemAtURL:url error:NULL]; });
+}
 + (NSString *)fingerprint:(NSDictionary *)r {
   // Legacy server uses second timestamps; equal metadata cannot prove equal
   // bytes if the server replaces content within the same second/size/name.

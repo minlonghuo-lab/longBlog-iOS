@@ -1,4 +1,5 @@
 #import "LBArchive.h"
+#import "LBAuth.h"
 
 @interface LBArchiveViewController () <UITableViewDataSource, UITableViewDelegate>
 @end
@@ -48,6 +49,11 @@
   [_sessions removeAllObjects];
   _nextCursor = nil;
   _error = nil;
+  if (![LBAPI.shared configured]) {
+    [_table.refreshControl endRefreshing];
+    [self render];
+    return;
+  }
   [self fetchPage:nil];
 }
 - (void)fetchPage:(NSString *)cursor {
@@ -82,9 +88,23 @@
   _needsRender = YES;
   if (!_visible || _table.dragging || _table.decelerating) return;
   _needsRender = NO;
+  BOOL configured = [LBAPI.shared configured];
+  if (!configured) {
+    [_sessions removeAllObjects];
+    _nextCursor = nil;
+    _error = nil;
+    _loading = NO;
+  }
   _displaySessions = [_sessions copy];
-  self.navigationItem.subtitle = @"仅站长可见 · 永久保留 · 可手动删除";
-  self.navigationItem.prompt = _error && _sessions.count ? _error.localizedDescription : nil;
+  self.navigationItem.subtitle = configured ? @"仅站长可见 · 永久保留 · 可手动删除" : @"未登录";
+  self.navigationItem.prompt = configured && _error && _sessions.count ? _error.localizedDescription : nil;
+  if (!configured) {
+    __weak typeof(self) weakSelf = self;
+    _table.backgroundView = LBNotice(@"person.crop.circle.badge.checkmark", @"需要登录站长账号", @"使用 GitHub 统一登录后即可查看并管理已结束会话归档。", @"使用 GitHub 统一登录", ^{ LBStartUnifiedSignIn(weakSelf); });
+    _table.tableFooterView = nil;
+    [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
+    return;
+  }
   if (!_sessions.count) {
     NSString *title = _loading ? @"加载归档…" : _error ? @"暂时无法读取归档" : @"暂无过期会话";
     NSString *body = _error ? _error.localizedDescription : @"会话在首次留言72小时后结束，随后仅站长可只读查看。归档永久保留，左滑可手动删除。已被旧版本清理的消息无法恢复。";
