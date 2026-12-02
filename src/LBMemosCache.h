@@ -8,6 +8,7 @@ extern NSString *const LBMemosCacheDidChange;
 - (void)invalidateCachedResource:(NSDictionary *)resource;
 // Native media transport shares the same explicit 401 invalidation policy.
 - (void)requireAuthentication;
+- (void)handleRejectedBearer:(nullable NSString *)bearer;
 // Resource cache stores originals, account-scoped and never in public mirror.
 // Called after BOTH complete state snapshots are verified; unchanged originals
 // reused, stale/unreferenced cache removed only on a complete successful sync.

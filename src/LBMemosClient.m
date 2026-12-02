@@ -411,7 +411,10 @@ static void LBProtect(NSURL *url) {
   if (!e && (c.status < 200 || c.status >= 300)) {
     NSString *message;
     if (c.mutation && c.status >= 500) message = @"UNKNOWN：服务器错误时写入结果仍可能不确定。请先检查列表或详情，不要直接重发。";
-    else message = c.status == 401 ? @"令牌无效或过期，请重新验证身份。" : c.status == 403 ? @"没有访问权限。" : c.status == 404 ? @"记录不存在。" : @"服务器拒绝请求，请刷新确认状态。";
+    else if (c.status == 401) message = LBAuthSession.shared.legacyFallbackEnabled
+        ? @"令牌无效或过期，请重新验证身份。"
+        : @"管理网关拒绝了本次请求，正在检查登录状态，请稍后重试。";
+    else message = c.status == 403 ? @"没有访问权限。" : c.status == 404 ? @"记录不存在。" : @"服务器拒绝请求，请刷新确认状态。";
     e = LBErr(c.status ?: 1009, message);
   }
   id result;
@@ -421,10 +424,9 @@ static void LBProtect(NSURL *url) {
   }
   if (e && c.output) [NSFileManager.defaultManager removeItemAtURL:c.output error:NULL];
   if (c.status == 401 && c.generation == self.generation) {
-    if (LBAuthSession.shared.legacyFallbackEnabled) {
-      [LBMemosDiskCache revokeBindingForBase:LBBase(self.baseURL) token:self.token];
-    }
-    self.authenticationRequired = YES; self.user = nil; [self reset];
+    NSString *authorization = [task.originalRequest valueForHTTPHeaderField:@"Authorization"];
+    NSString *bearer = [authorization hasPrefix:@"Bearer "] ? [authorization substringFromIndex:7] : nil;
+    [self handleRejectedBearer:bearer];
   }
   c.done(result, c.status, e);
 }
@@ -842,6 +844,18 @@ static void LBProtect(NSURL *url) {
   LBOnMain(^id{ NSURL *url = [self draftURL:identifier create:NO]; if (url) [NSFileManager.defaultManager removeItemAtURL:url error:NULL]; return nil; });
 }
 #pragma mark - Verified account local-first cache
+- (void)handleRejectedBearer:(NSString *)bearer {
+  LB_MAIN_RETURN([self handleRejectedBearer:bearer]);
+  LBAuthSession *auth = LBAuthSession.shared;
+  if (auth.legacyFallbackEnabled) {
+    [self requireAuthentication];
+  } else if ([auth hasCapability:@"memos.owner"]) {
+    [auth invalidateAccessTokenIfCurrent:bearer];
+    [auth getValidAccessToken:^(NSString *token, NSError *error) {
+      (void)token; (void)error;
+    }];
+  }
+}
 - (void)requireAuthentication {
   LB_MAIN_RETURN([self requireAuthentication]);
   if (self.authenticationRequired) return;

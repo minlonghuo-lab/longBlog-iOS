@@ -38,7 +38,7 @@ typedef NS_ENUM(NSInteger, LBAuthErrorCode) {
 /// YES when refresh token expired or device was revoked server-side; local data stays intact.
 @property (nonatomic, readonly) BOOL reauthenticationRequired;
 
-/// Monotonic counter incremented ONLY on sign-out, account change, or gateway switch (never on token refresh).
+/// Changes when the active session or connection mode changes, never on ordinary token refresh.
 @property (nonatomic, readonly) NSUInteger identityEra;
 
 /// Stable random UUID per (gatewayOrigin, siteId, subject) era for Git publish checkpoints.
@@ -70,10 +70,12 @@ typedef NS_ENUM(NSInteger, LBAuthErrorCode) {
 
 /// Coalesced single-flight access token getter; automatically rotates via POST /v1/session/refresh when expiring.
 - (void)getValidAccessToken:(void (^)(NSString *_Nullable accessToken, NSError *_Nullable error))completion;
+/// Invalidate only the bearer rejected by the server, preserving a concurrently refreshed bearer.
+- (void)invalidateAccessTokenIfCurrent:(nullable NSString *)accessToken;
 
 /// Coalesced single-flight 5-minute ES256 terminal chat ticket getter; cached in memory only.
 - (void)getValidChatTicket:(void (^)(NSString *_Nullable ticket, NSError *_Nullable error))completion;
-- (void)invalidateCachedChatTicket;
+- (void)invalidateCachedChatTicketIfCurrent:(NSString *)ticket;
 - (void)prefetchChatTicketIfNeeded;
 
 /// Refreshes /v1/me profile & feature flags in foreground when signed in.

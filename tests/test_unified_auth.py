@@ -120,6 +120,28 @@ int main(void) {{
         proc = subprocess.run([str(self.bin_path)], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f'Harness failed with exit code {proc.returncode}: {proc.stderr}')
 
+    def test_delayed_refresh_does_not_revoke_a_replacement_session_or_consume_its_waiters(self):
+        auth = read_src('src/LBAuth.m')
+        def slice_between(start, end):
+            return auth[auth.index(start):auth.index(end)]
+        with tempfile.TemporaryDirectory(prefix='lb-auth-race-') as tmp:
+            tmp = pathlib.Path(tmp)
+            (tmp / 'AuthSessionMethods.inc').write_text(
+                slice_between('static NSError *authErr', 'static NSString *base64URLFromData')
+                + slice_between('static NSError *parseGatewayHTTPError', '#pragma mark - ASWebAuthenticationSession')
+                + slice_between('- (void)bumpIdentityEra', '- (void)cancelPendingSignIn')
+                + slice_between('- (NSString *)currentImmediateAccessToken', '- (void)invalidateCachedChatTicketIfCurrent'),
+                encoding='utf-8',
+            )
+            binary = tmp / 'race-fixture'
+            subprocess.run(
+                ['clang', '-fobjc-arc', '-Wno-nullability-completeness', '-framework', 'Foundation', '-I', str(tmp),
+                 str(ROOT / 'tests/AuthSessionRaceFixtures.m'), '-o', str(binary)],
+                check=True,
+            )
+            proc = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 class UnifiedAuthArchitectureContracts(unittest.TestCase):
     def test_project_yaml_declares_auth_url_scheme_and_framework(self):

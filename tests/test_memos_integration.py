@@ -10,7 +10,11 @@ class MemosIntegration(unittest.TestCase):
   views=src('LBMemosViews.m');self.assertIn('configureBaseURL:_base.text token:key',views)
   self.assertNotIn('api.baseURL =',views)
  def test_401_cannot_trigger_reverification_loop(self):
-  s=src('LBMemosClient.m');self.assertIn('self.authenticationRequired = YES; self.user = nil; [self reset]',s)
+  s=src('LBMemosClient.m')
+  recovery=s.split('- (void)handleRejectedBearer:')[1].split('- (void)cacheIndexResources')[0]
+  self.assertIn('self.authenticationRequired = YES; self.user = nil;',recovery)
+  self.assertIn('[self reset]',recovery)
+  self.assertNotIn('[self validate:',recovery)
   timeline=src('LBMemosTimeline.m');self.assertIn('if (client.authenticationRequired)',timeline)
   reset=timeline.split('if (_context != LBMemosClient.shared.generation) {')[1].split('NSDictionary *memo')[0]
   self.assertNotIn('[self refresh]',reset)

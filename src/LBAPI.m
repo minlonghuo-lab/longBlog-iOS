@@ -145,6 +145,12 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
 - (void)callInternal:(NSString *)method path:(NSString *)path query:(NSDictionary *)query body:(NSDictionary *)body
     allowTicketRetry:(BOOL)allowTicketRetry
                 done:(void (^)(NSDictionary *json, NSError *e))done {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [self callInternal:method path:path query:query body:body allowTicketRetry:allowTicketRetry done:done];
+    });
+    return;
+  }
   NSUInteger revision = self.connectionRevision;
   void (^finish)(NSDictionary *, NSError *) = ^(NSDictionary *j, NSError *e) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -177,13 +183,19 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
       if (error) return finish(nil, LBErr(-1, @"网络不可用，稍后自动重试"));
       NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
       if (status == 401 && usingUnifiedTicket) {
-        [LBAuthSession.shared invalidateCachedChatTicket];
-        if (allowTicketRetry) {
-          dispatch_async(dispatch_get_main_queue(), ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (revision != self.connectionRevision) {
+            finish(nil, LBErr(409, @"连接已变更，请重新刷新"));
+            return;
+          }
+          [LBAuthSession.shared invalidateCachedChatTicketIfCurrent:bearer];
+          if (allowTicketRetry) {
             [self callInternal:method path:path query:query body:body allowTicketRetry:NO done:done];
-          });
-          return;
-        }
+          } else {
+            finish(nil, LBErr(401, @"终端票据已失效，请重新操作"));
+          }
+        });
+        return;
       }
       if (data.length > 2 * 1024 * 1024) return finish(nil, LBErr(413, @"服务器返回数据过大"));
       id j = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;

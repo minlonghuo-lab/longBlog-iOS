@@ -675,9 +675,10 @@ static BOOL https(NSString *s) {
     NSString *currentSid = LBAuthSession.shared.sessionID;
     if (currentSid.length && !LBAuthSession.shared.reauthenticationRequired) {
       [LBAuthSession.shared revokeDevice:currentSid completion:^(BOOL signedOutCurrent, NSError *error) {
+        if (!signedOutCurrent && ![currentSid isEqual:LBAuthSession.shared.sessionID]) return;
         if (!signedOutCurrent) [LBAuthSession.shared signOutLocally];
         [self refreshStatus];
-        [self show:@"已安全退出当前设备，本地文章与草稿已保留" ok:YES];
+        [self show:error ? @"已退出本机。未能确认服务器撤销，可用其他设备检查登录列表。" : @"已退出当前设备，本地文章与草稿已保留" ok:YES];
       }];
     } else {
       [LBAuthSession.shared signOutLocally];

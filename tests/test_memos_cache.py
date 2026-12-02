@@ -104,10 +104,16 @@ class CacheSourceAudits(unittest.TestCase):
             self.assertIn('self.cacheLoaded', section)
         section = method(CLIENT, '- (NSURLSessionTask *)downloadResource:')
         self.assertLess(section.index('[self cachedResource:resource]'), section.index('[self ready]'))
-    def test_401_revokes_before_reset(self):
-        section = method(CLIENT, '- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:')
-        self.assertIn('revokeBindingForBase:', section)
-        self.assertLess(section.index('revokeBindingForBase:'), section.index('self.authenticationRequired = YES'))
+    def test_401_renews_unified_session_and_only_locks_legacy_credentials_locally(self):
+        completion = method(CLIENT, '- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:')
+        self.assertIn('[self handleRejectedBearer:bearer]', completion)
+        recovery = method(CLIENT, '- (void)handleRejectedBearer:')
+        self.assertIn('if (auth.legacyFallbackEnabled)', recovery)
+        self.assertIn('[self requireAuthentication]', recovery)
+        self.assertIn('[auth invalidateAccessTokenIfCurrent:bearer]', recovery)
+        self.assertIn('[auth getValidAccessToken:', recovery)
+        lock = method(CLIENT, '- (void)requireAuthentication {')
+        self.assertLess(lock.index('revokeBindingForBase:'), lock.index('self.authenticationRequired = YES'))
     def test_protection_no_backup_private_support(self):
         for value in ('NSApplicationSupportDirectory', 'NSFileProtectionCompleteUntilFirstUserAuthentication', 'NSURLIsExcludedFromBackupKey', 'NSDataWritingAtomic'):
             self.assertIn(value, DISK)
