@@ -29,16 +29,13 @@ typedef NS_ENUM(NSInteger, LBAuthErrorCode) {
 @property (nonatomic, copy, readonly) NSString *gatewayOrigin;
 - (BOOL)updateGatewayOrigin:(NSString *)origin error:(NSError *_Nullable *_Nullable)error;
 
-/// Explicit rollback switch allowing pre-existing legacy per-service tokens to be used.
-@property (nonatomic) BOOL legacyFallbackEnabled;
-
 /// YES when an owner unified session is stored in Keychain for the current gatewayOrigin.
 @property (nonatomic, readonly) BOOL signedIn;
 
 /// YES when refresh token expired or device was revoked server-side; local data stays intact.
 @property (nonatomic, readonly) BOOL reauthenticationRequired;
 
-/// Changes when the active session or connection mode changes, never on ordinary token refresh.
+/// Changes when the active session or gateway changes, never on ordinary token refresh.
 @property (nonatomic, readonly) NSUInteger identityEra;
 
 /// Stable random UUID per (gatewayOrigin, siteId, subject) era for Git publish checkpoints.
@@ -56,9 +53,8 @@ typedef NS_ENUM(NSInteger, LBAuthErrorCode) {
 @property (nonatomic, copy, readonly, nullable) NSString *terminalAPIBase;
 @property (nonatomic, copy, readonly) NSArray<NSString *> *capabilities;
 @property (nonatomic, copy, readonly) NSDictionary<NSString *, NSNumber *> *featureFlags;
-@property (nonatomic, copy, readonly) NSDictionary<NSString *, NSString *> *migrationSummary;
 
-/// True when unified mode is active (not legacyFallbackEnabled), signedIn, not reauthenticationRequired, and capability + feature flag allow it.
+/// True when the session is active and the capability and its feature flag allow access.
 - (BOOL)hasCapability:(NSString *)capability;
 
 /// Launches ASWebAuthenticationSession (PKCE S256) from the foreground view controller.

@@ -135,8 +135,9 @@ class Config18Contracts(unittest.TestCase):
                      '[_file validate]', 's->_baseText = edited', 's->_baseSha = nil',
                      'didCommitEnv:edited commit:commit'):
             self.assertIn(text, review)
-        self.assertIn('putFile:@".env" text:_edited sha:_sha message:msg', SOURCE)
-        self.assertEqual(SOURCE.count('putFile:'), 1)
+        self.assertIn('publishSiteConfigChanges:changes baseHead:_head baseBlob:_sha message:msg', SOURCE)
+        self.assertEqual(SOURCE.count('publishSiteConfigChanges:'), 1)
+        self.assertNotIn('putFile:', SOURCE)
 
     def test_native_glass_and_self_sizing_card_finish(self):
         load = method('- (void)viewDidLoad')

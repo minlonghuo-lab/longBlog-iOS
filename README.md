@@ -2,10 +2,7 @@
 
 面向 longBlog 站点维护者的原生 iOS 客户端：在手机上查看站点状态、回复终端留言、编辑与发布文章、管理 Memos，并维护站点配置。
 
-**独立仓库：** `minlonghuo-lab/longBlog-iOS`  
-**独立应用版本：** `1.0.1`（build `2`，启动修复），以原仓库 `a7b1a06` / `2.15.2` 稳定版为代码基线。独立仓库的初始版本为 1.0；不表示重新实现，也不包含已放弃的 2.15.3 改动。
-
-1.0.1 将启动选页的凭据检查和仪表盘文章扫描移出主线程，按需创建各入口页面，并保护异常文章元数据。详见 [`docs/LAUNCH-1.0.1.md`](docs/LAUNCH-1.0.1.md)；尚未取得本次设备崩溃日志或真机冷启动耗时，不能据此宣称所有启动闪退已解决。
+在 App 内使用 GitHub 登录即可管理文章、说说、终端留言和站点配置。当前应用版本及构建号以 `project.yaml` 为准。
 
 > 本仓库仅包含 iOS 客户端，不包含 longBlog 网站、终端留言后端、Memos 服务、部署流水线或 AI 服务。客户端能否使用某项功能，取决于对应服务与协议是否已经配置。
 
@@ -57,18 +54,17 @@
 
 ### Memos / 说说
 
-- 未连接私有账号时，可读取站点提供的公开说说镜像。
-- 配置兼容的 Memos 服务后，验证当前用户身份，查看时间线与详情，撰写和编辑说说，处理标签、可见性、置顶、归档及附件。
+- 登录后即可查看绑定账号的时间线与详情，撰写和编辑说说，处理标签、可见性、置顶、归档及附件。
 - 支持图片、音频、视频等附件的展示或原生预览/播放，具体行为取决于附件格式与本地缓存状态。
-- 私有缓存按服务地址、凭据及已验证用户身份隔离；已验证绑定可用于离线读取对应缓存，不能把旧账号数据带入新账号。
+- 私有缓存按 Memos 实例和已验证的账号隔离。已验证绑定可用于离线读取对应缓存。
 - 离线只能读取已缓存内容和保存适用的本地草稿，不代表完整镜像已经下载；不会联网后自动发布离线修改。
 
-**兼容性边界：** 实现针对 legacy Memos REST 协议，包括 `/api/v1/user/me`、`/api/v1/memo`、`/api/v1/tag` 和 `/api/v1/resource/blob` 等端点，以及数字 ID、`rowStatus`、`resourceList` 等数据结构。不能据此宣称兼容任意最新版 Memos；地址可配置不等于协议自动适配。
+管理网关代理绑定 Memos 实例的 REST 接口，包括 `/api/v1/user/me`、`/api/v1/memo`、`/api/v1/tag` 和 `/api/v1/resource/blob`。
 
 ### 站点配置
 
-- 读取并编辑站点 GitHub 仓库中的 `.env`，按配置分组维护站点信息与友链。
-- dotenv 编辑器保留未修改行，修改项经过转义与校验后提交。
+- 管理站点 GitHub 仓库中 `.env` 的 `PUBLIC_*` 配置，按分组维护站点信息与友链。
+- 网关保留未修改的行，校验并提交公开配置变更。
 - 配置提交与文章提交是不同操作；写入 `.env` 后仍需外部站点流水线完成构建与部署。
 
 ### AI 写作辅助
@@ -91,11 +87,17 @@ flowchart TD
     Views --> Memo[LBMemosClient / 私有缓存]
     Views --> AI[LBAI]
     Views --> Reader[隔离的离线 WKWebView]
-    Store --> Git[LBGitHub / Git Data API]
+    App --> Auth[GitHub 登录与设备会话]
+    Auth --> Gateway[longBlog 管理网关]
+    Store --> Gateway
     Site --> Env[LBEnvFile / .env]
     Site --> Public[站点公开镜像与构建标记]
-    Inbox --> Terminal[外部终端留言服务]
-    Memo --> Memos[外部 legacy Memos 服务]
+    Env --> Gateway
+    Inbox -->|获取短期票据| Gateway
+    Inbox -->|凭票据直连| Terminal[终端留言服务]
+    Memo --> Gateway
+    Gateway --> Git[GitHub App / 内容仓库]
+    Gateway --> Memos[绑定的 Memos 实例]
     AI --> Compatible[外部 HTTPS AI 接口]
     Reader --> Assets[随包 Reader 资源 / 受控本地资源]
 ```
@@ -134,23 +136,20 @@ flowchart TD
 
 ## 配置与首次使用
 
-在应用连接设置中按需配置各项服务；并非每项都必须同时启用。
+打开 App，点「使用 GitHub 登录」，在系统浏览器完成授权。管理网关会加载该 GitHub 账号绑定的内容仓库、Memos 实例和终端留言服务。换机后使用同一个账号登录即可重新获得线上管理权限。
 
 | 配置 | 用途与要求 |
 | --- | --- |
 | 站点 URL | 读取公开说说镜像和线上构建信息；需符合 longBlog 的数据契约 |
-| GitHub 仓库 `owner/repo` 与 Token | 读取/更新 `.env`、下载和提交文章；当前实现使用 `main` 分支 |
 | 本地文章目录 | 默认沙盒目录；也可授权一个外部文件夹，首次同步前请备份已有内容 |
-| 终端留言 API 地址与 Owner Key | 收件箱认证、会话和回复；地址应指向服务基路径 |
-| Memos HTTPS 服务根地址与 Token | 验证账号并启用私有管理；服务根地址不附任意 API 路径 |
 | AI HTTPS Base URL、模型、API Key | 可选；服务必须实现客户端所需的 Chat Completions 契约 |
 | 证书监控域名 | 仅填写域名，不填写协议、端口或 URL 路径 |
 
-GitHub 建议使用仅授权目标站点仓库、具备所需 Contents 读写权限的细粒度 Token；不要把客户端代码仓库误填为站点内容仓库。文章路径约定包括 `content/posts/` 与 `public/assets/`，站点配置位于 `.env`，不能当作通用 Git 客户端使用。
+管理网关通过 GitHub App 访问绑定的内容仓库。文章路径包括 `content/posts/` 和 `public/assets/`，站点配置位于 `.env`。
 
 终端留言服务需要实现 `/owner/sessions`、`/owner/messages`、`/owner/reply` 及归档/联系信息等接口。公开说说镜像使用站点下的 `/api/shuoshuo-feed/snapshot.json` 和 `/api/shuoshuo-feed/version.json`。仅部署一个普通静态站点或填写任意 API URL，并不能自动获得这些功能。
 
-Owner Key、GitHub Token、Memos Token 和 AI Key 使用设备 Keychain 保存；服务地址、模型等非秘密设置使用本地偏好。仓库中的默认地址是历史实例，不是为所有使用者提供的公共服务，应改成自己的端点并验证连接。
+设备会话与可选的 AI Key 保存在设备 Keychain。可在「已登录设备」中单独撤销设备。自行部署时可以在设置中指定已配置好的 HTTPS 管理网关。
 
 ### 原应用覆盖与凭据连续性
 

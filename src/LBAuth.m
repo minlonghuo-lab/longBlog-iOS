@@ -17,9 +17,6 @@ NSString *const LBAuthErrorDomain = @"LBAuthErrorDomain";
 static NSString *const kKeychainService = @"com.huowenlong.longblog.inbox";
 static NSString *const kUnifiedSessionAccount = @"unified-auth-session-v1";
 static NSString *const kGatewayOriginDefaultsKey = @"LBOwnerGatewayOrigin";
-static NSString *const kLegacyFallbackDefaultsKey = @"LBAuthLegacyFallbackEnabled";
-static NSString *const kLegacyModeExplicitDefaultsKey = @"LBAuthLegacyModeExplicit";
-static NSString *const kMigrationSummaryDefaultsKey = @"LBAuthMigrationSummaryV1";
 static NSString *const kIdentityEraDefaultsKey = @"LBAuthIdentityEraV1";
 
 static NSError *authErr(NSInteger code, NSString *message) {
@@ -148,17 +145,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                                             delegateQueue:NSOperationQueue.mainQueue];
 
     [self loadBundleFromKeychain];
-
-    // Same-device first-upgrade preservation: if no unified session exists yet,
-    // and user hasn't explicitly chosen a mode, preserve pre-existing legacy credentials seamlessly!
-    if (!_bundle && ![ud boolForKey:kLegacyModeExplicitDefaultsKey]) {
-      BOOL hasLegacy = ([LBKeychain get:@"owner-key"].length > 0 ||
-                        [LBKeychain get:@"github-token"].length > 0 ||
-                        [LBKeychain get:@"memos-token"].length > 0);
-      if (hasLegacy) {
-        [ud setBool:YES forKey:kLegacyFallbackDefaultsKey];
-      }
-    }
   }
   return self;
 }
@@ -270,29 +256,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
   return ok;
 }
 
-- (BOOL)legacyFallbackEnabled {
-  return [runOnMainSync(^id{
-    return @([NSUserDefaults.standardUserDefaults boolForKey:kLegacyFallbackDefaultsKey]);
-  }) boolValue];
-}
-
-- (void)setLegacyFallbackEnabled:(BOOL)enabled {
-  runOnMainSync(^id{
-    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-    BOOL prev = [ud boolForKey:kLegacyFallbackDefaultsKey];
-    [ud setBool:YES forKey:kLegacyModeExplicitDefaultsKey];
-    if (prev == enabled) return nil;
-    [ud setBool:enabled forKey:kLegacyFallbackDefaultsKey];
-    [self cancelPendingSignIn];
-    [self bumpIdentityEra];
-    [LBMemosClient.shared reset];
-    [LBSync.shared resetBaseline];
-    [LBSiteData.shared resetConnection];
-    [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
-    return nil;
-  });
-}
-
 - (BOOL)signedIn {
   return [runOnMainSync(^id{
     return @(self->_bundle != nil && [self->_bundle[@"subject"] length] > 0);
@@ -336,16 +299,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
   });
 }
 
-- (NSDictionary<NSString *, NSString *> *)migrationSummary {
-  return runOnMainSync(^id{
-    NSDictionary *m = [NSUserDefaults.standardUserDefaults dictionaryForKey:kMigrationSummaryDefaultsKey];
-    return [m isKindOfClass:NSDictionary.class] ? m : @{};
-  });
-}
-
 - (BOOL)hasCapability:(NSString *)capability {
   return [runOnMainSync(^id{
-    if (self.legacyFallbackEnabled || !self->_bundle || self->_reauthenticationRequired) return @NO;
+    if (!self->_bundle || self->_reauthenticationRequired) return @NO;
     NSArray *caps = self->_bundle[@"capabilities"];
     if (![caps isKindOfClass:NSArray.class] || ![caps containsObject:capability]) return @NO;
     NSDictionary *flags = self->_bundle[@"featureFlags"];
@@ -682,13 +638,6 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   _bundle = nextBundle;
   _reauthenticationRequired = NO;
 
-  // Switch off legacy fallback automatically upon successful unified GitHub login
-  NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-  [ud setBool:NO forKey:kLegacyFallbackDefaultsKey];
-  [ud setBool:YES forKey:kLegacyModeExplicitDefaultsKey];
-
-  // Run same-device upgrade migration reconciler (preserving legacy Keychain items untouched until explicit retirement)
-  [self reconcileSameDeviceMigrationWithMeProfile:me];
   LBStore.repo = repoName;
   [self resetAuthenticatedServices];
 
@@ -712,34 +661,11 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   return nil;
 }
 
-- (void)reconcileSameDeviceMigrationWithMeProfile:(NSDictionary *)me {
-  NSMutableDictionary<NSString *, NSString *> *summary = [NSMutableDictionary dictionary];
-  NSString *boundRepo = [me[@"repository"] isKindOfClass:NSString.class] ? me[@"repository"] : @"";
-  NSString *prevRepo = LBStore.repo ?: @"";
-  if ([prevRepo.lowercaseString isEqualToString:boundRepo.lowercaseString]) {
-    summary[@"github"] = @"已核对一致（接续本地文章工作区）";
-  } else {
-    summary[@"github"] = [NSString stringWithFormat:@"仓库由 %@ 切换为 %@（原暂存予以隔离保护）", prevRepo, boundRepo];
-  }
-
-  NSString *boundMemos = [LBAuthSession normalizeHTTPSOrigin:me[@"memos_instance_id"]] ?: @"";
-  NSString *prevMemos = [LBAuthSession normalizeHTTPSOrigin:[NSUserDefaults.standardUserDefaults stringForKey:@"LBMemosBaseURL"] ?: @"https://shuoshuo.ssaw.top"] ?: @"";
-  if ([prevMemos isEqualToString:boundMemos]) {
-    summary[@"memos"] = @"已核对一致（接续原实例草稿、缓存与待发队列）";
-  } else {
-    summary[@"memos"] = @"新实例空间（原实例缓存独立保留）";
-  }
-
-  summary[@"chat"] = @"已启用上海终端短期票据直连";
-
-  [NSUserDefaults.standardUserDefaults setObject:summary forKey:kMigrationSummaryDefaultsKey];
-}
-
 #pragma mark - Coalesced Refresh & Ticket Providers
 
 - (NSString *)currentImmediateAccessToken {
   return runOnMainSync(^id{
-    if (self.legacyFallbackEnabled || !self->_bundle || self->_reauthenticationRequired) return nil;
+    if (!self->_bundle || self->_reauthenticationRequired) return nil;
     NSString *token = self->_bundle[@"accessToken"];
     NSTimeInterval exp = [self->_bundle[@"accessExpiresAt"] doubleValue];
     if (token.length && exp - NSDate.date.timeIntervalSince1970 > 45.0) {
@@ -772,7 +698,7 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
     dispatch_async(dispatch_get_main_queue(), ^{ [self getValidAccessToken:completion]; });
     return;
   }
-  if (!_bundle || self.legacyFallbackEnabled) {
+  if (!_bundle) {
     completion(nil, authErr(LBAuthErrorNotSignedIn, @"尚未登录站长账号"));
     return;
   }
@@ -1034,7 +960,7 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
 }
 
 - (void)refreshProfileWithCompletion:(void (^)(NSDictionary *_Nullable, NSError *_Nullable))completion {
-  if (!self.signedIn || self.legacyFallbackEnabled) {
+  if (!self.signedIn) {
     if (completion) completion(nil, nil);
     return;
   }

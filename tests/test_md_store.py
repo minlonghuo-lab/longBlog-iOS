@@ -55,14 +55,12 @@ class MdStoreContracts(unittest.TestCase):
         self.assertIn('idVal = meta[@"id"]', self.store_m)
         self.assertIn('publish: %@', self.store_m)
 
-    def test_github_contents_api_extensions(self):
-        self.assertIn('deleteFile:', self.lb_h)
-        self.assertIn('commitChanges:', self.lb_h)
-        self.assertIn('articleSnapshot:', self.lb_h)
-        self.assertIn('getBlobData:', self.lb_h)
-        self.assertIn('@"/git/trees"', self.site_m)
-        self.assertIn('@"/git/commits"', self.site_m)
-        self.assertIn('@"force":@NO', self.site_m)
+    def test_article_operations_use_owner_gateway(self):
+        for method in ('commitChanges:', 'articleSnapshot:', 'getArticleDataAtPath:'):
+            self.assertIn(method, self.lb_h)
+        for path in ('/v1/articles/snapshot', '/v1/articles/file', '/v1/publishes', '/prepare', '/apply'):
+            self.assertIn(path, self.site_m)
+        self.assertNotIn('https://api.github.com', self.site_m)
         self.assertIn('public/assets/', self.site_m)
 
     def test_post_editor_saves_drafts_locally_without_network(self):

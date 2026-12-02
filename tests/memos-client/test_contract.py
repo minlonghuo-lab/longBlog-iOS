@@ -111,14 +111,17 @@ class FixtureSpecTests(unittest.TestCase):
 class SourceAuditTests(unittest.TestCase):
     def test_independent_namespace(self):
         self.assertNotIn('LBSiteData', SOURCE)
-        self.assertIn('get:@"memos-token"', SOURCE)
+        self.assertIn("getValidAccessToken:", SOURCE)
+        self.assertNotIn("memos-token", SOURCE)
         self.assertNotIn('github-token', SOURCE)
     def test_identity_required(self):
         self.assertIn('if (self.authenticationRequired || !self.user)', body('- (NSError *)ready'))
         self.assertIn('/api/v1/user/me', body('- (void)validate:'))
-    def test_keychain_readback_not_silent_fallback(self):
-        self.assertIn('self.keychainFailed = !', body('- (void)setToken:'))
-        self.assertIn('!self.keychainFailed', body('- (BOOL)configured'))
+    def test_access_token_requires_the_current_gateway_capability(self):
+        self.assertIn('hasCapability:@"memos.owner"', body('- (BOOL)configured'))
+        provider = body('- (void)resolveBearerToken:')
+        self.assertLess(provider.index('!self.configured'), provider.index('getValidAccessToken:'))
+        self.assertNotIn('LBKeychain', SOURCE)
     def test_root_https_only(self):
         for guard in ('c.user != nil', 'c.password != nil', 'c.query != nil',
                       'c.fragment != nil', 'c.path.length', '@"https"'):

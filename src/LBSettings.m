@@ -22,19 +22,18 @@ void LBPresentSettings(UIViewController *from) {
 
 @implementation LBSettingsViewController {
   UITextField *_gatewayField;
-  UITextField *_key, *_base, *_gh, *_repo, *_site, *_hosts, *_memosBase, *_memosToken, *_aiBase, *_aiModel, *_aiKey;
+  UITextField *_site, *_hosts, *_aiBase, *_aiModel, *_aiKey;
   UILabel *_folderLabel;
   UILabel *_result;
   UIView *_resultCard;
 
-  UILabel *_unifiedStatus, *_githubStatus, *_workspaceStatus, *_memosStatus, *_chatStatus, *_aiStatus, *_compatStatus;
-  UIView *_authSignedOutBox, *_authSignedInBox, *_reauthBox, *_migrationBox;
-  UILabel *_ownerIdentityTitle, *_ownerIdentityMeta, *_migrationLabel;
+  UILabel *_unifiedStatus, *_workspaceStatus, *_aiStatus;
+  UIView *_authSignedOutBox, *_authSignedInBox, *_reauthBox;
+  UILabel *_ownerIdentityTitle, *_ownerIdentityMeta;
   UILabel *_capPublishChip, *_capMemosChip, *_capChatChip;
   UIButton *_signInButton, *_reauthButton;
 
-  UISwitch *_legacySwitch;
-  UIView *_advancedCard, *_gatewaySection, *_legacyGithubCard, *_legacyMemosCard, *_legacyChatCard;
+  UIView *_advancedCard;
 
   UISegmentedControl *_appearanceControl;
   UIButton *_test;
@@ -206,13 +205,10 @@ static UIView *featureLine(NSString *symbol, UIColor *color, NSString *title, NS
 
 - (void)refreshStatus {
   LBAuthSession *auth = LBAuthSession.shared;
-  BOOL legacy = auth.legacyFallbackEnabled;
   BOOL signedIn = auth.signedIn;
   BOOL reauth = auth.reauthenticationRequired;
 
-  if (legacy) {
-    setChipColor(_unifiedStatus, @"回滚兼容", UIColor.systemIndigoColor);
-  } else if (signedIn && reauth) {
+  if (signedIn && reauth) {
     setChipColor(_unifiedStatus, @"需重新验证", UIColor.systemOrangeColor);
   } else if (signedIn) {
     setChipColor(_unifiedStatus, @"已登录", UIColor.systemGreenColor);
@@ -242,43 +238,11 @@ static UIView *featureLine(NSString *symbol, UIColor *color, NSString *title, NS
     setChipColor(_capMemosChip, memosOn ? @"说说代理 ✓" : @"说说暂停", memosOn ? UIColor.systemGreenColor : UIColor.systemOrangeColor);
     setChipColor(_capChatChip, chatOn ? @"上海留言 ✓" : @"留言暂停", chatOn ? UIColor.systemGreenColor : UIColor.systemOrangeColor);
 
-    NSDictionary *mig = auth.migrationSummary;
-    NSMutableArray *migLines = [NSMutableArray array];
-    for (NSString *k in @[ @"github", @"memos", @"chat" ]) {
-      if ([mig[k] isKindOfClass:NSString.class] && [mig[k] length]) {
-        [migLines addObject:[@"• " stringByAppendingString:mig[k]]];
-      }
-    }
-    _migrationBox.hidden = migLines.count == 0;
-    _migrationLabel.text = [migLines componentsJoinedByString:@"\n"];
-  } else {
-    _migrationBox.hidden = YES;
   }
 
-  BOOL hasSavedLegacy = ([LBKeychain get:@"owner-key"].length > 0 ||
-                         [LBKeychain get:@"github-token"].length > 0 ||
-                         [LBKeychain get:@"memos-token"].length > 0);
-  BOOL customGateway = ![auth.gatewayOrigin isEqualToString:LBDefaultOwnerGatewayOrigin];
-
-  _legacySwitch.on = legacy;
-  setChipColor(_compatStatus, legacy ? @"旧版凭据生效" : @"统一网关生效", legacy ? UIColor.systemOrangeColor : UIColor.systemGreenColor);
-  _gatewaySection.hidden = !customGateway;
-  _advancedCard.hidden = !(hasSavedLegacy || legacy || customGateway);
-  _legacyGithubCard.hidden = !(legacy && hasSavedLegacy);
-  _legacyMemosCard.hidden = !(legacy && hasSavedLegacy);
-  _legacyChatCard.hidden = !(legacy && hasSavedLegacy);
-
-  setChip(_githubStatus, LBGitHub.shared.token.length ? @"已填令牌" : @"未填写", LBGitHub.shared.token.length > 0);
+  _advancedCard.hidden = [auth.gatewayOrigin isEqualToString:LBDefaultOwnerGatewayOrigin];
   setChip(_workspaceStatus, LBMdStore.shared.isCustomFolder ? @"自定义目录" : @"内置目录", YES);
-  setChip(_memosStatus, [LBKeychain get:@"memos-token"].length ? @"已填令牌" : @"未填写", [LBKeychain get:@"memos-token"].length > 0);
-  setChip(_chatStatus, LBAPI.shared.ownerKey.length ? @"已填密钥" : @"未填写", LBAPI.shared.ownerKey.length > 0);
   setChip(_aiStatus, LBAI.shared.configured ? @"已配置" : @"未配置", LBAI.shared.configured);
-
-  if (!_testing) {
-    UIButtonConfiguration *tc = _test.configuration;
-    tc.title = legacy ? @"保存并测试旧版连接" : @"保存设置并验证全站";
-    _test.configuration = tc;
-  }
 }
 
 - (void)authSessionDidChange:(NSNotification *)note {
@@ -311,12 +275,8 @@ static UIView *featureLine(NSString *symbol, UIColor *color, NSString *title, NS
   scroll.bottomEdgeEffect.hidden = YES;
 
   _unifiedStatus = statusChip();
-  _githubStatus = statusChip();
   _workspaceStatus = statusChip();
-  _memosStatus = statusChip();
-  _chatStatus = statusChip();
   _aiStatus = statusChip();
-  _compatStatus = statusChip();
 
   // 1. Unified Owner Login Hero Card
   UIStackView *featureRows = vstack(@[
@@ -339,7 +299,7 @@ static UIView *featureLine(NSString *symbol, UIColor *color, NSString *title, NS
   }]];
 
   _authSignedOutBox = vstack(@[
-    label(@"通过系统安全浏览器完成一次 GitHub 站长验证，本机钥匙串仅保存可随时单台撤销的设备会话，不再保存任何上游长期密钥。",
+    label(@"通过系统浏览器验证 GitHub 站长账号，登录后可以单独撤销任何设备的会话。",
           [LBTheme wenkai:13 weight:UIFontWeightRegular], LBTheme.ink),
     featureRows,
     _signInButton,
@@ -398,8 +358,6 @@ static UIView *featureLine(NSString *symbol, UIColor *color, NSString *title, NS
   ]];
   _reauthBox = reauthWell;
 
-  _migrationLabel = label(@"", [LBTheme wenkai:12 weight:UIFontWeightRegular], LBTheme.muted);
-  _migrationBox = vstack(@[ heading(@"同机升级数据核对"), _migrationLabel ]);
 
   UIButton *devicesBtn = [self linkButton:@"已登录设备" symbol:@"iphone.gen3" color:LBTheme.accent action:@selector(openDevicesPressed)];
   UIButton *signOutBtn = [self linkButton:@"退出本机" symbol:@"rectangle.portrait.and.arrow.right" color:UIColor.systemRedColor action:@selector(signOutPressed)];
@@ -407,7 +365,7 @@ static UIView *featureLine(NSString *symbol, UIColor *color, NSString *title, NS
   accountActions.spacing = 8;
   accountActions.distribution = UIStackViewDistributionFillEqually;
 
-  _authSignedInBox = vstack(@[ identityWell, _reauthBox, _migrationBox, accountActions ]);
+  _authSignedInBox = vstack(@[ identityWell, _reauthBox, accountActions ]);
   ((UIStackView *)_authSignedInBox).spacing = 10;
 
   UIView *unifiedCard = card(vstack(@[
@@ -471,60 +429,13 @@ static UIView *featureLine(NSString *symbol, UIColor *color, NSString *title, NS
     help(@"英文逗号分隔域名，仪表盘直连校验证书剩余有效期。"),
   ]));
 
-  // 6. Gateway & Rollback Compatibility Card
   _gatewayField = [self field:LBDefaultOwnerGatewayOrigin secure:NO url:YES];
   _gatewayField.text = LBAuthSession.shared.gatewayOrigin;
-  _legacySwitch = [UISwitch new];
-  _legacySwitch.onTintColor = UIColor.systemOrangeColor;
-  _legacySwitch.accessibilityLabel = @"启用旧版独立凭据兼容模式";
-  [_legacySwitch addTarget:self action:@selector(legacySwitchChanged:) forControlEvents:UIControlEventValueChanged];
-  UILabel *legacyTitle = label(@"启用旧版独立凭据（回滚兼容）", [LBTheme rounded:14 weight:UIFontWeightSemibold], LBTheme.ink);
-  UIStackView *legacyToggleRow = [[UIStackView alloc] initWithArrangedSubviews:@[ legacyTitle, [UIView new], _legacySwitch ]];
-  legacyToggleRow.alignment = UIStackViewAlignmentCenter;
-
-  _gatewaySection = vstack(@[
+  _advancedCard = card(vstack(@[
+    sectionHeader(@"network.badge.shield.half.filled", UIColor.systemIndigoColor, @"管理网关", nil),
     heading(@"受信任管理网关 HTTPS 根地址"),
     _gatewayField,
-    help(@"默认内置连接受信任管理网关。切换网关域名会自动清空当前会话并隔离本地私有缓存，绝不把旧凭据发往新域名。"),
-  ]);
-
-  _advancedCard = card(vstack(@[
-    sectionHeader(@"network.badge.shield.half.filled", UIColor.systemIndigoColor, @"回滚兼容 · 本机旧版连接", _compatStatus),
-    _gatewaySection,
-    legacyToggleRow,
-    help(@"仅在网关维护或紧急回滚时开启；开启后暂停统一网关请求，改用本机已保存的旧版独立凭据直连各服务。"),
-  ]));
-
-  // Legacy fallback cards (hidden unless legacyFallbackEnabled == YES)
-  _gh = [self field:@"github_pat_… 或 ghp_…" secure:YES url:NO];
-  _gh.text = [LBKeychain get:@"github-token"];
-  _repo = [self field:@"owner/name" secure:NO url:YES];
-  _repo.text = LBStore.repo;
-  _legacyGithubCard = card(vstack(@[
-    sectionHeader(@"chevron.left.forwardslash.chevron.right", UIColor.systemIndigoColor, @"旧版 · GitHub 仓库令牌", _githubStatus),
-    heading(@"GitHub 细粒度令牌"), _gh,
-    heading(@"仓库"), _repo,
-    help(@"仅在回滚兼容模式下使用。统一登录稳定运行后可清空退役。"),
-  ]));
-
-  _memosBase = [self field:LBMemosClient.shared.baseURL secure:NO url:YES];
-  _memosBase.text = LBMemosClient.shared.baseURL;
-  _memosToken = [self field:@"旧版 Memos 访问令牌（留空清除）" secure:YES url:NO];
-  _memosToken.text = [LBKeychain get:@"memos-token"];
-  _legacyMemosCard = card(vstack(@[
-    sectionHeader(@"text.bubble.fill", UIColor.systemTealColor, @"旧版 · 说说独立令牌", _memosStatus),
-    heading(@"Memos 根地址"), _memosBase,
-    heading(@"Memos 访问令牌"), _memosToken,
-  ]));
-
-  _key = [self field:@"粘贴旧版 64 位站长密钥" secure:YES url:NO];
-  _key.text = LBAPI.shared.ownerKey;
-  _base = [self field:LBDefaultAPIBase secure:NO url:YES];
-  _base.text = LBAPI.shared.baseURL;
-  _legacyChatCard = card(vstack(@[
-    sectionHeader(@"bubble.left.and.bubble.right.fill", UIColor.systemBlueColor, @"旧版 · 终端留言密钥", _chatStatus),
-    heading(@"站长密钥"), _key,
-    heading(@"留言接口地址"), _base,
+    help(@"切换网关域名会清除当前会话并隔离本地私有缓存。"),
   ]));
 
   // Floating test/save button + top result card
@@ -560,9 +471,6 @@ static UIView *featureLine(NSString *symbol, UIColor *color, NSString *title, NS
     aiCard,
     siteCard,
     _advancedCard,
-    _legacyGithubCard,
-    _legacyMemosCard,
-    _legacyChatCard,
     notesCard,
   ];
   UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:cards];
@@ -691,13 +599,6 @@ static BOOL https(NSString *s) {
   [self presentViewController:sheet animated:YES completion:nil];
 }
 
-- (void)legacySwitchChanged:(UISwitch *)sender {
-  [[UISelectionFeedbackGenerator new] selectionChanged];
-  LBAuthSession.shared.legacyFallbackEnabled = sender.on;
-  [self refreshStatus];
-  [self show:sender.on ? @"已切换为旧版独立凭据回滚模式" : @"已切回站长统一网关模式" ok:YES];
-}
-
 #pragma mark - Appearance & Navigation Guards
 
 - (NSInteger)segmentIndexForAppearanceMode:(LBAppearanceMode)mode {
@@ -770,19 +671,6 @@ static BOOL https(NSString *s) {
 }
 
 #pragma mark - Validation & Save
-
-static NSString *memosRoot(NSString *value) {
-  NSString *s = trim(value);
-  if ([s rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound ||
-      [s rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
-  NSURLComponents *c = [NSURLComponents componentsWithString:s];
-  if (![c.scheme.lowercaseString isEqualToString:@"https"] || !c.host.length || c.user != nil || c.password != nil ||
-      c.query != nil || c.fragment != nil || (c.path.length && ![c.path isEqualToString:@"/"])) return nil;
-  if (c.port && (c.port.integerValue < 1 || c.port.integerValue > 65535)) return nil;
-  c.scheme = @"https"; c.host = c.host.lowercaseString; c.path = @"";
-  if ([c.port isEqual:@443]) c.port = nil;
-  return c.URL.absoluteString;
-}
 
 static NSString *memosFailure(NSError *error) {
   if (![error.domain isEqualToString:@"LBMemosError"]) return error.localizedDescription ?: @"连接失败，请检查网络后重试";
@@ -885,20 +773,15 @@ static NSString *memosFailure(NSError *error) {
     }
   }
 
-  if (!LBAuthSession.shared.legacyFallbackEnabled) {
-    _unsavedEdits = NO;
-    self.modalInPresentation = NO;
-    self.navigationController.modalInPresentation = NO;
-    if (!LBAuthSession.shared.signedIn || LBAuthSession.shared.reauthenticationRequired) {
-      [LBSiteData.shared refreshAll:nil];
-      [self show:@"基础与 AI 设置已保存。请点按上方「使用 GitHub 统一登录」连接站长服务。" ok:YES];
-      return;
-    }
-    [self runUnifiedHealthCheckWithPrefix:nil];
+  _unsavedEdits = NO;
+  self.modalInPresentation = NO;
+  self.navigationController.modalInPresentation = NO;
+  if (!LBAuthSession.shared.signedIn || LBAuthSession.shared.reauthenticationRequired) {
+    [LBSiteData.shared refreshAll:nil];
+    [self show:@"基础与 AI 设置已保存。请点按上方「使用 GitHub 统一登录」连接站长服务。" ok:YES];
     return;
   }
-
-  [self saveAndTestLegacy];
+  [self runUnifiedHealthCheckWithPrefix:nil];
 }
 
 - (void)runUnifiedHealthCheckWithPrefix:(NSString *)prefix {
@@ -971,108 +854,6 @@ static NSString *memosFailure(NSError *error) {
       dispatch_group_leave(g);
     }];
   }
-
-  dispatch_group_notify(g, dispatch_get_main_queue(), ^{
-    if (revision != self->_saveGeneration) return;
-    [self setTesting:NO];
-    BOOL ok = YES;
-    for (NSString *l in lines) if ([l hasPrefix:@"✕"]) ok = NO;
-    [self show:[lines componentsJoinedByString:@"\n"] ok:ok];
-    [[UINotificationFeedbackGenerator feedbackGeneratorForView:self.view] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
-    [LBSiteData.shared refreshAll:nil];
-  });
-}
-
-- (void)saveAndTestLegacy {
-  NSUInteger revision = ++_saveGeneration;
-  NSString *memosBase = memosRoot(_memosBase.text), *memosToken = trim(_memosToken.text);
-  if (!memosBase) return [self show:@"Memos 地址必须是 HTTPS 根地址，不带路径、查询参数或账号密码" ok:NO];
-  if ([memosToken rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound ||
-      [memosToken rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)
-    return [self show:@"Memos 令牌不能包含空格或控制字符；留空可断开连接" ok:NO];
-  NSString *key = trim(_key.text), *gh = trim(_gh.text), *repo = trim(_repo.text);
-  NSRegularExpression *hex = [NSRegularExpression regularExpressionWithPattern:@"^[a-f0-9]{64}$" options:0 error:nil];
-  if (key.length && ![hex firstMatchInString:key options:0 range:NSMakeRange(0, key.length)]) return [self show:@"站长密钥应为 64 位小写十六进制" ok:NO];
-  if (!https(trim(_base.text))) return [self show:@"留言接口地址必须是 HTTPS 链接" ok:NO];
-  if ([repo rangeOfString:@"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" options:NSRegularExpressionSearch].location == NSNotFound)
-    return [self show:@"仓库格式应为 owner/name" ok:NO];
-  if ([gh rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) return [self show:@"GitHub 令牌不能包含空格" ok:NO];
-
-  BOOL siteChanged = ![gh isEqualToString:[LBKeychain get:@"github-token"] ?: @""] || ![repo isEqualToString:LBStore.repo];
-  BOOL chatChanged = ![key isEqualToString:LBAPI.shared.ownerKey ?: @""] || ![trim(_base.text) isEqualToString:LBAPI.shared.baseURL];
-  LBMemosClient *memos = LBMemosClient.shared;
-  BOOL memosChanged = ![memosBase isEqualToString:memosRoot(memos.baseURL)] ||
-      ![memosToken isEqualToString:trim([LBKeychain get:@"memos-token"])];
-  if (memosChanged && ![memos configureBaseURL:memosBase token:memosToken]) {
-    [self show:@"Memos 钥匙串保存失败，请检查应用签名和钥匙串权限" ok:NO];
-    return;
-  }
-  NSUInteger memosGeneration = memos.generation;
-  _memosBase.text = memosBase;
-  _memosToken.text = memosToken;
-  LBAPI.shared.ownerKey = key;
-  LBAPI.shared.baseURL = trim(_base.text);
-  if (chatChanged) [LBSync.shared resetBaseline];
-  LBGitHub.shared.token = gh;
-  if (![LBAPI.shared.ownerKey ?: @"" isEqualToString:key] || ![[LBKeychain get:@"github-token"] ?: @"" isEqualToString:gh]) {
-    [self show:@"钥匙串保存失败，请检查应用签名和钥匙串权限；旧凭据未被覆盖时会保留" ok:NO];
-    return;
-  }
-  LBStore.repo = repo;
-  _unsavedEdits = NO;
-  self.modalInPresentation = NO;
-  self.navigationController.modalInPresentation = NO;
-  if (siteChanged) [LBSiteData.shared resetConnection];
-
-  [self setTesting:YES];
-  [self show:@"正在测试旧版独立凭据连接…" ok:YES];
-  NSMutableArray *lines = [NSMutableArray array];
-  [lines addObject:[NSString stringWithFormat:@"✓ 文章工作区：%@%@", LBMdStore.shared.folderDisplayName, LBMdStore.shared.isCustomFolder ? @" (自定义)" : @" (内置)"]];
-  dispatch_group_t g = dispatch_group_create();
-  if (key.length) {
-    dispatch_group_enter(g);
-    [LBSync.shared refresh:^(BOOL fresh) {
-      (void)fresh;
-      dispatch_async(dispatch_get_main_queue(), ^{
-        NSError *e = LBSync.shared.lastError;
-        [lines addObject:e ? [@"✕ 留言：" stringByAppendingString:e.localizedDescription]
-                           : [NSString stringWithFormat:@"✓ 留言：%lu 个进行中的会话", (unsigned long)LBSync.shared.sessions.count]];
-        dispatch_group_leave(g);
-      });
-    }];
-  } else [lines addObject:@"– 留言：未填写旧版站长密钥"];
-  if (gh.length) {
-    dispatch_group_enter(g);
-    [LBMdStore.shared syncFromGitHub:^(NSError *e) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        [lines addObject:e ? [@"✕ 文章下载：" stringByAppendingString:e.localizedDescription] : @"✓ GitHub：文章与附件已同步到当前目录"];
-        dispatch_group_leave(g);
-      });
-    }];
-  } else [lines addObject:@"– GitHub：未填写旧版令牌"];
-  NSString *aiModel = trim(_aiModel.text), *aiKey = trim(_aiKey.text), *aiBase = trim(_aiBase.text);
-  if (LBAI.shared.configured) {
-    dispatch_group_enter(g);
-    [LBAI.shared streamSystem:@"Reply with OK." prompt:@"ping" maxTokens:1 onDelta:^(NSString *text) { (void)text; } done:^(NSString *full, NSError *error) {
-      (void)full;
-      [lines addObject:error ? [@"✕ AI：" stringByAppendingString:error.localizedDescription] : [@"✓ AI：模型可用 · " stringByAppendingString:aiModel]];
-      dispatch_group_leave(g);
-    }];
-  } else if (aiKey.length || aiBase.length || aiModel.length) {
-    [lines addObject:@"✕ AI：接口地址、模型和密钥需全部填写"];
-  }
-  if (memosToken.length) {
-    dispatch_group_enter(g);
-    [memos validate:^(NSDictionary *user, NSError *error) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if (revision == self->_saveGeneration && memosGeneration == memos.generation) {
-          [lines addObject:error ? [@"✕ Memos：" stringByAppendingString:memosFailure(error)] :
-              (user ? @"✓ Memos：身份已验证" : @"✕ Memos：身份验证失败")];
-        }
-        dispatch_group_leave(g);
-      });
-    }];
-  } else [lines addObject:@"– Memos：未填写旧版令牌"];
 
   dispatch_group_notify(g, dispatch_get_main_queue(), ^{
     if (revision != self->_saveGeneration) return;

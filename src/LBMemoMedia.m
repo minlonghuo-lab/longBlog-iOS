@@ -55,7 +55,7 @@ static NSURL *LBMMFileURL(NSString *transportBase, NSNumber *identifier) {
       !LBMMInteger(identifier, YES) || (c.port && (!LBMMInteger(c.port, YES) || c.port.integerValue > 65535))) return nil;
   NSString *prefix = c.path ?: @"";
   while ([prefix hasSuffix:@"/"]) prefix = [prefix substringToIndex:prefix.length - 1];
-  if (prefix.length && ![prefix isEqual:@"/v1/memos"]) return nil;
+  if (![prefix isEqual:@"/v1/memos"]) return nil;
   c.scheme = @"https"; c.host = c.host.lowercaseString;
   if ([c.port isEqual:@443]) c.port = nil;
   c.path = [NSString stringWithFormat:@"%@/api/v1/resource/%lld/file", prefix, identifier.longLongValue];

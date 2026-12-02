@@ -89,13 +89,18 @@
 
 @implementation LBReviewViewController {
   NSString *_orig, *_edited, *_sha, *_head, *_repo;
+  NSUInteger _identityEra;
   void (^_done)(NSString *);
   UITextField *_message;
   UIButton *_commit;
   UILabel *_status;
 }
 - (instancetype)initWithOriginal:(NSString *)o edited:(NSString *)e sha:(NSString *)sha head:(NSString *)head done:(void (^)(NSString *))done {
-  if ((self = [super init])) { _orig = o; _edited = e; _sha = sha; _head = head; _repo = LBGitHub.shared.repository; _done = [done copy]; }
+  if ((self = [super init])) {
+    _orig = o; _edited = e; _sha = sha; _head = head; _repo = LBGitHub.shared.repository;
+    _identityEra = LBAuthSession.shared.identityEra;
+    _done = [done copy];
+  }
   return self;
 }
 /// Line diff by key: the editor only replaces/inserts/removes whole lines.
@@ -178,13 +183,13 @@
 }
 - (void)cancel { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)commit {
-  if (![_repo isEqualToString:LBGitHub.shared.repository]) {
-    _status.text = @"仓库已切换，请返回并重新加载配置";
+  if (_identityEra != LBAuthSession.shared.identityEra || !LBGitHub.shared.configured ||
+      ![_repo isEqualToString:LBGitHub.shared.repository]) {
+    _status.text = @"站长会话或仓库已切换，请返回并重新加载配置";
     _status.textColor = UIColor.systemRedColor;
     return;
   }
-  BOOL unifiedMode = !LBAuthSession.shared.legacyFallbackEnabled;
-  if (unifiedMode && !_head.length) {
+  if (!_head.length) {
     _status.text = @"缺少配置基线提交号，请返回下拉刷新后再提交";
     _status.textColor = UIColor.systemRedColor;
     return;
@@ -218,44 +223,40 @@
     [self dismissViewControllerAnimated:YES completion:nil];
   };
 
-  if (unifiedMode) {
-    LBEnvFile *origEnv = [LBEnvFile parse:_orig ?: @""];
-    LBEnvFile *editedEnv = [LBEnvFile parse:_edited ?: @""];
-    NSDictionary<NSString *, NSString *> *origValues = [origEnv values];
-    NSDictionary<NSString *, NSString *> *editedValues = [editedEnv values];
-    NSMutableDictionary<NSString *, NSString *> *setDict = [NSMutableDictionary dictionary];
-    for (NSString *key in editedValues) {
-      if (![key hasPrefix:@"PUBLIC_"]) continue;
-      NSString *after = editedValues[key];
-      NSString *before = origValues[key];
-      if (!before || ![before isEqualToString:after]) {
-        setDict[key] = after;
-      }
+  LBEnvFile *origEnv = [LBEnvFile parse:_orig ?: @""];
+  LBEnvFile *editedEnv = [LBEnvFile parse:_edited ?: @""];
+  NSDictionary<NSString *, NSString *> *origValues = [origEnv values];
+  NSDictionary<NSString *, NSString *> *editedValues = [editedEnv values];
+  NSMutableDictionary<NSString *, NSString *> *setDict = [NSMutableDictionary dictionary];
+  for (NSString *key in editedValues) {
+    if (![key hasPrefix:@"PUBLIC_"]) continue;
+    NSString *after = editedValues[key];
+    NSString *before = origValues[key];
+    if (!before || ![before isEqualToString:after]) {
+      setDict[key] = after;
     }
-    NSSet<NSNumber *> *editedFriends = [NSSet setWithArray:[editedEnv friendIndexes]];
-    NSMutableArray<NSNumber *> *removedFriends = [NSMutableArray array];
-    for (NSNumber *idx in [origEnv friendIndexes]) {
-      if (![editedFriends containsObject:idx]) {
-        [removedFriends addObject:idx];
-      }
-    }
-    NSMutableArray<NSString *> *unsetKeys = [NSMutableArray array];
-    for (NSString *key in origValues) {
-      if (![key hasPrefix:@"PUBLIC_FRIEND_"] || editedValues[key] != nil) continue;
-      BOOL covered = NO;
-      for (NSNumber *idx in removedFriends) {
-        if ([key hasPrefix:[NSString stringWithFormat:@"PUBLIC_FRIEND_%@_", idx]]) { covered = YES; break; }
-      }
-      if (!covered) [unsetKeys addObject:key];
-    }
-    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
-    if (setDict.count) changes[@"set"] = setDict;
-    if (removedFriends.count) changes[@"remove_friends"] = removedFriends;
-    if (unsetKeys.count) changes[@"unset"] = unsetKeys;
-    [LBGitHub.shared publishSiteConfigChanges:changes baseHead:_head baseBlob:_sha message:msg done:handleCommitResult];
-  } else {
-    [LBGitHub.shared putFile:@".env" text:_edited sha:_sha message:msg done:handleCommitResult];
   }
+  NSSet<NSNumber *> *editedFriends = [NSSet setWithArray:[editedEnv friendIndexes]];
+  NSMutableArray<NSNumber *> *removedFriends = [NSMutableArray array];
+  for (NSNumber *idx in [origEnv friendIndexes]) {
+    if (![editedFriends containsObject:idx]) {
+      [removedFriends addObject:idx];
+    }
+  }
+  NSMutableArray<NSString *> *unsetKeys = [NSMutableArray array];
+  for (NSString *key in origValues) {
+    if (![key hasPrefix:@"PUBLIC_FRIEND_"] || editedValues[key] != nil) continue;
+    BOOL covered = NO;
+    for (NSNumber *idx in removedFriends) {
+      if ([key hasPrefix:[NSString stringWithFormat:@"PUBLIC_FRIEND_%@_", idx]]) { covered = YES; break; }
+    }
+    if (!covered) [unsetKeys addObject:key];
+  }
+  NSMutableDictionary *changes = [NSMutableDictionary dictionary];
+  if (setDict.count) changes[@"set"] = setDict;
+  if (removedFriends.count) changes[@"remove_friends"] = removedFriends;
+  if (unsetKeys.count) changes[@"unset"] = unsetKeys;
+  [LBGitHub.shared publishSiteConfigChanges:changes baseHead:_head baseBlob:_sha message:msg done:handleCommitResult];
 }
 @end
 
@@ -506,7 +507,7 @@
 }
 - (void)review {
   if (![_baseRepo isEqualToString:LBGitHub.shared.repository]) { [self dataChanged]; return; }
-  if (!_baseSha || (!LBAuthSession.shared.legacyFallbackEnabled && !_baseHead)) {
+  if (!_baseSha || !_baseHead) {
     [LBSiteData.shared refreshEnv:nil];
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"正在同步最新版本" message:@"刚提交过的配置需要先从远端重新读取基线，请稍候再提交。" preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];

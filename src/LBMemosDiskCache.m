@@ -82,40 +82,6 @@ static BOOL LBCRows(id rows, NSNumber *uid, NSString *state) {
   dispatch_once(&once, ^{ queue = dispatch_queue_create("com.longblog.memos.cache.binding", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
   return queue;
 }
-+ (NSURL *)bindingURLForBase:(NSString *)base token:(NSString *)token {
-  if (!base.length || !token.length) return nil;
-  NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-  NSURL *directory = [support URLByAppendingPathComponent:@"MemosCacheBindings-v1" isDirectory:YES];
-  NSString *key = LBCHash([NSString stringWithFormat:@"%@\n%@", base, LBCHash(token)]);
-  return [directory URLByAppendingPathComponent:[key stringByAppendingString:@".json"]];
-}
-+ (void)loadBindingForBase:(NSString *)base token:(NSString *)token done:(void (^)(NSNumber *))done {
-  NSURL *url = [self bindingURLForBase:base token:token];
-  dispatch_async([self bindingQueue], ^{
-    NSDictionary *attrs = url ? [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:NULL] : nil;
-    id raw = nil;
-    if ([attrs[NSFileType] isEqual:NSFileTypeRegular] && [attrs[NSFileSize] unsignedLongLongValue] <= 1024) {
-      NSData *data = [NSData dataWithContentsOfURL:url options:0 error:NULL]; raw = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
-    }
-    NSNumber *uid = [raw isKindOfClass:NSDictionary.class] && [raw[@"version"] isEqual:@1] && [raw[@"userID"] isKindOfClass:NSNumber.class] ? raw[@"userID"] : nil;
-    if (uid && (CFGetTypeID((__bridge CFTypeRef)uid) == CFBooleanGetTypeID() || uid.doubleValue < 1 || uid.doubleValue > 9007199254740991.0 || uid.doubleValue != (double)uid.unsignedLongLongValue)) uid = nil;
-    dispatch_async(dispatch_get_main_queue(), ^{ done(uid); });
-  });
-}
-+ (void)saveBindingForBase:(NSString *)base token:(NSString *)token userID:(NSNumber *)uid done:(void (^)(NSError *))done {
-  NSURL *url = [self bindingURLForBase:base token:token];
-  dispatch_async([self bindingQueue], ^{
-    NSURL *directory = url.URLByDeletingLastPathComponent; NSFileManager *fm = NSFileManager.defaultManager;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"version":@1, @"userID":uid} options:0 error:NULL];
-    BOOL ok = url && [fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:@{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication} error:NULL] && LBCProtect(directory) && [data writeToURL:url options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:NULL] && LBCProtect(url);
-    NSError *error = ok ? nil : LBCErr(@"离线身份绑定保存失败，下次启动需联网验证后读取缓存。");
-    dispatch_async(dispatch_get_main_queue(), ^{ done(error); });
-  });
-}
-+ (void)revokeBindingForBase:(NSString *)base token:(NSString *)token {
-  NSURL *url = [self bindingURLForBase:base token:token]; if (!url) return;
-  dispatch_async([self bindingQueue], ^{ [NSFileManager.defaultManager removeItemAtURL:url error:NULL]; });
-}
 + (NSURL *)subjectBindingURLForBase:(NSString *)base subject:(NSString *)subject {
   if (!base.length || !subject.length) return nil;
   NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;

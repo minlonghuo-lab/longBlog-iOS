@@ -63,7 +63,6 @@ typedef void (^HTTPCompletion)(NSData *, NSURLResponse *, NSError *);
 }
 
 - (NSString *)gatewayOrigin { return @"https://example.test"; }
-- (BOOL)legacyFallbackEnabled { return NO; }
 - (BOOL)saveBundleToKeychain:(NSDictionary *)bundle { return bundle != nil; }
 - (void)resetAuthenticatedServices {}
 

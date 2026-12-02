@@ -73,9 +73,14 @@ class NativeContracts(unittest.TestCase):
         self.assertIn('if (generation != self->_generation) return', read('LBSync.m'))
 
     def test_keychain_update_preserves_existing_secret_on_failure(self):
-        self.assertIn('SecItemUpdate', read('LBAPI.m'))
-        self.assertIn('SecItemUpdate', read('LBSite.m'))
-        self.assertIn('钥匙串保存失败', read('LBSettings.m'))
+        method = read('LBAuth.m').split('- (BOOL)saveBundleToKeychain:', 1)[1].split('- (void)deleteBundleFromKeychain', 1)[0]
+        self.assertLess(method.index('SecItemUpdate'), method.index('status == errSecItemNotFound'))
+        self.assertLess(method.index('status == errSecItemNotFound'), method.index('SecItemAdd'))
+        self.assertNotIn('SecItemDelete', method)
+        self.assertIn('return status == errSecSuccess;', method)
+        self.assertIn('SecItemUpdate', read('LBSite.m'))  # Independent AI credential storage.
+        self.assertIn('LBAuthErrorKeychainFailed', read('LBAuth.m'))
+        self.assertIn('钥匙串保存 AI 密钥失败', read('LBSettings.m'))
 
     def test_authenticated_redirect_is_not_followed(self):
         s = read('LBAPI.m')
