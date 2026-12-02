@@ -1,3 +1,4 @@
+#import "LBDraftCloud.h"
 #import "LBPostEditor.h"
 #import "LBMdStore.h"
 #import "LBMarkdown.h"
@@ -285,6 +286,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
     } else {
       _noteId = [LBMdStore.shared generateUniqueNoteID];
     }
+    [LBDraftCloud.shared protectDraft:_noteId forEditor:self];
     NSDictionary *stored = [LBMdStore.shared loadArticle:_noteId];
     if (stored) _original = [stored copy];
     _hasSavedArticle = stored != nil;
@@ -492,6 +494,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
+  [LBDraftCloud.shared protectDraft:_noteId forEditor:self];
   self.presentationController.delegate = self;
   self.navigationController.presentationController.delegate = self;
   self.navigationController.modalInPresentation = YES;
@@ -561,6 +564,9 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 - (void)viewWillDisappear:(BOOL)animated {
   [super viewWillDisappear:animated];
   [self saveDraftToDisk];
+  if (self.isMovingFromParentViewController || self.navigationController.isBeingDismissed || self.isBeingDismissed) {
+    [LBDraftCloud.shared protectDraft:nil forEditor:self];
+  }
 }
 
 - (void)applicationWillResignActive:(NSNotification *)notification {
@@ -703,6 +709,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
     if (!self->_hasSavedArticle && recoveredID.length &&
         [recoveredID rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet.invertedSet].location == NSNotFound) {
       self->_noteId = recoveredID;
+      [LBDraftCloud.shared protectDraft:recoveredID forEditor:self];
     }
     self->_titleField.text = LBEditorString(draft[@"title"]);
     self->_textView.text = draftBody;
@@ -1654,6 +1661,7 @@ static NSString *LBStripHeading(NSString *line) {
     [confirm addAction:[UIAlertAction actionWithTitle:@"继续编辑" style:UIAlertActionStyleCancel handler:nil]];
     [confirm addAction:[UIAlertAction actionWithTitle:@"退出" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
       self->_closed = YES;
+      [LBDraftCloud.shared protectDraft:nil forEditor:self];
       ++self->_attachmentGeneration;
       [self dismissViewControllerAnimated:YES completion:nil];
     }]];
@@ -1663,6 +1671,7 @@ static NSString *LBStripHeading(NSString *line) {
     [_draftTimer invalidate];
     _draftTimer = nil;
     _closed = YES;
+    [LBDraftCloud.shared protectDraft:nil forEditor:self];
     ++_attachmentGeneration;
     [self dismissViewControllerAnimated:YES completion:nil];
   }
@@ -1714,6 +1723,7 @@ static NSString *LBStripHeading(NSString *line) {
   [NSNotificationCenter.defaultCenter postNotificationName:LBPostEditorDidFinish object:self userInfo:@{@"message": message}];
   UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message);
   _closed = YES;
+  [LBDraftCloud.shared protectDraft:nil forEditor:self];
   ++_attachmentGeneration;
   if (_saved) _saved(post);
   [self dismissViewControllerAnimated:YES completion:nil];

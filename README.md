@@ -218,3 +218,11 @@ python3 tools/build_local.py /path/to/ios-dev/scripts/mk.py
 - **Mermaid 12.2.0**：MIT / 复合开源许可证，见 `resources/Reader/vendor/Mermaid-LICENSE.txt` 及 `Mermaid-THIRD-PARTY-NOTICES.txt`
 - **LXGW WenKai Screen / EB Garamond / JetBrains Mono 字体**：OFL 1.1 / MIT，见各字体目录内声明及 `SiteFonts-PROVENANCE.json`
 - **Boxicons**：MIT 许可证，见 `resources/Reader/vendor/Boxicons-LICENSE.txt`
+
+### iCloud Drive 草稿同步
+
+先在 iCloud Drive 创建一个专用文件夹，例如「longBlog 草稿」。在 iPhone 和 Mac 分别进入「个人设置 → iCloud 同步 → 选择文件夹」，从系统选择器选择同一个文件夹，并让两端使用同一个博客仓库。App 会记住各设备的文件夹授权。更换设备或授权失效时，重新选择原来的文件夹即可。
+
+已保存的文章草稿和附件首先写入本机工作区，然后才将副本同步到文件夹。双端同时编辑时保留冲突副本。未点保存的编辑恢复记录保存在本机。打开 App 会补同步，iOS 的后台运行由系统安排。若只需暂时停止同步，可在设置中关掉「同步文章草稿」。
+
+文件夹由用户通过系统选择器授权，现有安装签名流程即可使用，无需注册专用 iCloud 容器或开通 Apple 开发者会员。

@@ -104,6 +104,13 @@ extern NSString *const LBMdStoreDidChange;
 /// Helper: serialize frontmatter and body to a Markdown string.
 + (NSString *)serializeFrontmatter:(NSDictionary *)meta body:(NSString *)body;
 
+/// Internal draft-only iCloud bridge. An absent snapshot means the workspace is busy or unsafe.
+- (nullable NSDictionary *)cloudDraftWorkspaceAtRoot:(NSURL *)root repository:(NSString *)repo;
+- (nullable NSDictionary *)cloudDraftSnapshot:(NSString *)noteID root:(NSURL *)root
+                                    repository:(NSString *)repo trackedFiles:(nullable NSDictionary *)trackedFiles;
+- (BOOL)installCloudDraft:(nullable NSDictionary *)files noteID:(NSString *)noteID expected:(NSString *)expected
+                     root:(NSURL *)root repository:(NSString *)repo;
+
 @end
 
 NS_ASSUME_NONNULL_END
