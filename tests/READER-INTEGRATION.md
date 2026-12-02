@@ -9,7 +9,7 @@ frameworks: [UIKit, Foundation, CoreGraphics, QuartzCore, Security, UserNotifica
 resources: [resources/*.png, resources/Reader]
 ```
 
-`ios-dev/scripts/mk.py` copies directory resources recursively into `LongBlogInbox.app/Reader/`. Preserve `Reader/vendor/fonts/`; KaTeX CSS uses relative font URLs. There is no Info.plist font registration requirement (fonts are WebKit-only) and no ATS exception, Swift, CDN script, or new entitlement.
+`ios-dev/scripts/mk.py` copies directory resources recursively into `longBlog.app/Reader/`. Preserve `Reader/vendor/fonts/`; KaTeX CSS uses relative font URLs. There is no Info.plist font registration requirement (fonts are WebKit-only) and no ATS exception, Swift, CDN script, or new entitlement.
 
 ## Source layout
 

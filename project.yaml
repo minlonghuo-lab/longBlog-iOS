@@ -1,9 +1,9 @@
-# LongBlog Inbox — native Objective-C, built on-device with ios-dev/scripts/mk.py
-name: LongBlogInbox
+# longBlog — native Objective-C, built on-device with ios-dev/scripts/mk.py
+name: longBlog
 display_name: longBlog
 bundle_id: longBlog
 version: "2.16.0"
-build: "72"
+build: "73"
 min_ios: "26.0"
 sdk: ~/.ios-sdk/iPhoneOS26.5.sdk
 sources: [src/*.m]

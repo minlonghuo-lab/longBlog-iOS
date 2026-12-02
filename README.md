@@ -161,6 +161,7 @@ flowchart TD
 
 ### 构建环境
 
+- App 包与 IPA 文件的名称使用 `longBlog`。
 - 目标最低版本：**iOS 26.0**，arm64。
 - 声明使用 `~/.ios-sdk/iPhoneOS26.5.sdk`，SDK 路径可在 `project.yaml` 调整。
 - 原生编译器为 clang，链接/打包依赖外部 **Minis ios-dev buildkit**；需要 Python 3、PyYAML、相应工具链和 Apple SDK。
