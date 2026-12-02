@@ -77,8 +77,9 @@ class MdStoreContracts(unittest.TestCase):
         self.assertIn('UTTypeFolder', self.content_m)
         self.assertIn('LBMdStoreDidChange', self.content_m)
 
-    def test_settings_contains_markdown_workspace_card(self):
-        self.assertIn('文章工作区 · Markdown 本地目录', self.settings_m)
+    def test_settings_contains_markdown_workspace_page(self):
+        self.assertIn('openPage:LBSettingsPageWorkspace', self.settings_m)
+        self.assertIn('case LBSettingsPageWorkspace:', self.settings_m)
         self.assertIn('chooseFolderPressed', self.settings_m)
         self.assertIn('resetFolderPressed', self.settings_m)
 

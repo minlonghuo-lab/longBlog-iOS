@@ -12,6 +12,7 @@
 // inspect UIKit's private bar hierarchy or change a scroll view's delegate.
 @interface LBTabBarController : UITabBarController <UINavigationControllerDelegate, UITabBarControllerDelegate>
 - (void)updateMinimizePolicy;
+- (void)returnFromConfig;
 @end
 
 @implementation LBTabBarController {
@@ -21,6 +22,7 @@
   BOOL _policyUpdateScheduled;
   BOOL _applyingPolicy;
   NSUInteger _navigationRevision;
+  NSString *_tabBeforeConfig;
 }
 - (BOOL)shouldHideTabBarForViewController:(UIViewController *)vc {
   return [vc isKindOfClass:LBPostReaderViewController.class] ||
@@ -136,6 +138,7 @@
     UISelectionFeedbackGenerator *feedback = [UISelectionFeedbackGenerator new];
     [feedback selectionChanged];
   }
+  [self rememberTabBeforeConfig:self.selectedTab newTab:selectedTab];
   [super setSelectedTab:selectedTab];
   [self updateMinimizePolicy];
 }
@@ -143,7 +146,24 @@
   [super setSelectedViewController:viewController];
   [self updateMinimizePolicy];
 }
+- (void)rememberTabBeforeConfig:(UITab *)previousTab newTab:(UITab *)newTab {
+  if ([newTab.identifier isEqualToString:@"config"] &&
+      previousTab.identifier.length && ![previousTab.identifier isEqualToString:@"config"]) {
+    _tabBeforeConfig = [previousTab.identifier copy];
+  }
+}
+- (void)returnFromConfig {
+  if (![self.selectedTab.identifier isEqualToString:@"config"]) return;
+  for (UITab *tab in self.tabs) {
+    if ([tab.identifier isEqualToString:_tabBeforeConfig ?: @"dashboard"]) {
+      self.selectedTab = tab;
+      return;
+    }
+  }
+  self.selectedTab = self.tabs.firstObject;
+}
 - (void)tabBarController:(UITabBarController *)tabs didSelectTab:(UITab *)selectedTab previousTab:(UITab *)previousTab {
+  [self rememberTabBeforeConfig:previousTab newTab:selectedTab];
   if (selectedTab != previousTab && LBShouldAnimate(YES)) {
     UISelectionFeedbackGenerator *feedback = [UISelectionFeedbackGenerator new];
     [feedback selectionChanged];
@@ -224,6 +244,51 @@
 
 @end
 
+static BOOL LBWorkspaceUnlocked(void) {
+  LBAuthSession *auth = LBAuthSession.shared;
+  return auth.signedIn && !auth.reauthenticationRequired;
+}
+
+UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
+  __weak UIViewController *weakController = controller;
+  UIImage *avatar = [UIImage systemImageNamed:@"person.crop.circle.fill"
+                            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]];
+  UIAction *action = [UIAction actionWithTitle:@"" image:avatar identifier:nil handler:^(UIAction *sender) {
+    UIViewController *source = weakController;
+    if (source) LBPresentSettings(source.tabBarController ?: source);
+  }];
+  UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithPrimaryAction:action];
+  item.accessibilityLabel = @"个人账户";
+  item.accessibilityIdentifier = @"longblog.account";
+  item.tintColor = LBTheme.accent;
+  return item;
+}
+
+@interface LBLockedTabViewController : UIViewController
+@property (nonatomic, copy, nullable) void (^returnToPreviousTab)(void);
+@end
+
+@implementation LBLockedTabViewController
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.view.backgroundColor = LBTheme.paper;
+  self.navigationItem.rightBarButtonItem = LBAccountBarButton(self);
+  if (self.returnToPreviousTab) {
+    UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(returnFromConfig)];
+    swipe.direction = UISwipeGestureRecognizerDirectionLeft;
+    [self.view addGestureRecognizer:swipe];
+  }
+}
+- (void)returnFromConfig {
+  if (self.returnToPreviousTab) self.returnToPreviousTab();
+}
+- (BOOL)accessibilityPerformEscape {
+  if (!self.returnToPreviousTab) return [super accessibilityPerformEscape];
+  [self returnFromConfig];
+  return YES;
+}
+@end
+
 @implementation LBAppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
   [LBTheme registerAppFonts];
@@ -241,7 +306,7 @@
 
   [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:LBRefreshTaskID usingQueue:nil
                                                    launchHandler:^(BGTask *task) { [self handleRefresh:(BGAppRefreshTask *)task]; }];
-  [LBMemoOutboxManager.shared resumePendingIfNeeded];
+  if (LBWorkspaceUnlocked()) [LBMemoOutboxManager.shared resumePendingIfNeeded];
   return YES;
 }
 - (UISceneConfiguration *)application:(UIApplication *)app configurationForConnectingSceneSession:(UISceneSession *)s
@@ -251,6 +316,10 @@
   return c;
 }
 - (void)handleRefresh:(BGAppRefreshTask *)task {
+  if (!LBWorkspaceUnlocked() || !LBAPI.shared.configured) {
+    [task setTaskCompletedWithSuccess:YES];
+    return;
+  }
   [LBSync.shared scheduleBackgroundRefresh]; // chain the next one first
   __block BOOL finished = NO;
   __weak BGAppRefreshTask *weakTask = task;
@@ -265,12 +334,12 @@
 #pragma mark Notifications
 - (void)userNotificationCenter:(UNUserNotificationCenter *)c willPresentNotification:(UNNotification *)n
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
-  done(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound | UNNotificationPresentationOptionList);
+  done(LBWorkspaceUnlocked() ? UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound | UNNotificationPresentationOptionList : UNNotificationPresentationOptionNone);
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)c didReceiveNotificationResponse:(UNNotificationResponse *)r
          withCompletionHandler:(void (^)(void))done {
   NSString *sid = r.notification.request.content.userInfo[@"sessionId"];
-  if (![sid isKindOfClass:NSString.class]) { done(); return; }
+  if (!LBWorkspaceUnlocked() || ![sid isKindOfClass:NSString.class]) { done(); return; }
   if ([r isKindOfClass:UNTextInputNotificationResponse.class]) {
     NSString *text = [((UNTextInputNotificationResponse *)r).userText
         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -298,8 +367,14 @@
 
 @implementation LBSceneDelegate {
   LBInboxViewController *_inbox;
-  UITabBarController *_tabs;
+  LBTabBarController *_tabs;
   UITab *_inboxTab;
+  BOOL _showingWorkspace;
+  BOOL _hasRenderedWorkspace;
+  BOOL _requestedNotificationPermission;
+  NSUInteger _workspaceIdentityEra;
+  id _openSessionObserver;
+  id _syncObserver;
 }
 static UINavigationController *navFor(UIViewController *vc) {
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:vc];
@@ -308,68 +383,155 @@ static UINavigationController *navFor(UIViewController *vc) {
   nav.navigationBar.prefersLargeTitles = NO;
   return nav;
 }
+- (UIViewController *)lockedRootForTabID:(NSString *)identifier title:(NSString *)title {
+  LBLockedTabViewController *locked = [LBLockedTabViewController new];
+  locked.title = [identifier isEqualToString:@"dashboard"] ? @"longBlog" : title;
+  if ([identifier isEqualToString:@"config"]) {
+    __weak LBTabBarController *tabs = _tabs;
+    locked.returnToPreviousTab = ^{ [tabs returnFromConfig]; };
+  }
+  return locked;
+}
+
+- (void)installTabs {
+  NSArray *specs = @[
+    @[ @"dashboard", @"仪表盘", @"gauge.with.dots.needle.67percent" ],
+    @[ @"inbox", @"留言", @"bubble.left.and.text.bubble.right" ],
+    @[ @"posts", @"文章", @"doc.richtext" ],
+    @[ @"memos", @"说说", @"text.bubble" ],
+    @[ @"config", @"配置", @"slider.horizontal.3" ],
+  ];
+  NSMutableArray<UITab *> *tabs = [NSMutableArray arrayWithCapacity:specs.count];
+  for (NSArray<NSString *> *spec in specs) {
+    UIViewController *locked = [self lockedRootForTabID:spec[0] title:spec[1]];
+    UINavigationController *navigation = navFor(locked);
+    navigation.delegate = _tabs;
+    UITab *tab = [[UITab alloc] initWithTitle:spec[1] image:[UIImage systemImageNamed:spec[2]] identifier:spec[0]
+                     viewControllerProvider:^UIViewController *(UITab *item) { return navigation; }];
+    if ([tab.identifier isEqualToString:@"inbox"]) _inboxTab = tab;
+    [tabs addObject:tab];
+  }
+  _tabs.tabs = tabs;
+  _tabs.selectedTab = tabs.firstObject;
+}
+
+- (void)dismissWorkspacePresentation {
+  UIViewController *active = _tabs.selectedTab.viewController;
+  UIViewController *presented = _tabs.presentedViewController ?: active.presentedViewController;
+  if (!presented && [active isKindOfClass:UINavigationController.class]) {
+    presented = ((UINavigationController *)active).topViewController.presentedViewController;
+  }
+  UIViewController *modalRoot = [presented isKindOfClass:UINavigationController.class]
+      ? ((UINavigationController *)presented).viewControllers.firstObject : presented;
+  if (presented && ![modalRoot isKindOfClass:LBSettingsViewController.class]) {
+    [presented dismissViewControllerAnimated:NO completion:nil];
+  }
+}
+
+- (void)rebuildTabsForSession {
+  BOOL unlocked = LBWorkspaceUnlocked();
+  NSUInteger identityEra = LBAuthSession.shared.identityEra;
+  if (_hasRenderedWorkspace && _showingWorkspace == unlocked &&
+      (!unlocked || _workspaceIdentityEra == identityEra)) return;
+
+  BOOL replaceRoots = unlocked || _showingWorkspace;
+  if (_showingWorkspace) [self dismissWorkspacePresentation];
+  _hasRenderedWorkspace = YES;
+  _showingWorkspace = unlocked;
+  _workspaceIdentityEra = identityEra;
+  _inbox = nil;
+  _inboxTab.badgeValue = nil;
+  NSDictionary<NSString *, UIViewController *> *workspace = @{};
+  if (unlocked) {
+    _inbox = [LBInboxViewController new];
+    LBSiteConfigViewController *config = [LBSiteConfigViewController new];
+    __weak LBTabBarController *tabs = _tabs;
+    config.returnToPreviousTab = ^{ [tabs returnFromConfig]; };
+    workspace = @{
+      @"dashboard": [LBDashboardViewController new], @"inbox": _inbox, @"posts": [LBPostsViewController new],
+      @"memos": [[LBMemosTimelineController alloc] initWithArchived:NO], @"config": config
+    };
+  }
+  if (replaceRoots) {
+    for (UITab *tab in _tabs.tabs) {
+      UINavigationController *navigation = (UINavigationController *)tab.viewController;
+      UIViewController *root = workspace[tab.identifier] ?: [self lockedRootForTabID:tab.identifier title:tab.title];
+      [navigation setViewControllers:@[ root ] animated:NO];
+    }
+  }
+  [_tabs updateMinimizePolicy];
+
+  if (!unlocked) {
+    [LBSync.shared stopForegroundPolling];
+    return;
+  }
+  [self startChatIfActive];
+  __weak typeof(self) weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    typeof(self) owner = weakSelf;
+    if (!owner || !owner->_showingWorkspace || owner->_workspaceIdentityEra != identityEra) return;
+    [LBPostReaderViewController prewarmReader];
+    [LBMemoContentView prewarmMemoEngine];
+  });
+}
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)opts {
   if (![scene isKindOfClass:UIWindowScene.class]) return;
   UIWindowScene *ws = (UIWindowScene *)scene;
   self.window = [[UIWindow alloc] initWithWindowScene:ws];
   [LBTheme applyAppearanceToWindow:self.window];
   self.window.tintColor = LBTheme.accent;
-  _inbox = [LBInboxViewController new];
-  UINavigationController *inboxNav = navFor(_inbox);
-  // View controllers are created eagerly and kept, so each tab keeps its state.
-  NSArray *specs = @[
-    @[ @"dashboard", @"仪表盘", @"gauge.with.dots.needle.67percent", navFor([LBDashboardViewController new]) ],
-    @[ @"inbox", @"留言", @"bubble.left.and.text.bubble.right", inboxNav ],
-    @[ @"posts", @"文章", @"doc.richtext", navFor([LBPostsViewController new]) ],
-    @[ @"memos", @"说说", @"text.bubble", navFor([[LBMemosTimelineController alloc] initWithArchived:NO]) ],
-    @[ @"config", @"配置", @"slider.horizontal.3", navFor([LBSiteConfigViewController new]) ],
-  ];
-  NSMutableArray *tabs = [NSMutableArray array];
-  for (NSArray *s in specs) {
-    UIViewController *vc = s[3];
-    UITab *t = [[UITab alloc] initWithTitle:s[1] image:[UIImage systemImageNamed:s[2]] identifier:s[0]
-                     viewControllerProvider:^UIViewController *(UITab *tab) { return vc; }];
-    if ([s[0] isEqualToString:@"inbox"]) _inboxTab = t;
-    [tabs addObject:t];
-  }
-  LBTabBarController *chrome = [LBTabBarController new];
-  _tabs = chrome;
-  for (NSArray *spec in specs) ((UINavigationController *)spec[3]).delegate = chrome;
-  _tabs.tabs = tabs;
+  _tabs = [LBTabBarController new];
   _tabs.tabBarMinimizeBehavior = UITabBarMinimizeBehaviorNever;
-  // Land on the inbox when it is the only thing configured, else on the dashboard.
-  _tabs.selectedTab = [LBAPI.shared configured] && !LBGitHub.shared.configured ? _inboxTab : tabs.firstObject;
+  [self installTabs];
+  [self rebuildTabsForSession];
   self.window.rootViewController = _tabs;
   [self.window makeKeyAndVisible];
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-    [LBPostReaderViewController prewarmReader];
-    [LBMemoContentView prewarmMemoEngine];
-  });
-  // Weak owner: a reconnected scene must not keep the old tab tree alive or act twice.
+
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  [center addObserver:self selector:@selector(ownerSessionDidChange:) name:LBAuthSessionDidChangeNotification object:nil];
   __weak typeof(self) weakSelf = self;
-  [NSNotificationCenter.defaultCenter addObserverForName:LBOpenSessionRequest object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-    typeof(self) owner = weakSelf; if (!owner) return;
+  _openSessionObserver = [center addObserverForName:LBOpenSessionRequest object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+    typeof(self) owner = weakSelf;
+    if (!owner || !LBWorkspaceUnlocked() || !owner->_inbox) return;
     owner->_tabs.selectedTab = owner->_inboxTab;
     [owner->_inbox openSession:n.userInfo[@"sessionId"] animated:LBShouldAnimate(YES)];
   }];
-  [NSNotificationCenter.defaultCenter addObserverForName:LBSyncDidChange object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-    typeof(self) owner = weakSelf; if (!owner) return;
-    NSInteger u = [LBAPI.shared configured] ? [LBSync.shared unreadCount] : 0;
-    owner->_inboxTab.badgeValue = u ? [NSString stringWithFormat:@"%ld", (long)u] : nil;
+  _syncObserver = [center addObserverForName:LBSyncDidChange object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+    typeof(self) owner = weakSelf;
+    if (!owner) return;
+    NSInteger unread = LBWorkspaceUnlocked() && LBAPI.shared.configured ? LBSync.shared.unreadCount : 0;
+    owner->_inboxTab.badgeValue = unread > 0 ? [NSString stringWithFormat:@"%ld", (long)unread] : nil;
   }];
+}
+- (void)ownerSessionDidChange:(NSNotification *)notification {
+  [self rebuildTabsForSession];
+}
+- (void)startChatIfActive {
+  if (self.window.windowScene.activationState != UISceneActivationStateForegroundActive || !LBAPI.shared.configured) return;
+  [LBSync.shared startForegroundPolling];
+  if (_requestedNotificationPermission) return;
+  _requestedNotificationPermission = YES;
   [UNUserNotificationCenter.currentNotificationCenter requestAuthorizationWithOptions:
       UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge completionHandler:^(BOOL ok, NSError *e) {}];
 }
+- (void)dealloc {
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  [center removeObserver:self];
+  if (_openSessionObserver) [center removeObserver:_openSessionObserver];
+  if (_syncObserver) [center removeObserver:_syncObserver];
+}
 - (void)sceneDidBecomeActive:(UIScene *)scene {
-  (void)scene;
-  [(LBTabBarController *)_tabs updateMinimizePolicy];
+  [_tabs updateMinimizePolicy];
+  if (!LBWorkspaceUnlocked()) return;
   [LBAuthSession.shared refreshProfileWithCompletion:nil];
   [LBAuthSession.shared prefetchChatTicketIfNeeded];
-  [LBSync.shared startForegroundPolling];
+  [self startChatIfActive];
   [LBMemoOutboxManager.shared resumePendingIfNeeded];
 }
 - (void)sceneWillResignActive:(UIScene *)scene { [LBSync.shared stopForegroundPolling]; }
-- (void)sceneDidEnterBackground:(UIScene *)scene { [LBSync.shared scheduleBackgroundRefresh]; }
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+  if (LBAPI.shared.configured) [LBSync.shared scheduleBackgroundRefresh];
+}
 @end
 
 int main(int argc, char *argv[]) {

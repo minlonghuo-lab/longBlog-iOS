@@ -258,6 +258,7 @@ void LBStyleSwipeActions(UITableView *table);
 @interface LBMemosViewController : UIViewController
 @end
 @interface LBSiteConfigViewController : UIViewController
+@property (nonatomic, copy, nullable) void (^returnToPreviousTab)(void);
 @end
 
 void LBOpenURL(UIViewController *from, NSURL *url);
@@ -265,7 +266,8 @@ NSString *LBDateText(NSDate *date);
 UILabel *LBChip(NSString *text, UIColor *color);
 UITableView *LBGlassTable(UIViewController *vc, id<UITableViewDataSource, UITableViewDelegate> owner);
 UIView *LBNotice(NSString *icon, NSString *title, NSString *body, NSString *_Nullable button, void (^_Nullable action)(void));
-/// Presents the connection sheet (owner key, GitHub token, addresses).
+/// Presents the account and personal settings sheet.
 void LBPresentSettings(UIViewController *from);
+UIBarButtonItem *LBAccountBarButton(UIViewController *controller);
 
 NS_ASSUME_NONNULL_END

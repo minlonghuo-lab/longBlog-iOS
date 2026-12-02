@@ -6,910 +6,865 @@
 #import "LBAI.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface LBSettingsViewController () <UITextFieldDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
+typedef NS_ENUM(NSInteger, LBSettingsPage) {
+  LBSettingsPageAppearance,
+  LBSettingsPageWorkspace,
+  LBSettingsPageAI,
+  LBSettingsPageMonitoring,
+  LBSettingsPageGateway,
+  LBSettingsPageConnections,
+};
+
+@interface LBSettingsDetailViewController : UIViewController <UITextFieldDelegate, UIDocumentPickerDelegate>
+- (instancetype)initWithPage:(LBSettingsPage)page;
+- (void)confirmSheetDismissal;
+@end
+
+@interface LBSettingsViewController () <UIAdaptivePresentationControllerDelegate>
 @end
 
 void LBPresentSettings(UIViewController *from) {
-  UIViewController *top = from;
-  while (top.presentedViewController) top = top.presentedViewController;
+  UIViewController *top = from.tabBarController ?: from;
+  if (!top.viewIfLoaded.window) return;
+  while (YES) {
+    if ([top isKindOfClass:UINavigationController.class] &&
+        [((UINavigationController *)top).viewControllers.firstObject isKindOfClass:LBSettingsViewController.class]) return;
+    if (!top.presentedViewController) break;
+    top = top.presentedViewController;
+  }
+
   LBSettingsViewController *settings = [LBSettingsViewController new];
-  UINavigationController *n = [[LBNavigationController alloc] initWithRootViewController:settings];
-  n.presentationController.delegate = settings;
-  n.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
-  n.sheetPresentationController.prefersGrabberVisible = YES;
-  [top presentViewController:n animated:YES completion:nil];
+  UINavigationController *navigation = [[LBNavigationController alloc] initWithRootViewController:settings];
+  navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+  navigation.presentationController.delegate = settings;
+  navigation.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
+  navigation.sheetPresentationController.prefersGrabberVisible = YES;
+  [top presentViewController:navigation animated:YES completion:nil];
 }
 
-@implementation LBSettingsViewController {
-  UITextField *_gatewayField;
-  UITextField *_site, *_hosts, *_aiBase, *_aiModel, *_aiKey;
-  UILabel *_folderLabel;
-  UILabel *_result;
-  UIView *_resultCard;
-
-  UILabel *_unifiedStatus, *_workspaceStatus, *_aiStatus;
-  UIView *_authSignedOutBox, *_authSignedInBox, *_reauthBox;
-  UILabel *_ownerIdentityTitle, *_ownerIdentityMeta;
-  UILabel *_capPublishChip, *_capMemosChip, *_capChatChip;
-  UIButton *_signInButton, *_reauthButton;
-
-  UIView *_advancedCard;
-
-  UISegmentedControl *_appearanceControl;
-  UIButton *_test;
-  NSUInteger _saveGeneration;
-  BOOL _testing, _signingIn, _unsavedEdits;
-}
-
-static UIVisualEffectView *card(UIView *content) {
-  UIVisualEffectView *g = [LBTheme glassWithTint:[LBTheme.surface colorWithAlphaComponent:0.3] interactive:NO];
-  g.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:24]];
-  content.translatesAutoresizingMaskIntoConstraints = NO;
-  [g.contentView addSubview:content];
-  [NSLayoutConstraint activateConstraints:@[
-    [content.topAnchor constraintEqualToAnchor:g.contentView.topAnchor constant:16],
-    [content.bottomAnchor constraintEqualToAnchor:g.contentView.bottomAnchor constant:-16],
-    [content.leadingAnchor constraintEqualToAnchor:g.contentView.leadingAnchor constant:18],
-    [content.trailingAnchor constraintEqualToAnchor:g.contentView.trailingAnchor constant:-18],
-  ]];
-  return g;
-}
-
-static UILabel *label(NSString *t, UIFont *f, UIColor *c) {
-  UILabel *l = [UILabel new];
-  l.text = t; l.font = f; l.textColor = c; l.numberOfLines = 0;
-  return l;
-}
-
-static UILabel *heading(NSString *t) { return label(t, [LBTheme rounded:12 weight:UIFontWeightSemibold], LBTheme.muted); }
-static UILabel *help(NSString *t) { return label(t, [LBTheme wenkai:12 weight:UIFontWeightRegular], LBTheme.muted); }
-
-static UIStackView *vstack(NSArray *views) {
-  UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:views];
-  s.axis = UILayoutConstraintAxisVertical;
-  s.spacing = 6;
-  for (UIView *v in views) if ([v isKindOfClass:UITextField.class]) [s setCustomSpacing:4 afterView:v];
-  return s;
-}
-
-static UILabel *statusChip(void) {
-  UILabel *l = [UILabel new];
-  l.font = [LBTheme rounded:11 weight:UIFontWeightSemibold];
-  l.textAlignment = NSTextAlignmentCenter;
-  l.layer.cornerRadius = 10;
-  l.layer.cornerCurve = kCACornerCurveContinuous;
-  l.clipsToBounds = YES;
-  [l.heightAnchor constraintEqualToConstant:20].active = YES;
-  [l setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-  [l setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-  return l;
-}
-
-static void setChipColor(UILabel *chip, NSString *text, UIColor *color) {
-  chip.text = [NSString stringWithFormat:@"  %@  ", text];
-  chip.textColor = color;
-  chip.backgroundColor = [color colorWithAlphaComponent:0.14];
-}
-
-static void setChip(UILabel *chip, NSString *text, BOOL on) {
-  setChipColor(chip, text, on ? UIColor.systemGreenColor : LBTheme.muted);
-}
-
-static UIView *sectionHeader(NSString *symbol, UIColor *tint, NSString *title, UILabel *_Nullable chip) {
-  UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol
-      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]]];
-  icon.tintColor = UIColor.whiteColor;
-  icon.contentMode = UIViewContentModeCenter;
-  icon.backgroundColor = tint;
-  icon.layer.cornerRadius = 8;
-  icon.layer.cornerCurve = kCACornerCurveContinuous;
-  icon.translatesAutoresizingMaskIntoConstraints = NO;
-  [NSLayoutConstraint activateConstraints:@[[icon.widthAnchor constraintEqualToConstant:30], [icon.heightAnchor constraintEqualToConstant:30]]];
-  UILabel *name = label(title, [LBTheme rounded:16 weight:UIFontWeightBold], LBTheme.ink);
-  name.numberOfLines = 1;
-  NSMutableArray *views = [@[icon, name, [UIView new]] mutableCopy];
-  if (chip) [views addObject:chip];
-  UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:views];
-  row.spacing = 10;
-  row.alignment = UIStackViewAlignmentCenter;
-  UIStackView *wrap = [[UIStackView alloc] initWithArrangedSubviews:@[row]];
-  wrap.layoutMargins = UIEdgeInsetsMake(0, 0, 6, 0);
-  wrap.layoutMarginsRelativeArrangement = YES;
-  return wrap;
-}
-
-static UIView *featureLine(NSString *symbol, UIColor *color, NSString *title, NSString *subtitle) {
-  UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol
-      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]]];
-  iv.tintColor = color;
-  iv.contentMode = UIViewContentModeScaleAspectFit;
-  [iv.widthAnchor constraintEqualToConstant:20].active = YES;
-  [iv.heightAnchor constraintEqualToConstant:20].active = YES;
-  UILabel *t = label(title, [LBTheme rounded:13 weight:UIFontWeightSemibold], LBTheme.ink);
-  UILabel *sub = label(subtitle, [LBTheme wenkai:12 weight:UIFontWeightRegular], LBTheme.muted);
-  UIStackView *txt = [[UIStackView alloc] initWithArrangedSubviews:@[t, sub]];
-  txt.axis = UILayoutConstraintAxisVertical;
-  txt.spacing = 1;
-  UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[iv, txt]];
-  row.alignment = UIStackViewAlignmentTop;
-  row.spacing = 10;
-  return row;
-}
-
-- (void)dealloc {
-  [NSNotificationCenter.defaultCenter removeObserver:self];
-}
-
-- (UITextField *)field:(NSString *)placeholder secure:(BOOL)secure url:(BOOL)url {
-  UITextField *f = [UITextField new];
-  f.placeholder = placeholder;
-  f.font = [LBTheme mono:url ? 13 : 14 weight:UIFontWeightRegular];
-  f.textColor = LBTheme.ink;
-  f.tintColor = LBTheme.accent;
-  f.secureTextEntry = secure;
-  f.autocapitalizationType = UITextAutocapitalizationTypeNone;
-  f.autocorrectionType = UITextAutocorrectionTypeNo;
-  f.spellCheckingType = UITextSpellCheckingTypeNo;
-  f.returnKeyType = UIReturnKeyDone;
-  f.backgroundColor = UIColor.tertiarySystemFillColor;
-  f.layer.cornerRadius = 11;
-  f.layer.cornerCurve = kCACornerCurveContinuous;
-  f.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
-  f.leftViewMode = UITextFieldViewModeAlways;
-  if (url) f.keyboardType = UIKeyboardTypeURL;
-  if (secure) {
-    f.textContentType = UITextContentTypePassword;
-    UIButtonConfiguration *eye = [UIButtonConfiguration plainButtonConfiguration];
-    eye.image = [UIImage systemImageNamed:@"eye" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightMedium]];
-    eye.baseForegroundColor = LBTheme.muted;
-    eye.contentInsets = NSDirectionalEdgeInsetsMake(0, 10, 0, 12);
-    __weak UITextField *weakField = f;
-    UIButton *toggle = [LBHitButton buttonWithConfiguration:eye primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
-      UITextField *field = weakField; if (!field) return;
-      field.secureTextEntry = !field.secureTextEntry;
-      UIButtonConfiguration *c = ((UIButton *)a.sender).configuration;
-      c.image = [UIImage systemImageNamed:field.secureTextEntry ? @"eye" : @"eye.slash"
-          withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightMedium]];
-      UIButton *button = (UIButton *)a.sender;
-      button.configuration = c;
-      button.accessibilityLabel = field.secureTextEntry ? @"显示密钥" : @"隐藏密钥";
-    }]];
-    toggle.accessibilityLabel = @"显示密钥";
-    toggle.frame = CGRectMake(0, 0, 44, 44);
-    f.rightView = toggle;
-    f.rightViewMode = UITextFieldViewModeAlways;
-  } else {
-    f.clearButtonMode = UITextFieldViewModeWhileEditing;
-  }
-  f.delegate = self;
-  [f addTarget:self action:@selector(settingsEdited:) forControlEvents:UIControlEventEditingChanged];
-  [f.heightAnchor constraintEqualToConstant:44].active = YES;
-  return f;
-}
-
-- (UIButton *)linkButton:(NSString *)title symbol:(NSString *)symbol color:(UIColor *)color action:(SEL)action {
-  UIButtonConfiguration *c = [UIButtonConfiguration grayButtonConfiguration];
-  c.title = title;
-  c.image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]];
-  c.imagePadding = 6;
-  c.baseForegroundColor = color;
-  c.cornerStyle = UIButtonConfigurationCornerStyleMedium;
-  c.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *in) {
-    NSMutableDictionary *out = [in mutableCopy]; out[NSFontAttributeName] = [LBTheme rounded:13 weight:UIFontWeightSemibold]; return out;
-  };
-  UIButton *b = [LBHitButton buttonWithConfiguration:c primaryAction:nil];
-  [b.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
-  [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-  return b;
-}
-
-- (void)refreshStatus {
+static BOOL LBSettingsOwnerActive(void) {
   LBAuthSession *auth = LBAuthSession.shared;
-  BOOL signedIn = auth.signedIn;
-  BOOL reauth = auth.reauthenticationRequired;
-
-  if (signedIn && reauth) {
-    setChipColor(_unifiedStatus, @"需重新验证", UIColor.systemOrangeColor);
-  } else if (signedIn) {
-    setChipColor(_unifiedStatus, @"已登录", UIColor.systemGreenColor);
-  } else {
-    setChip(_unifiedStatus, @"未登录", NO);
-  }
-
-  _authSignedOutBox.hidden = signedIn;
-  _authSignedInBox.hidden = !signedIn;
-  _reauthBox.hidden = !(signedIn && reauth);
-
-  if (signedIn) {
-    NSString *subj = auth.subject ?: @"—";
-    NSString *site = auth.siteID ?: @"longblog";
-    NSString *repo = auth.repository ?: @"minlonghuo-lab/longBlog";
-    NSNumber *repoId = auth.repositoryID ?: @0;
-    NSNumber *memosUid = auth.memosUserID ?: @1;
-    _ownerIdentityTitle.text = [NSString stringWithFormat:@"站长已绑定 · GitHub #%@", subj];
-    _ownerIdentityMeta.text = [NSString stringWithFormat:@"站点 %@ · 仓库 %@ (#%@)\n说说实例 %@ (UID #%@)",
-                               site, repo, repoId, auth.memosInstanceID ?: @"https://shuoshuo.ssaw.top", memosUid];
-
-    NSDictionary *flags = auth.featureFlags;
-    BOOL pubOn = [auth.capabilities containsObject:@"github.publish"] && ![flags[@"github_publish_enabled"] isEqual:@NO];
-    BOOL memosOn = [auth.capabilities containsObject:@"memos.owner"] && ![flags[@"memos_proxy_enabled"] isEqual:@NO];
-    BOOL chatOn = [auth.capabilities containsObject:@"chat.owner"] && ![flags[@"chat_ticket_enabled"] isEqual:@NO];
-    setChipColor(_capPublishChip, pubOn ? @"文章与配置 ✓" : @"文章写入暂停", pubOn ? UIColor.systemGreenColor : UIColor.systemOrangeColor);
-    setChipColor(_capMemosChip, memosOn ? @"说说代理 ✓" : @"说说暂停", memosOn ? UIColor.systemGreenColor : UIColor.systemOrangeColor);
-    setChipColor(_capChatChip, chatOn ? @"上海留言 ✓" : @"留言暂停", chatOn ? UIColor.systemGreenColor : UIColor.systemOrangeColor);
-
-  }
-
-  _advancedCard.hidden = [auth.gatewayOrigin isEqualToString:LBDefaultOwnerGatewayOrigin];
-  setChip(_workspaceStatus, LBMdStore.shared.isCustomFolder ? @"自定义目录" : @"内置目录", YES);
-  setChip(_aiStatus, LBAI.shared.configured ? @"已配置" : @"未配置", LBAI.shared.configured);
+  return auth.signedIn && !auth.reauthenticationRequired;
 }
 
-- (void)authSessionDidChange:(NSNotification *)note {
-  (void)note;
-  if (!_unsavedEdits) {
-    _gatewayField.text = LBAuthSession.shared.gatewayOrigin;
-  }
-  [self refreshStatus];
+static UILabel *LBSettingsLabel(NSString *text, UIFont *font, UIColor *color) {
+  UILabel *label = [UILabel new];
+  label.text = text;
+  label.font = [UIFontMetrics.defaultMetrics scaledFontForFont:font];
+  label.adjustsFontForContentSizeCategory = YES;
+  label.numberOfLines = 0;
+  label.textColor = color;
+  return label;
 }
 
-- (void)viewDidLoad {
-  [super viewDidLoad];
-  self.title = @"账号与连接设置";
-  LBAuroraView *bg = [[LBAuroraView alloc] initWithFrame:self.view.bounds];
-  bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-  [self.view addSubview:bg];
-  self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                                                                                         target:self action:@selector(close)];
-  self.navigationItem.rightBarButtonItem.style = UIBarButtonItemStyleProminent;
+static UIStackView *LBSettingsStack(NSArray<UIView *> *views, CGFloat spacing) {
+  UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:views];
+  stack.axis = UILayoutConstraintAxisVertical;
+  stack.spacing = spacing;
+  return stack;
+}
+
+static UIStackView *LBSettingsContent(UIViewController *controller) {
+  UIView *view = controller.view;
+  view.backgroundColor = LBTheme.paper;
 
   UIScrollView *scroll = [UIScrollView new];
   scroll.translatesAutoresizingMaskIntoConstraints = NO;
-  scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
   scroll.alwaysBounceVertical = YES;
-  [self.view addSubview:scroll];
   scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentAlways;
-  [self setContentScrollView:scroll forEdge:NSDirectionalRectEdgeTop];
+  scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+  [view addSubview:scroll];
+  [controller setContentScrollView:scroll forEdge:NSDirectionalRectEdgeTop];
   scroll.topEdgeEffect.style = UIScrollEdgeEffectStyle.softStyle;
   scroll.topEdgeEffect.hidden = NO;
   scroll.bottomEdgeEffect.hidden = YES;
 
-  _unifiedStatus = statusChip();
-  _workspaceStatus = statusChip();
-  _aiStatus = statusChip();
-
-  // 1. Unified Owner Login Hero Card
-  UIStackView *featureRows = vstack(@[
-    featureLine(@"doc.richtext.fill", LBTheme.accent, @"文章与站点公开配置", @"网关代持 GitHub App 最小仓库权限，事务式提交且保留 .env 服务端私有项"),
-    featureLine(@"text.bubble.fill", UIColor.systemTealColor, @"说说时间线与私密附件", @"通过 Cloudflare Service Binding 内部直连 Memos，支持 Range 媒体流与离线待发箱"),
-    featureLine(@"apple.terminal", UIColor.systemIndigoColor, @"终端访客留言秒级收发", @"自动轮换 5 分钟 ES256 短期票据，手机直连上海 CloudBase 低延迟网关"),
-  ]);
-  featureRows.spacing = 10;
-
-  UIButtonConfiguration *signCfg = [UIButtonConfiguration prominentGlassButtonConfiguration];
-  signCfg.title = @"使用 GitHub 统一登录";
-  signCfg.image = [UIImage systemImageNamed:@"person.crop.circle.badge.checkmark"];
-  signCfg.imagePadding = 8;
-  signCfg.baseBackgroundColor = LBTheme.accent;
-  signCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  signCfg.contentInsets = NSDirectionalEdgeInsetsMake(14, 20, 14, 20);
-  __weak typeof(self) weakSelf = self;
-  _signInButton = [UIButton buttonWithConfiguration:signCfg primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
-    [weakSelf startUnifiedSignIn];
-  }]];
-
-  _authSignedOutBox = vstack(@[
-    label(@"通过系统浏览器验证 GitHub 站长账号，登录后可以单独撤销任何设备的会话。",
-          [LBTheme wenkai:13 weight:UIFontWeightRegular], LBTheme.ink),
-    featureRows,
-    _signInButton,
-  ]);
-  ((UIStackView *)_authSignedOutBox).spacing = 14;
-
-  // Signed-in summary box
-  UIView *identityWell = [UIView new];
-  identityWell.backgroundColor = LBTheme.accentSoft;
-  identityWell.layer.cornerRadius = 16;
-  identityWell.layer.cornerCurve = kCACornerCurveContinuous;
-  _ownerIdentityTitle = label(@"", [LBTheme rounded:14 weight:UIFontWeightBold], LBTheme.ink);
-  _ownerIdentityMeta = label(@"", [LBTheme mono:11 weight:UIFontWeightRegular], LBTheme.muted);
-  _capPublishChip = statusChip();
-  _capMemosChip = statusChip();
-  _capChatChip = statusChip();
-  UIStackView *capRow = [[UIStackView alloc] initWithArrangedSubviews:@[ _capPublishChip, _capMemosChip, _capChatChip, [UIView new] ]];
-  capRow.spacing = 6;
-  capRow.alignment = UIStackViewAlignmentCenter;
-  UIStackView *wellStack = vstack(@[ _ownerIdentityTitle, _ownerIdentityMeta, capRow ]);
-  wellStack.spacing = 6;
-  wellStack.translatesAutoresizingMaskIntoConstraints = NO;
-  [identityWell addSubview:wellStack];
+  UIStackView *content = LBSettingsStack(@[], 20);
+  content.translatesAutoresizingMaskIntoConstraints = NO;
+  [scroll addSubview:content];
+  UILayoutGuide *frame = scroll.frameLayoutGuide;
+  UILayoutGuide *body = scroll.contentLayoutGuide;
+  NSLayoutConstraint *preferredWidth = [content.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-32];
+  preferredWidth.priority = UILayoutPriorityDefaultHigh;
   [NSLayoutConstraint activateConstraints:@[
-    [wellStack.topAnchor constraintEqualToAnchor:identityWell.topAnchor constant:12],
-    [wellStack.bottomAnchor constraintEqualToAnchor:identityWell.bottomAnchor constant:-12],
-    [wellStack.leadingAnchor constraintEqualToAnchor:identityWell.leadingAnchor constant:14],
-    [wellStack.trailingAnchor constraintEqualToAnchor:identityWell.trailingAnchor constant:-14],
+    [scroll.topAnchor constraintEqualToAnchor:view.topAnchor],
+    [scroll.leadingAnchor constraintEqualToAnchor:view.leadingAnchor],
+    [scroll.trailingAnchor constraintEqualToAnchor:view.trailingAnchor],
+    [scroll.bottomAnchor constraintEqualToAnchor:view.keyboardLayoutGuide.topAnchor],
+    [content.topAnchor constraintEqualToAnchor:body.topAnchor constant:12],
+    [content.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-32],
+    [body.widthAnchor constraintEqualToAnchor:frame.widthAnchor],
+    [content.centerXAnchor constraintEqualToAnchor:body.centerXAnchor],
+    [content.widthAnchor constraintLessThanOrEqualToConstant:560],
+    preferredWidth,
   ]];
+  return content;
+}
 
-  // Re-auth warning box
-  UIView *reauthWell = [UIView new];
-  reauthWell.backgroundColor = [UIColor.systemOrangeColor colorWithAlphaComponent:0.12];
-  reauthWell.layer.cornerRadius = 14;
-  reauthWell.layer.cornerCurve = kCACornerCurveContinuous;
-  UILabel *reauthText = label(@"当前设备会话已过期或已被远程撤销。本地文章、草稿与待发说说均已安全保留，重新验证即可恢复同步。",
-                              [LBTheme wenkai:12 weight:UIFontWeightRegular], LBTheme.ink);
-  UIButtonConfiguration *reauthCfg = [UIButtonConfiguration prominentGlassButtonConfiguration];
-  reauthCfg.title = @"重新验证 GitHub 身份";
-  reauthCfg.image = [UIImage systemImageNamed:@"arrow.clockwise.circle.fill"];
-  reauthCfg.imagePadding = 6;
-  reauthCfg.baseBackgroundColor = UIColor.systemOrangeColor;
-  reauthCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  _reauthButton = [UIButton buttonWithConfiguration:reauthCfg primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
-    [weakSelf startUnifiedSignIn];
-  }]];
-  UIStackView *reauthInner = vstack(@[ reauthText, _reauthButton ]);
-  reauthInner.spacing = 8;
-  reauthInner.translatesAutoresizingMaskIntoConstraints = NO;
-  [reauthWell addSubview:reauthInner];
+static UIView *LBSettingsPanel(UIView *content, CGFloat padding, BOOL accented) {
+  UIColor *tint = accented ? LBTheme.accentSoft : LBTheme.surface;
+  UIVisualEffectView *panel = [LBTheme glassWithTint:[tint colorWithAlphaComponent:0.58] interactive:NO];
+  panel.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:22]];
+  content.translatesAutoresizingMaskIntoConstraints = NO;
+  [panel.contentView addSubview:content];
   [NSLayoutConstraint activateConstraints:@[
-    [reauthInner.topAnchor constraintEqualToAnchor:reauthWell.topAnchor constant:12],
-    [reauthInner.bottomAnchor constraintEqualToAnchor:reauthWell.bottomAnchor constant:-12],
-    [reauthInner.leadingAnchor constraintEqualToAnchor:reauthWell.leadingAnchor constant:14],
-    [reauthInner.trailingAnchor constraintEqualToAnchor:reauthWell.trailingAnchor constant:-14],
+    [content.topAnchor constraintEqualToAnchor:panel.contentView.topAnchor constant:padding],
+    [content.bottomAnchor constraintEqualToAnchor:panel.contentView.bottomAnchor constant:-padding],
+    [content.leadingAnchor constraintEqualToAnchor:panel.contentView.leadingAnchor constant:padding],
+    [content.trailingAnchor constraintEqualToAnchor:panel.contentView.trailingAnchor constant:-padding],
   ]];
-  _reauthBox = reauthWell;
+  return panel;
+}
 
-
-  UIButton *devicesBtn = [self linkButton:@"已登录设备" symbol:@"iphone.gen3" color:LBTheme.accent action:@selector(openDevicesPressed)];
-  UIButton *signOutBtn = [self linkButton:@"退出本机" symbol:@"rectangle.portrait.and.arrow.right" color:UIColor.systemRedColor action:@selector(signOutPressed)];
-  UIStackView *accountActions = [[UIStackView alloc] initWithArrangedSubviews:@[ devicesBtn, signOutBtn ]];
-  accountActions.spacing = 8;
-  accountActions.distribution = UIStackViewDistributionFillEqually;
-
-  _authSignedInBox = vstack(@[ identityWell, _reauthBox, accountActions ]);
-  ((UIStackView *)_authSignedInBox).spacing = 10;
-
-  UIView *unifiedCard = card(vstack(@[
-    sectionHeader(@"person.crop.circle.badge.checkmark", LBTheme.accent, @"站长账号 · 统一登录", _unifiedStatus),
-    _authSignedOutBox,
-    _authSignedInBox,
-  ]));
-
-  // 2. Appearance Card
-  _appearanceControl = [[UISegmentedControl alloc] initWithItems:@[ @"浅色", @"深色", @"跟随系统" ]];
-  _appearanceControl.selectedSegmentIndex = [self segmentIndexForAppearanceMode:[LBTheme appearanceMode]];
-  _appearanceControl.accessibilityLabel = @"外观模式切换";
-  [_appearanceControl addTarget:self action:@selector(appearanceSegmentChanged:) forControlEvents:UIControlEventValueChanged];
-  UIView *appearanceCard = card(vstack(@[
-    sectionHeader(@"circle.lefthalf.filled", LBTheme.accent, @"外观与主题", nil),
-    _appearanceControl,
-    help(@"支持浅色、深色或跟随系统自动切换，暖纸与赤陶玻璃质感在全应用与阅读器即时生效。"),
-  ]));
-
-  // 3. Workspace Card
-  _folderLabel = label([NSString stringWithFormat:@"当前目录：%@%@", LBMdStore.shared.folderDisplayName, LBMdStore.shared.isCustomFolder ? @" (自定义挂载)" : @" (内置沙盒)"],
-                       [LBTheme rounded:13 weight:UIFontWeightMedium], LBTheme.ink);
-  UIButton *chooseBtn = [self linkButton:@"选择目录" symbol:@"folder.badge.plus" color:LBTheme.accent action:@selector(chooseFolderPressed)];
-  UIButton *resetBtn = [self linkButton:@"恢复默认" symbol:@"arrow.uturn.backward" color:LBTheme.muted action:@selector(resetFolderPressed)];
-  resetBtn.accessibilityLabel = @"恢复为默认沙盒目录 (Documents/Posts)";
-  UIStackView *folderButtons = [[UIStackView alloc] initWithArrangedSubviews:@[ chooseBtn, resetBtn ]];
-  folderButtons.spacing = 8;
-  folderButtons.distribution = UIStackViewDistributionFillEqually;
-  UIView *workspaceCard = card(vstack(@[
-    sectionHeader(@"folder.fill", UIColor.systemOrangeColor, @"文章工作区 · Markdown 本地目录", _workspaceStatus),
-    _folderLabel,
-    folderButtons,
-    help(@"登录站长账号并绑定目录后，自动同步文章与附件。本地未提交草稿受摘要保护永不静默覆盖；发布与下架经网关原子提交并触发站点构建。"),
-  ]));
-
-  // 4. Independent AI Assistant Card
-  _aiBase = [self field:@"https://api.openai.com/v1" secure:NO url:YES];
-  _aiBase.text = LBAI.shared.baseURL;
-  _aiModel = [self field:@"gpt-4o-mini / deepseek-chat …" secure:NO url:YES];
-  _aiModel.text = LBAI.shared.model;
-  _aiKey = [self field:@"sk-…（独立存于本机钥匙串）" secure:YES url:NO];
-  _aiKey.text = LBAI.shared.apiKey;
-  UIView *aiCard = card(vstack(@[
-    sectionHeader(@"sparkles", UIColor.systemPurpleColor, @"AI 写作助手", _aiStatus),
-    heading(@"接口地址"), _aiBase,
-    heading(@"模型"), _aiModel,
-    heading(@"API 密钥"), _aiKey,
-    help(@"与站长统一登录相互独立，兼容任意 OpenAI Chat Completions HTTPS 服务，密钥仅存本机钥匙串。"),
-  ]));
-
-  // 5. Public Site & TLS Monitor Card
-  _site = [self field:@"https://huowenlong.com" secure:NO url:YES];
-  _site.text = LBStore.siteURL;
-  _hosts = [self field:@"huowenlong.com, …" secure:NO url:YES];
-  _hosts.text = [LBStore.certHosts componentsJoinedByString:@", "];
-  UIView *siteCard = card(vstack(@[
-    sectionHeader(@"globe", UIColor.systemGreenColor, @"站点与证书监控", nil),
-    heading(@"公开站点地址"), _site,
-    help(@"仪表盘从这里读取公开说说镜像与 EdgeOne 线上构建状态。"),
-    heading(@"HTTPS 证书监控域名"), _hosts,
-    help(@"英文逗号分隔域名，仪表盘直连校验证书剩余有效期。"),
-  ]));
-
-  _gatewayField = [self field:LBDefaultOwnerGatewayOrigin secure:NO url:YES];
-  _gatewayField.text = LBAuthSession.shared.gatewayOrigin;
-  _advancedCard = card(vstack(@[
-    sectionHeader(@"network.badge.shield.half.filled", UIColor.systemIndigoColor, @"管理网关", nil),
-    heading(@"受信任管理网关 HTTPS 根地址"),
-    _gatewayField,
-    help(@"切换网关域名会清除当前会话并隔离本地私有缓存。"),
-  ]));
-
-  // Floating test/save button + top result card
-  UIButtonConfiguration *bc = [UIButtonConfiguration prominentGlassButtonConfiguration];
-  bc.title = @"保存设置并验证全站";
-  bc.image = [UIImage systemImageNamed:@"bolt.horizontal.circle"];
-  bc.imagePadding = 8;
-  bc.baseBackgroundColor = LBTheme.accent;
-  bc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-  bc.contentInsets = NSDirectionalEdgeInsetsMake(15, 20, 15, 20);
-  _test = [UIButton buttonWithConfiguration:bc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
-    [weakSelf saveAndTest];
-  }]];
-  _test.translatesAutoresizingMaskIntoConstraints = NO;
-
-  _result = label(@"", [LBTheme rounded:13 weight:UIFontWeightMedium], LBTheme.muted);
-  _resultCard = card(vstack(@[ sectionHeader(@"checkmark.seal.fill", LBTheme.accent, @"验证与同步状态", nil), _result ]));
-  _resultCard.hidden = YES;
-
-  UIView *notesCard = card(vstack(@[
-    sectionHeader(@"bell.badge.fill", UIColor.systemRedColor, @"轮询、离线与撤销说明", nil),
-    label(@"• 前台每 12 秒检查新留言，打开会话每 5 秒刷新；后台由 iOS 系统唤醒刷新并支持锁屏下拉直接回复。\n"
-          @"• 单台设备远程撤销后，网关与说说权限立即失效；已签发的上海终端短期票据最长在 5 分 30 秒内自然失效。\n"
-          @"• 退出登录或切换账号只会锁定私密缓存，不会删除本地 Markdown 文章目录、草稿与待发箱。",
-          [LBTheme wenkai:13 weight:UIFontWeightRegular], LBTheme.ink),
-  ]));
-
-  NSArray *cards = @[
-    _resultCard,
-    unifiedCard,
-    appearanceCard,
-    workspaceCard,
-    aiCard,
-    siteCard,
-    _advancedCard,
-    notesCard,
-  ];
-  UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:cards];
-  st.axis = UILayoutConstraintAxisVertical;
-  st.spacing = 14;
-  st.translatesAutoresizingMaskIntoConstraints = NO;
-  [scroll addSubview:st];
-  [self.view addSubview:_test];
-
-  UILayoutGuide *cg = scroll.contentLayoutGuide, *fg = scroll.frameLayoutGuide;
+static UIImageView *LBSettingsSymbol(NSString *symbol, UIColor *tint, CGFloat size, CGFloat pointSize) {
+  UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol
+      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pointSize weight:UIImageSymbolWeightSemibold]]];
+  icon.tintColor = tint;
+  icon.backgroundColor = [tint colorWithAlphaComponent:0.13];
+  icon.contentMode = UIViewContentModeCenter;
+  icon.layer.cornerRadius = size * 0.31;
+  icon.layer.cornerCurve = kCACornerCurveContinuous;
   [NSLayoutConstraint activateConstraints:@[
-    [scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-    [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-    [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-    [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-    [st.topAnchor constraintEqualToAnchor:cg.topAnchor constant:12],
-    [st.bottomAnchor constraintEqualToAnchor:cg.bottomAnchor constant:-96],
-    [st.leadingAnchor constraintEqualToAnchor:fg.leadingAnchor constant:16],
-    [st.trailingAnchor constraintEqualToAnchor:fg.trailingAnchor constant:-16],
-    [_test.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-10],
-    [_test.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:24],
-    [_test.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-24],
+    [icon.widthAnchor constraintEqualToConstant:size],
+    [icon.heightAnchor constraintEqualToConstant:size],
   ]];
+  return icon;
+}
 
-  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:) name:LBAuthSessionDidChangeNotification object:nil];
+static UIButton *LBSettingsRow(NSString *title, NSString *subtitle, NSString *symbol,
+                               UIColor *tint, BOOL disclosure, void (^action)(void)) {
+  UILabel *name = LBSettingsLabel(title, [LBTheme rounded:16 weight:UIFontWeightSemibold],
+                                 disclosure ? LBTheme.ink : tint);
+  UIStackView *text = LBSettingsStack(@[ name ], 3);
+  if (subtitle.length) {
+    [text addArrangedSubview:LBSettingsLabel(subtitle, [LBTheme rounded:12 weight:UIFontWeightRegular], LBTheme.muted)];
+  }
+  UIStackView *layout = [[UIStackView alloc] initWithArrangedSubviews:@[ LBSettingsSymbol(symbol, tint, 32, 14), text ]];
+  layout.alignment = UIStackViewAlignmentCenter;
+  layout.spacing = 12;
+  if (disclosure) {
+    UIImageView *chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.forward"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold]]];
+    chevron.tintColor = LBTheme.muted;
+    [chevron setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [chevron setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [layout addArrangedSubview:chevron];
+  }
+  layout.translatesAutoresizingMaskIntoConstraints = NO;
+  layout.userInteractionEnabled = NO;
+
+  UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
+  row.accessibilityLabel = title;
+  row.accessibilityValue = subtitle;
+  row.layer.cornerRadius = 14;
+  row.layer.cornerCurve = kCACornerCurveContinuous;
+  [row addSubview:layout];
+  [row addAction:[UIAction actionWithHandler:^(UIAction *item) { action(); }] forControlEvents:UIControlEventTouchUpInside];
+  __weak UIButton *weakRow = row;
+  row.configurationUpdateHandler = ^(UIButton *button) {
+    weakRow.backgroundColor = button.highlighted ? LBTheme.accentSoft : UIColor.clearColor;
+  };
+  row.configuration = [UIButtonConfiguration plainButtonConfiguration];
+  [NSLayoutConstraint activateConstraints:@[
+    [row.heightAnchor constraintGreaterThanOrEqualToConstant:54],
+    [layout.topAnchor constraintEqualToAnchor:row.topAnchor constant:9],
+    [layout.bottomAnchor constraintEqualToAnchor:row.bottomAnchor constant:-9],
+    [layout.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
+    [layout.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-16],
+  ]];
+  return row;
+}
+
+static UIView *LBSettingsGroup(NSString *title, NSArray<UIButton *> *rows) {
+  UIStackView *body = LBSettingsStack(@[], 0);
+  for (UIButton *row in rows) {
+    if (body.arrangedSubviews.count) {
+      UIView *line = [UIView new];
+      line.backgroundColor = [LBTheme.muted colorWithAlphaComponent:0.20];
+      UIView *separator = [UIView new];
+      line.translatesAutoresizingMaskIntoConstraints = NO;
+      [separator addSubview:line];
+      [NSLayoutConstraint activateConstraints:@[
+        [separator.heightAnchor constraintEqualToConstant:0.5],
+        [line.topAnchor constraintEqualToAnchor:separator.topAnchor],
+        [line.bottomAnchor constraintEqualToAnchor:separator.bottomAnchor],
+        [line.leadingAnchor constraintEqualToAnchor:separator.leadingAnchor constant:58],
+        [line.trailingAnchor constraintEqualToAnchor:separator.trailingAnchor constant:-14],
+      ]];
+      [body addArrangedSubview:separator];
+    }
+    [body addArrangedSubview:row];
+  }
+  UIView *panel = LBSettingsPanel(body, 3, NO);
+  if (!title.length) return panel;
+  UILabel *caption = LBSettingsLabel(title, [LBTheme rounded:13 weight:UIFontWeightSemibold], LBTheme.muted);
+  caption.accessibilityTraits |= UIAccessibilityTraitHeader;
+  UIStackView *heading = LBSettingsStack(@[ caption ], 0);
+  heading.layoutMarginsRelativeArrangement = YES;
+  heading.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 5, 0, 5);
+  return LBSettingsStack(@[ heading, panel ], 7);
+}
+
+static UIButton *LBSettingsButton(NSString *title, NSString *symbol, BOOL prominent, void (^action)(void)) {
+  UIButtonConfiguration *configuration = prominent ? [UIButtonConfiguration prominentGlassButtonConfiguration]
+      : [UIButtonConfiguration glassButtonConfiguration];
+  configuration.title = title;
+  configuration.image = [UIImage systemImageNamed:symbol];
+  configuration.imagePadding = 8;
+  configuration.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+  configuration.contentInsets = NSDirectionalEdgeInsetsMake(10, 16, 10, 16);
+  if (prominent) configuration.baseBackgroundColor = LBTheme.accent;
+  else configuration.baseForegroundColor = LBTheme.accent;
+  UIButton *button = [UIButton buttonWithConfiguration:configuration primaryAction:[UIAction actionWithHandler:^(UIAction *item) { action(); }]];
+  [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+  return button;
+}
+
+static NSString *LBSettingsAppearanceName(void) {
+  switch (LBTheme.appearanceMode) {
+    case LBAppearanceLight: return @"浅色";
+    case LBAppearanceDark: return @"深色";
+    default: return @"跟随系统";
+  }
+}
+
+static NSString *LBSettingsTrim(NSString *text) {
+  return [text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+@implementation LBSettingsViewController {
+  UIStackView *_content;
+  UIButton *_signInButton;
+  NSString *_message;
+  BOOL _messageIsError, _signingIn;
+}
+
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.title = @"个人设置";
+  self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
+                                                                                         target:self action:@selector(close)];
+  self.navigationItem.rightBarButtonItem.accessibilityLabel = @"关闭个人设置";
+  self.navigationItem.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
+  _content = LBSettingsContent(self);
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:)
+      name:LBAuthSessionDidChangeNotification object:LBAuthSession.shared];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+  [super viewWillAppear:animated];
   [self refreshStatus];
 }
 
-#pragma mark - Unified Auth Actions
-
-static NSString *trim(NSString *s) {
-  return [s ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+- (void)authSessionDidChange:(NSNotification *)notification {
+  [self refreshStatus];
+  if (LBSettingsOwnerActive()) return;
+  UIViewController *presented = self.navigationController.presentedViewController ?: self.presentedViewController;
+  if ([presented isKindOfClass:UINavigationController.class] &&
+      [((UINavigationController *)presented).viewControllers.firstObject isKindOfClass:LBDevicesViewController.class]) {
+    [presented dismissViewControllerAnimated:NO completion:nil];
+  }
 }
 
-static BOOL https(NSString *s) {
-  NSURL *u = [NSURL URLWithString:s];
-  return [u.scheme isEqualToString:@"https"] && u.host.length;
+- (void)close {
+  [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)presentationControllerDidAttemptToDismiss:(UIPresentationController *)presentationController {
+  UIViewController *top = self.navigationController.topViewController;
+  if ([top isKindOfClass:LBSettingsDetailViewController.class]) {
+    [((LBSettingsDetailViewController *)top) confirmSheetDismissal];
+  }
+}
+
+- (UIView *)profilePanel {
+  LBAuthSession *auth = LBAuthSession.shared;
+  BOOL active = LBSettingsOwnerActive();
+  BOOL reauth = auth.reauthenticationRequired;
+  NSString *title = active ? @"站长账号" : (reauth ? @"重新验证" : @"登录 longBlog");
+  UILabel *name = LBSettingsLabel(title, [LBTheme rounded:24 weight:UIFontWeightBold], LBTheme.ink);
+  name.accessibilityTraits |= UIAccessibilityTraitHeader;
+  UIStackView *identityText = LBSettingsStack(@[ name ], 4);
+  if (active) {
+    NSString *identity = [NSString stringWithFormat:@"GitHub #%@", auth.subject ?: @"—"];
+    [identityText addArrangedSubview:LBSettingsLabel(identity, [LBTheme rounded:14 weight:UIFontWeightMedium], LBTheme.muted)];
+  }
+  if (active && auth.repository.length) {
+    [identityText addArrangedSubview:LBSettingsLabel(auth.repository, [LBTheme mono:11 weight:UIFontWeightRegular], LBTheme.muted)];
+  }
+
+  UIImageView *avatar = LBSettingsSymbol(active ? @"person.crop.circle.badge.checkmark" : @"person.crop.circle",
+                                         LBTheme.accent, 58, 25);
+  UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[ avatar, identityText ]];
+  header.alignment = UIStackViewAlignmentCenter;
+  header.spacing = 14;
+  UIStackView *body = LBSettingsStack(@[ header ], 13);
+
+  if (!active) {
+    __weak typeof(self) weakSelf = self;
+    _signInButton = LBSettingsButton(reauth ? @"重新验证 GitHub 身份" : @"使用 GitHub 统一登录",
+        @"arrow.right.circle", YES, ^{ [weakSelf startUnifiedSignIn]; });
+    [body addArrangedSubview:_signInButton];
+    [self setSigningIn:_signingIn];
+  } else {
+    _signInButton = nil;
+  }
+  return LBSettingsPanel(body, 17, YES);
+}
+
+- (void)refreshStatus {
+  if (!_content) return;
+  for (UIView *view in _content.arrangedSubviews) [view removeFromSuperview];
+  [_content addArrangedSubview:[self profilePanel]];
+  if (_message.length) {
+    [_content addArrangedSubview:LBSettingsLabel(_message, [LBTheme rounded:13 weight:UIFontWeightMedium],
+        _messageIsError ? UIColor.systemRedColor : LBTheme.muted)];
+  }
+
+  __weak typeof(self) weakSelf = self;
+  if (!LBSettingsOwnerActive()) {
+    if (![LBAuthSession.shared.gatewayOrigin isEqualToString:LBDefaultOwnerGatewayOrigin]) {
+      [_content addArrangedSubview:LBSettingsGroup(nil, @[
+        LBSettingsRow(@"管理网关", nil, @"network", LBTheme.accent, YES,
+          ^{ [weakSelf openPage:LBSettingsPageGateway]; }),
+      ])];
+    }
+    return;
+  }
+
+  [_content addArrangedSubview:LBSettingsGroup(@"账号", @[
+    LBSettingsRow(@"已登录设备", @"查看和撤销设备会话", @"iphone", LBTheme.accent, YES,
+      ^{ [weakSelf openDevicesPressed]; }),
+    LBSettingsRow(@"连接状态", @"检查留言、说说及文章同步", @"checkmark.shield", UIColor.systemTealColor, YES,
+      ^{ [weakSelf openPage:LBSettingsPageConnections]; }),
+  ])];
+  [_content addArrangedSubview:LBSettingsGroup(@"偏好", @[
+    LBSettingsRow(@"外观", LBSettingsAppearanceName(), @"circle.lefthalf.filled", LBTheme.accent, YES,
+      ^{ [weakSelf openPage:LBSettingsPageAppearance]; }),
+    LBSettingsRow(@"文章工作区", LBMdStore.shared.folderDisplayName, @"folder", UIColor.systemOrangeColor, YES,
+      ^{ [weakSelf openPage:LBSettingsPageWorkspace]; }),
+    LBSettingsRow(@"AI 写作助手", LBAI.shared.configured ? @"已配置" : @"未配置", @"sparkles", UIColor.systemIndigoColor, YES,
+      ^{ [weakSelf openPage:LBSettingsPageAI]; }),
+  ])];
+  [_content addArrangedSubview:LBSettingsGroup(@"站点", @[
+    LBSettingsRow(@"站点与证书监控", nil, @"globe", UIColor.systemTealColor, YES,
+      ^{ [weakSelf openPage:LBSettingsPageMonitoring]; }),
+    LBSettingsRow(@"管理网关", nil, @"network", LBTheme.accent, YES,
+      ^{ [weakSelf openPage:LBSettingsPageGateway]; }),
+  ])];
+  UIButton *signOut = LBSettingsRow(@"退出本机", nil, @"rectangle.portrait.and.arrow.right",
+      UIColor.systemRedColor, NO, ^{ [weakSelf signOutPressed]; });
+  [_content addArrangedSubview:LBSettingsGroup(nil, @[ signOut ])];
+}
+
+- (void)openPage:(LBSettingsPage)page {
+  if (!LBSettingsOwnerActive() && page != LBSettingsPageGateway) return;
+  [self.navigationController pushViewController:[[LBSettingsDetailViewController alloc] initWithPage:page] animated:YES];
 }
 
 - (void)setSigningIn:(BOOL)signingIn {
   _signingIn = signingIn;
   _signInButton.enabled = !signingIn;
-  _reauthButton.enabled = !signingIn;
-  UIButtonConfiguration *c1 = _signInButton.configuration;
-  c1.showsActivityIndicator = signingIn;
-  _signInButton.configuration = c1;
-  UIButtonConfiguration *c2 = _reauthButton.configuration;
-  c2.showsActivityIndicator = signingIn;
-  _reauthButton.configuration = c2;
+  UIButtonConfiguration *configuration = _signInButton.configuration;
+  configuration.showsActivityIndicator = signingIn;
+  _signInButton.configuration = configuration;
 }
 
 - (void)startUnifiedSignIn {
-  if (_signingIn) return;
-  [self.view endEditing:YES];
-
-  NSString *editedGateway = [LBAuthSession normalizeHTTPSOrigin:trim(_gatewayField.text)];
-  if (!editedGateway) {
-    [self show:@"管理网关地址必须是有效的 HTTPS 根地址（例如 https://owner-api.ssaw.top）" ok:NO];
-    return;
-  }
-  if (![editedGateway isEqualToString:LBAuthSession.shared.gatewayOrigin]) {
-    NSError *gwErr = nil;
-    if (![LBAuthSession.shared updateGatewayOrigin:editedGateway error:&gwErr]) {
-      [self show:gwErr.localizedDescription ?: @"网关地址无效" ok:NO];
-      return;
-    }
-    _gatewayField.text = editedGateway;
-  }
-
+  if (_signingIn || LBSettingsOwnerActive()) return;
   [self setSigningIn:YES];
   __weak typeof(self) weakSelf = self;
   [LBAuthSession.shared signInFromViewController:self completion:^(NSError *error) {
     typeof(self) self = weakSelf;
     if (!self) return;
     [self setSigningIn:NO];
-    if (error) {
-      if (error.code == LBAuthErrorCancelled) {
-        [self show:@"已取消 GitHub 授权" ok:YES];
-      } else {
-        [self show:[@"✕ 登录未完成：" stringByAppendingString:error.localizedDescription] ok:NO];
-        [[UINotificationFeedbackGenerator feedbackGeneratorForView:self.view] notificationOccurred:UINotificationFeedbackTypeError];
-      }
-      return;
-    }
-    [[UINotificationFeedbackGenerator feedbackGeneratorForView:self.view] notificationOccurred:UINotificationFeedbackTypeSuccess];
+    self->_message = error && error.code != LBAuthErrorCancelled ? error.localizedDescription : nil;
+    self->_messageIsError = self->_message.length > 0;
     [self refreshStatus];
-    [self runUnifiedHealthCheckWithPrefix:@"✓ GitHub 站长统一登录成功"];
   }];
 }
 
 - (void)openDevicesPressed {
-  LBDevicesViewController *vc = [LBDevicesViewController new];
-  UINavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:vc];
-  nav.sheetPresentationController.detents = @[
-    UISheetPresentationControllerDetent.mediumDetent,
-    UISheetPresentationControllerDetent.largeDetent
+  if (!LBSettingsOwnerActive()) return;
+  UINavigationController *navigation = [[LBNavigationController alloc] initWithRootViewController:[LBDevicesViewController new]];
+  navigation.sheetPresentationController.detents = @[
+    UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent,
   ];
-  nav.sheetPresentationController.prefersGrabberVisible = YES;
-  [self presentViewController:nav animated:YES completion:nil];
+  navigation.sheetPresentationController.prefersGrabberVisible = YES;
+  [self presentViewController:navigation animated:YES completion:nil];
 }
 
 - (void)signOutPressed {
-  UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"退出当前设备的站长登录？"
-      message:@"本机钥匙串会话与短期票据将被移除，私密缓存立即锁定；本地 Markdown 文章目录、未发草稿与待发箱均完整保留。"
-      preferredStyle:UIAlertControllerStyleActionSheet];
+  NSString *sessionID = LBAuthSession.shared.sessionID;
+  if (!sessionID.length || !LBSettingsOwnerActive()) return;
+  UIAlertController *prompt = [UIAlertController alertControllerWithTitle:@"退出当前设备？"
+      message:@"本地文章、草稿和待发说说会保留。" preferredStyle:UIAlertControllerStyleAlert];
+  [prompt addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
   __weak typeof(self) weakSelf = self;
-  [sheet addAction:[UIAlertAction actionWithTitle:@"退出当前设备" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-    typeof(self) self = weakSelf;
-    if (!self) return;
-    NSString *currentSid = LBAuthSession.shared.sessionID;
-    if (currentSid.length && !LBAuthSession.shared.reauthenticationRequired) {
-      [LBAuthSession.shared revokeDevice:currentSid completion:^(BOOL signedOutCurrent, NSError *error) {
-        if (!signedOutCurrent && ![currentSid isEqual:LBAuthSession.shared.sessionID]) return;
-        if (!signedOutCurrent) [LBAuthSession.shared signOutLocally];
-        [self refreshStatus];
-        [self show:error ? @"已退出本机。未能确认服务器撤销，可用其他设备检查登录列表。" : @"已退出当前设备，本地文章与草稿已保留" ok:YES];
-      }];
-    } else {
-      [LBAuthSession.shared signOutLocally];
+  [prompt addAction:[UIAlertAction actionWithTitle:@"退出" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    if (![sessionID isEqual:LBAuthSession.shared.sessionID]) return;
+    [LBAuthSession.shared revokeDevice:sessionID completion:^(BOOL signedOutCurrent, NSError *error) {
+      if (!signedOutCurrent && ![sessionID isEqual:LBAuthSession.shared.sessionID]) return;
+      if (!signedOutCurrent) [LBAuthSession.shared signOutLocally];
+      typeof(self) self = weakSelf;
+      if (!self) return;
+      self->_message = error ? @"已退出本机。服务器撤销未确认，可用另一台设备查看设备列表。" : nil;
+      self->_messageIsError = NO;
       [self refreshStatus];
-      [self show:@"已退出当前设备，本地文章与草稿已保留" ok:YES];
-    }
+    }];
   }]];
-  [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-  sheet.popoverPresentationController.sourceView = _authSignedInBox;
-  [self presentViewController:sheet animated:YES completion:nil];
+  [self presentViewController:prompt animated:YES completion:nil];
+}
+@end
+
+@implementation LBSettingsDetailViewController {
+  LBSettingsPage _page;
+  UIStackView *_content;
+  UILabel *_feedback, *_folder;
+  UITextField *_site, *_hosts, *_gateway, *_aiBase, *_aiModel, *_aiKey;
+  UIButton *_action;
+  NSUInteger _requestGeneration;
+  BOOL _dirty, _testing, _popGestureWasEnabled, _openedAsOwner, _changingGateway;
 }
 
-#pragma mark - Appearance & Navigation Guards
-
-- (NSInteger)segmentIndexForAppearanceMode:(LBAppearanceMode)mode {
-  if (mode == LBAppearanceDark) return 1;
-  if (mode == LBAppearanceSystem) return 2;
-  return 0;
+- (instancetype)initWithPage:(LBSettingsPage)page {
+  if ((self = [super initWithNibName:nil bundle:nil])) {
+    _page = page;
+    _openedAsOwner = LBSettingsOwnerActive();
+  }
+  return self;
 }
 
-- (void)appearanceSegmentChanged:(UISegmentedControl *)seg {
-  LBAppearanceMode mode = (seg.selectedSegmentIndex == 1) ? LBAppearanceDark
-      : ((seg.selectedSegmentIndex == 2) ? LBAppearanceSystem : LBAppearanceLight);
-  [[UISelectionFeedbackGenerator new] selectionChanged];
-  [LBTheme setAppearanceMode:mode];
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  _content = LBSettingsContent(self);
+  _feedback = LBSettingsLabel(nil, [LBTheme rounded:13 weight:UIFontWeightMedium], LBTheme.muted);
+  _feedback.hidden = YES;
+  _feedback.accessibilityTraits |= UIAccessibilityTraitUpdatesFrequently;
+  __weak typeof(self) weakSelf = self;
+
+  switch (_page) {
+    case LBSettingsPageAppearance: {
+      self.title = @"外观";
+      UISegmentedControl *control = [[UISegmentedControl alloc] initWithItems:@[ @"浅色", @"深色", @"跟随系统" ]];
+      control.selectedSegmentIndex = LBTheme.appearanceMode == LBAppearanceLight ? 0 :
+          (LBTheme.appearanceMode == LBAppearanceDark ? 1 : 2);
+      control.accessibilityLabel = @"外观模式";
+      [control addTarget:self action:@selector(appearanceChanged:) forControlEvents:UIControlEventValueChanged];
+      [control.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+      [_content addArrangedSubview:LBSettingsPanel(control, 16, NO)];
+      break;
+    }
+    case LBSettingsPageWorkspace: {
+      self.title = @"文章工作区";
+      _folder = LBSettingsLabel(LBMdStore.shared.folderDisplayName, [LBTheme rounded:17 weight:UIFontWeightSemibold], LBTheme.ink);
+      [_content addArrangedSubview:LBSettingsPanel(_folder, 16, YES)];
+      [_content addArrangedSubview:LBSettingsGroup(nil, @[
+        LBSettingsRow(@"选择目录", nil, @"folder.badge.plus", LBTheme.accent, YES, ^{ [weakSelf chooseFolderPressed]; }),
+        LBSettingsRow(@"恢复默认目录", nil, @"arrow.uturn.backward", LBTheme.accent, YES, ^{ [weakSelf resetFolderPressed]; }),
+      ])];
+      break;
+    }
+    case LBSettingsPageAI: {
+      self.title = @"AI 写作助手";
+      _aiBase = [self field:@"https://api.openai.com/v1" value:LBAI.shared.baseURL secure:NO url:YES];
+      _aiModel = [self field:@"模型名称" value:LBAI.shared.model secure:NO url:NO];
+      _aiKey = [self field:@"API Key" value:LBAI.shared.apiKey secure:YES url:NO];
+      [self addForm:@[ @"API 地址", @"模型", @"API Key" ] fields:@[ _aiBase, _aiModel, _aiKey ]];
+      _action = LBSettingsButton(@"测试模型", @"bolt", NO, ^{ [weakSelf testAI]; });
+      [_content addArrangedSubview:_action];
+      break;
+    }
+    case LBSettingsPageMonitoring: {
+      self.title = @"站点与证书监控";
+      _site = [self field:@"https://example.com" value:LBStore.siteURL secure:NO url:YES];
+      _hosts = [self field:@"example.com, www.example.com"
+          value:[LBStore.certHosts componentsJoinedByString:@", "] secure:NO url:NO];
+      [self addForm:@[ @"公开站点地址", @"证书监控域名" ] fields:@[ _site, _hosts ]];
+      [_content addArrangedSubview:LBSettingsLabel(@"多个域名用英文逗号分隔。",
+          [LBTheme rounded:13 weight:UIFontWeightRegular], LBTheme.muted)];
+      break;
+    }
+    case LBSettingsPageGateway: {
+      self.title = @"管理网关";
+      _gateway = [self field:LBDefaultOwnerGatewayOrigin value:LBAuthSession.shared.gatewayOrigin secure:NO url:YES];
+      [self addForm:@[ @"管理网关地址" ] fields:@[ _gateway ]];
+      [_content addArrangedSubview:LBSettingsLabel(@"修改地址后需要重新登录 GitHub。",
+          [LBTheme rounded:13 weight:UIFontWeightRegular], LBTheme.muted)];
+      break;
+    }
+    case LBSettingsPageConnections: {
+      self.title = @"连接状态";
+      _action = LBSettingsButton(@"检查并同步", @"arrow.clockwise", YES,
+          ^{ [weakSelf runConnectionCheck]; });
+      [_content addArrangedSubview:_action];
+      break;
+    }
+  }
+  [_content addArrangedSubview:_feedback];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:)
+      name:LBAuthSessionDidChangeNotification object:LBAuthSession.shared];
 }
 
-- (void)viewDidDisappear:(BOOL)animated {
-  [super viewDidDisappear:animated];
-  if (self.isBeingDismissed || self.navigationController.isBeingDismissed) {
-    _saveGeneration++;
-    [self setTesting:NO];
+- (void)viewWillDisappear:(BOOL)animated {
+  [super viewWillDisappear:animated];
+  if (self.isMovingFromParentViewController || self.navigationController.isBeingDismissed) {
+    _requestGeneration++;
+    [self setDirty:NO];
   }
 }
 
-- (BOOL)textFieldShouldReturn:(UITextField *)f { [f resignFirstResponder]; return YES; }
-
-- (void)close {
-  if (_unsavedEdits && !_testing) { [self confirmDiscardSettings]; return; }
-  _saveGeneration++;
-  [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (void)presentationControllerDidAttemptToDismiss:(UIPresentationController *)presentationController {
-  [self confirmDiscardSettings];
-}
-
-- (void)confirmDiscardSettings {
+- (void)authSessionDidChange:(NSNotification *)notification {
+  if (LBSettingsOwnerActive() || self.navigationController.topViewController != self) return;
+  if (_page == LBSettingsPageGateway && (!_openedAsOwner || _changingGateway)) return;
+  _requestGeneration++;
+  [self setDirty:NO];
   [self.view endEditing:YES];
-  UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"放弃未保存的设置修改？"
-      message:@"尚未点按底部保存按钮，当前输入修改不会生效。" preferredStyle:UIAlertControllerStyleAlert];
-  [confirm addAction:[UIAlertAction actionWithTitle:@"继续编辑" style:UIAlertActionStyleCancel handler:nil]];
+  _content.hidden = YES;
+  if (self.presentedViewController) [self.presentedViewController dismissViewControllerAnimated:NO completion:nil];
+  [self.navigationController popToRootViewControllerAnimated:NO];
+}
+
+- (UITextField *)field:(NSString *)placeholder value:(NSString *)value secure:(BOOL)secure url:(BOOL)url {
+  UITextField *field = [UITextField new];
+  field.placeholder = placeholder;
+  field.text = value;
+  field.font = [UIFontMetrics.defaultMetrics scaledFontForFont:[LBTheme mono:14 weight:UIFontWeightRegular]];
+  field.adjustsFontForContentSizeCategory = YES;
+  field.textColor = LBTheme.ink;
+  field.tintColor = LBTheme.accent;
+  field.secureTextEntry = secure;
+  if (secure) {
+    field.textContentType = UITextContentTypePassword;
+    UIButton *reveal = [UIButton buttonWithType:UIButtonTypeSystem];
+    reveal.frame = CGRectMake(0, 0, 44, 44);
+    reveal.tintColor = LBTheme.muted;
+    [reveal setImage:[UIImage systemImageNamed:@"eye"] forState:UIControlStateNormal];
+    reveal.accessibilityLabel = @"显示密钥";
+    __weak UITextField *weakField = field;
+    __weak UIButton *weakReveal = reveal;
+    [reveal addAction:[UIAction actionWithHandler:^(UIAction *action) {
+      UITextField *field = weakField;
+      UIButton *button = weakReveal;
+      field.secureTextEntry = !field.secureTextEntry;
+      [button setImage:[UIImage systemImageNamed:field.secureTextEntry ? @"eye" : @"eye.slash"] forState:UIControlStateNormal];
+      button.accessibilityLabel = field.secureTextEntry ? @"显示密钥" : @"隐藏密钥";
+    }] forControlEvents:UIControlEventTouchUpInside];
+    field.rightView = reveal;
+    field.rightViewMode = UITextFieldViewModeAlways;
+  }
+  field.keyboardType = url ? UIKeyboardTypeURL : UIKeyboardTypeDefault;
+  field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+  field.autocorrectionType = UITextAutocorrectionTypeNo;
+  field.spellCheckingType = UITextSpellCheckingTypeNo;
+  field.returnKeyType = UIReturnKeyDone;
+  field.clearButtonMode = secure ? UITextFieldViewModeNever : UITextFieldViewModeWhileEditing;
+  field.backgroundColor = UIColor.tertiarySystemFillColor;
+  field.layer.cornerRadius = 10;
+  field.layer.cornerCurve = kCACornerCurveContinuous;
+  field.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
+  field.leftViewMode = UITextFieldViewModeAlways;
+  field.delegate = self;
+  [field addTarget:self action:@selector(fieldEdited:) forControlEvents:UIControlEventEditingChanged];
+  [field.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+  return field;
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+  [textField resignFirstResponder];
+  return YES;
+}
+
+- (void)addForm:(NSArray<NSString *> *)labels fields:(NSArray<UITextField *> *)fields {
+  UIStackView *form = LBSettingsStack(@[], 16);
+  [fields enumerateObjectsUsingBlock:^(UITextField *field, NSUInteger index, BOOL *stop) {
+    NSString *title = labels[index];
+    field.accessibilityLabel = title;
+    UILabel *label = LBSettingsLabel(title, [LBTheme rounded:13 weight:UIFontWeightMedium], LBTheme.muted);
+    [form addArrangedSubview:LBSettingsStack(@[ label, field ], 6)];
+  }];
+  [_content addArrangedSubview:LBSettingsPanel(form, 16, NO)];
+  self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存"
+      style:UIBarButtonItemStyleProminent target:self action:@selector(save)];
+  self.navigationItem.rightBarButtonItem.enabled = NO;
+}
+
+- (void)fieldEdited:(UITextField *)field {
+  _requestGeneration++;
+  [self setTesting:NO];
+  [self setDirty:YES];
+  [self show:nil error:NO];
+}
+
+- (void)setDirty:(BOOL)dirty {
+  if (_dirty == dirty) return;
+  _dirty = dirty;
+  self.navigationController.modalInPresentation = dirty;
+  UIGestureRecognizer *popGesture = self.navigationController.interactivePopGestureRecognizer;
+  if (dirty) {
+    _popGestureWasEnabled = popGesture.enabled;
+    popGesture.enabled = NO;
+    UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.backward"]
+        style:UIBarButtonItemStylePlain target:self action:@selector(backPressed)];
+    back.accessibilityLabel = @"返回";
+    self.navigationItem.leftBarButtonItem = back;
+  } else {
+    popGesture.enabled = _popGestureWasEnabled;
+    self.navigationItem.leftBarButtonItem = nil;
+  }
+  self.navigationItem.rightBarButtonItem.enabled = dirty;
+}
+
+- (void)backPressed {
+  [self confirmDiscardAndDismissSheet:NO];
+}
+
+- (void)confirmSheetDismissal {
+  if (_dirty) [self confirmDiscardAndDismissSheet:YES];
+}
+
+- (void)confirmDiscardAndDismissSheet:(BOOL)dismissSheet {
+  if (self.presentedViewController) return;
+  [self.view endEditing:YES];
+  UIAlertController *prompt = [UIAlertController alertControllerWithTitle:@"放弃未保存的修改？"
+      message:nil preferredStyle:UIAlertControllerStyleAlert];
+  [prompt addAction:[UIAlertAction actionWithTitle:@"继续编辑" style:UIAlertActionStyleCancel handler:nil]];
   __weak typeof(self) weakSelf = self;
-  [confirm addAction:[UIAlertAction actionWithTitle:@"放弃修改" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+  [prompt addAction:[UIAlertAction actionWithTitle:@"放弃" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
     typeof(self) self = weakSelf;
     if (!self) return;
-    self->_unsavedEdits = NO;
-    self.modalInPresentation = NO;
-    self.navigationController.modalInPresentation = NO;
-    self->_saveGeneration++;
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [self setDirty:NO];
+    if (dismissSheet) [self dismissViewControllerAnimated:YES completion:nil];
+    else [self.navigationController popViewControllerAnimated:YES];
   }]];
-  [self presentViewController:confirm animated:YES completion:nil];
-}
-
-- (void)settingsEdited:(UITextField *)field {
-  (void)field;
-  _saveGeneration++;
-  _unsavedEdits = YES;
-  self.modalInPresentation = YES;
-  self.navigationController.modalInPresentation = YES;
-  [self setTesting:NO];
-  [self show:@"设置已修改，点按底部按钮保存并生效" ok:YES];
+  [self presentViewController:prompt animated:YES completion:nil];
 }
 
 - (void)setTesting:(BOOL)testing {
   _testing = testing;
-  _test.enabled = !testing;
-  UIButtonConfiguration *c = _test.configuration;
-  c.showsActivityIndicator = testing;
-  _test.configuration = c;
+  _action.enabled = !testing;
+  UIButtonConfiguration *configuration = _action.configuration;
+  configuration.showsActivityIndicator = testing;
+  _action.configuration = configuration;
 }
 
-#pragma mark - Validation & Save
-
-static NSString *memosFailure(NSError *error) {
-  if (![error.domain isEqualToString:@"LBMemosError"]) return error.localizedDescription ?: @"连接失败，请检查网络后重试";
-  switch (error.code) {
-    case 401: return @"登录状态失效或设备已被撤销，请重新验证";
-    case 403: return @"当前账号无站长访问权限";
-    case 1003: return @"正在写入，请稍后重试";
-    case 1006: return @"身份数据格式无效";
-    case 4091: return @"连接状态已改变，请重新测试";
-    default: return @"身份验证失败，请检查网络设置";
-  }
+- (void)show:(NSString *)message error:(BOOL)error {
+  _feedback.text = message;
+  _feedback.textColor = error ? UIColor.systemRedColor : LBTheme.muted;
+  _feedback.hidden = message.length == 0;
 }
 
-- (BOOL)saveCommonPreferencesAndAIWithError:(NSString **)outMessage {
-  NSString *site = trim(_site.text);
-  if (!https(site)) {
-    if (outMessage) *outMessage = @"公开站点地址必须是 HTTPS 链接";
-    return NO;
-  }
-  NSString *aiBase = trim(_aiBase.text), *aiModel = trim(_aiModel.text), *aiKey = trim(_aiKey.text);
-  if (aiBase.length && ![LBAI endpointForBase:aiBase]) {
-    if (outMessage) *outMessage = @"AI 接口地址必须是 HTTPS 链接，例如 https://api.openai.com/v1";
-    return NO;
-  }
-  if ([aiKey rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) {
-    if (outMessage) *outMessage = @"AI 密钥不能包含空格";
-    return NO;
-  }
-  for (NSString *part in [_hosts.text componentsSeparatedByString:@","]) {
-    NSString *host = trim(part);
-    if (!host.length) continue;
-    if (host.length > 253 || [host rangeOfString:@"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$" options:NSRegularExpressionSearch].location == NSNotFound) {
-      if (outMessage) *outMessage = @"证书监控请只填域名，不带 https://、端口或路径";
-      return NO;
-    }
-  }
-
-  BOOL siteMonitorChanged = ![site isEqualToString:LBStore.siteURL] ||
-      ![trim(_hosts.text) isEqualToString:[LBStore.certHosts componentsJoinedByString:@", "]];
-
-  LBAI.shared.baseURL = aiBase;
-  LBAI.shared.model = aiModel;
-  LBAI.shared.apiKey = aiKey;
-  if (![LBAI.shared.apiKey ?: @"" isEqualToString:aiKey]) {
-    if (outMessage) *outMessage = @"钥匙串保存 AI 密钥失败，请检查应用签名权限";
-    return NO;
-  }
-  LBStore.siteURL = site;
-  LBStore.certHosts = _hosts.text;
-  if (siteMonitorChanged) [LBSiteData.shared resetConnection];
-  return YES;
-}
-
-- (void)saveAndTest {
-  if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ [self saveAndTest]; }); return; }
-  if (_testing) return;
-  [self.view endEditing:YES];
-
-  NSString *editedGateway = [LBAuthSession normalizeHTTPSOrigin:trim(_gatewayField.text)];
-  if (!editedGateway) {
-    [self show:@"管理网关地址必须是有效的 HTTPS 根地址，不带路径、参数或账号密码" ok:NO];
-    return;
-  }
-
-  NSString *commonErr = nil;
-  if (![self saveCommonPreferencesAndAIWithError:&commonErr]) {
-    [self show:commonErr ok:NO];
-    return;
-  }
-
-  // Confirm before switching to a different gateway origin if currently signed in
-  if (![editedGateway isEqualToString:LBAuthSession.shared.gatewayOrigin]) {
-    if (LBAuthSession.shared.signedIn) {
-      UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"切换管理网关地址？"
-          message:[NSString stringWithFormat:@"将从 %@ 切换到 %@。\n为防止凭据跨域名泄露，本机当前登录会话将被清除并隔离缓存，随后需重新登录。", LBAuthSession.shared.gatewayOrigin, editedGateway]
-          preferredStyle:UIAlertControllerStyleAlert];
-      [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-      [confirm addAction:[UIAlertAction actionWithTitle:@"确认切换并清除会话" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        NSError *gwErr = nil;
-        if ([LBAuthSession.shared updateGatewayOrigin:editedGateway error:&gwErr]) {
-          self->_gatewayField.text = editedGateway;
-          self->_unsavedEdits = NO;
-          self.modalInPresentation = NO;
-          self.navigationController.modalInPresentation = NO;
-          [self refreshStatus];
-          [self show:@"已切换管理网关并隔离旧缓存，请点按上方「使用 GitHub 统一登录」" ok:YES];
-        } else {
-          [self show:gwErr.localizedDescription ?: @"切换网关失败" ok:NO];
-        }
-      }]];
-      [self presentViewController:confirm animated:YES completion:nil];
-      return;
-    } else {
-      NSError *gwErr = nil;
-      if (![LBAuthSession.shared updateGatewayOrigin:editedGateway error:&gwErr]) {
-        [self show:gwErr.localizedDescription ?: @"切换网关失败" ok:NO];
-        return;
-      }
-      _gatewayField.text = editedGateway;
-    }
-  }
-
-  _unsavedEdits = NO;
-  self.modalInPresentation = NO;
-  self.navigationController.modalInPresentation = NO;
-  if (!LBAuthSession.shared.signedIn || LBAuthSession.shared.reauthenticationRequired) {
-    [LBSiteData.shared refreshAll:nil];
-    [self show:@"基础与 AI 设置已保存。请点按上方「使用 GitHub 统一登录」连接站长服务。" ok:YES];
-    return;
-  }
-  [self runUnifiedHealthCheckWithPrefix:nil];
-}
-
-- (void)runUnifiedHealthCheckWithPrefix:(NSString *)prefix {
-  NSUInteger revision = ++_saveGeneration;
-  [self setTesting:YES];
-  [self show:prefix ? [prefix stringByAppendingString:@"\n正在验证并同步全站三端能力…"] : @"正在通过管理网关验证并同步全站…" ok:YES];
-
-  NSMutableArray *lines = [NSMutableArray array];
-  if (prefix.length) [lines addObject:prefix];
-  [lines addObject:[NSString stringWithFormat:@"✓ 文章工作区：%@%@", LBMdStore.shared.folderDisplayName, LBMdStore.shared.isCustomFolder ? @" (自定义)" : @" (内置)"]];
-
-  dispatch_group_t g = dispatch_group_create();
-
-  dispatch_group_enter(g);
-  [LBAuthSession.shared refreshProfileWithCompletion:^(NSDictionary *profile, NSError *error) {
-    if (error) {
-      [lines addObject:[@"✕ 站长网关：" stringByAppendingString:error.localizedDescription]];
-    } else if (profile) {
-      [lines addObject:[NSString stringWithFormat:@"✓ 站长身份：GitHub #%@ · %@", profile[@"subject"] ?: @"—", profile[@"repository"] ?: @""]];
-    }
-    dispatch_group_leave(g);
-  }];
-
-  if ([LBAuthSession.shared hasCapability:@"chat.owner"]) {
-    dispatch_group_enter(g);
-    [LBSync.shared refresh:^(BOOL fresh) {
-      (void)fresh;
-      dispatch_async(dispatch_get_main_queue(), ^{
-        NSError *e = LBSync.shared.lastError;
-        [lines addObject:e ? [@"✕ 上海终端留言：" stringByAppendingString:e.localizedDescription]
-                           : [NSString stringWithFormat:@"✓ 上海终端留言：短期票据有效 · %lu 个活跃会话", (unsigned long)LBSync.shared.sessions.count]];
-        dispatch_group_leave(g);
-      });
-    }];
-  }
-
-  if ([LBAuthSession.shared hasCapability:@"github.publish"]) {
-    dispatch_group_enter(g);
-    [LBMdStore.shared syncFromGitHub:^(NSError *e) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        [lines addObject:e ? [@"✕ 文章仓库同步：" stringByAppendingString:e.localizedDescription]
-                           : @"✓ 文章仓库：快照与附件已同步（本地草稿受保护）"];
-        dispatch_group_leave(g);
-      });
-    }];
-  }
-
-  LBMemosClient *memos = LBMemosClient.shared;
-  NSUInteger memosGen = memos.generation;
-  if ([LBAuthSession.shared hasCapability:@"memos.owner"]) {
-    dispatch_group_enter(g);
-    [memos validate:^(NSDictionary *user, NSError *error) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if (revision == self->_saveGeneration && memosGen == memos.generation) {
-          [lines addObject:error ? [@"✕ 说说代理：" stringByAppendingString:memosFailure(error)]
-                                 : (user ? @"✓ 说说代理：内部绑定连通正常" : @"✕ 说说代理：身份校验未通过")];
-        }
-        dispatch_group_leave(g);
-      });
-    }];
-  }
-
-  NSString *aiModel = trim(_aiModel.text);
-  if (LBAI.shared.configured) {
-    dispatch_group_enter(g);
-    [LBAI.shared streamSystem:@"Reply with OK." prompt:@"ping" maxTokens:1 onDelta:^(NSString *text) { (void)text; } done:^(NSString *full, NSError *error) {
-      (void)full;
-      [lines addObject:error ? [@"✕ AI 助手：" stringByAppendingString:error.localizedDescription]
-                             : [@"✓ AI 助手：可用 · " stringByAppendingString:aiModel]];
-      dispatch_group_leave(g);
-    }];
-  }
-
-  dispatch_group_notify(g, dispatch_get_main_queue(), ^{
-    if (revision != self->_saveGeneration) return;
-    [self setTesting:NO];
-    BOOL ok = YES;
-    for (NSString *l in lines) if ([l hasPrefix:@"✕"]) ok = NO;
-    [self show:[lines componentsJoinedByString:@"\n"] ok:ok];
-    [[UINotificationFeedbackGenerator feedbackGeneratorForView:self.view] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
-    [LBSiteData.shared refreshAll:nil];
-  });
-}
-
-- (void)show:(NSString *)t ok:(BOOL)ok {
-  _result.text = t;
-  _result.textColor = ok ? LBTheme.ink : UIColor.systemRedColor;
-  [self refreshStatus];
-  if (_resultCard.hidden == (t.length > 0)) {
-    [UIView animateWithDuration:0.25 animations:^{ self->_resultCard.hidden = t.length == 0; self->_resultCard.alpha = t.length ? 1 : 0; }];
-  }
+- (void)appearanceChanged:(UISegmentedControl *)control {
+  if (!LBSettingsOwnerActive()) return;
+  LBAppearanceMode mode = control.selectedSegmentIndex == 0 ? LBAppearanceLight :
+      (control.selectedSegmentIndex == 1 ? LBAppearanceDark : LBAppearanceSystem);
+  [LBTheme setAppearanceMode:mode];
 }
 
 - (void)chooseFolderPressed {
-  UIDocumentPickerViewController *doc = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
-  doc.delegate = self;
-  doc.allowsMultipleSelection = NO;
-  [self presentViewController:doc animated:YES completion:nil];
+  if (!LBSettingsOwnerActive()) return;
+  UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+      initForOpeningContentTypes:@[ UTTypeFolder ] asCopy:NO];
+  picker.delegate = self;
+  picker.allowsMultipleSelection = NO;
+  [self presentViewController:picker animated:YES completion:nil];
 }
 
 - (void)resetFolderPressed {
+  if (!LBSettingsOwnerActive()) return;
   [LBMdStore.shared resetFolderToDefault];
-  _folderLabel.text = [NSString stringWithFormat:@"当前目录：%@ (内置沙盒)", LBMdStore.shared.folderDisplayName];
-  [self show:@"已恢复为默认沙盒目录" ok:YES];
+  _folder.text = LBMdStore.shared.folderDisplayName;
+  [self show:@"已恢复为默认目录" error:NO];
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-  (void)controller;
-  if (!urls.count) return;
-  NSURL *url = urls.firstObject;
-  NSError *err = nil;
-  BOOL ok = [LBMdStore.shared setFolderURL:url error:&err];
-  if (ok) {
-    if (![LBMdStore.shared migrateToArticleFoldersWithError:&err]) {
-      [self show:err.localizedDescription ?: @"目录整理未完成，旧文件已保留" ok:NO];
+  if (!LBSettingsOwnerActive() || !urls.count) return;
+  NSError *error = nil;
+  if (![LBMdStore.shared setFolderURL:urls.firstObject error:&error] ||
+      ![LBMdStore.shared migrateToArticleFoldersWithError:&error]) {
+    _folder.text = LBMdStore.shared.folderDisplayName;
+    [self show:error.localizedDescription ?: @"目录设置未完成" error:YES];
+    return;
+  }
+  _folder.text = LBMdStore.shared.folderDisplayName;
+  if (!LBGitHub.shared.configured) {
+    [self show:@"已绑定目录" error:NO];
+    return;
+  }
+  [self show:@"正在同步文章与附件…" error:NO];
+  NSUInteger generation = ++_requestGeneration;
+  __weak typeof(self) weakSelf = self;
+  [LBMdStore.shared syncFromGitHub:^(NSError *syncError) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      typeof(self) self = weakSelf;
+      if (!self || generation != self->_requestGeneration || !LBSettingsOwnerActive()) return;
+      [self show:syncError.localizedDescription ?: @"文章与附件已同步" error:syncError != nil];
+    });
+  }];
+}
+
+- (void)save {
+  if (!_dirty || (_page != LBSettingsPageGateway && !LBSettingsOwnerActive())) return;
+  [self.view endEditing:YES];
+  if (_page == LBSettingsPageAI) [self saveAI];
+  else if (_page == LBSettingsPageMonitoring) [self saveMonitoring];
+  else if (_page == LBSettingsPageGateway) [self saveGateway];
+}
+
+- (void)saveAI {
+  NSString *base = LBSettingsTrim(_aiBase.text);
+  NSString *model = LBSettingsTrim(_aiModel.text);
+  NSString *key = LBSettingsTrim(_aiKey.text);
+  if (base.length && ![LBAI endpointForBase:base]) {
+    [self show:@"AI 接口地址必须是 HTTPS 链接" error:YES];
+    return;
+  }
+  if (key.length && [key rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) {
+    [self show:@"AI 密钥不能包含空格" error:YES];
+    return;
+  }
+  LBAI.shared.apiKey = key;
+  if (![LBAI.shared.apiKey ?: @"" isEqualToString:key]) {
+    [self show:@"钥匙串保存 AI 密钥失败" error:YES];
+    return;
+  }
+  LBAI.shared.baseURL = base;
+  LBAI.shared.model = model;
+  [self setDirty:NO];
+  [self show:@"已保存" error:NO];
+}
+
+- (void)testAI {
+  if (_testing || !LBSettingsOwnerActive()) return;
+  if (_dirty) { [self show:@"先保存修改，再测试连接。" error:NO]; return; }
+  if (!LBAI.shared.configured) { [self show:@"请填写 API 地址、模型和密钥。" error:NO]; return; }
+  [self setTesting:YES];
+  [self show:@"正在测试模型…" error:NO];
+  NSUInteger generation = ++_requestGeneration;
+  __weak typeof(self) weakSelf = self;
+  [LBAI.shared streamSystem:@"Reply with OK." prompt:@"ping" maxTokens:1 onDelta:^(NSString *text) {} done:^(NSString *text, NSError *error) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      typeof(self) self = weakSelf;
+      if (!self || generation != self->_requestGeneration || !LBSettingsOwnerActive()) return;
+      [self setTesting:NO];
+      [self show:error.localizedDescription ?: @"模型连接正常" error:error != nil];
+    });
+  }];
+}
+
+- (void)saveMonitoring {
+  NSString *site = LBSettingsTrim(_site.text);
+  NSURLComponents *components = [NSURLComponents componentsWithString:site];
+  if (![components.scheme.lowercaseString isEqualToString:@"https"] || !components.host.length ||
+      components.user != nil || components.password != nil) {
+    [self show:@"公开站点地址必须是 HTTPS 链接" error:YES];
+    return;
+  }
+  for (NSString *part in [_hosts.text componentsSeparatedByString:@","]) {
+    NSString *host = LBSettingsTrim(part);
+    if (!host.length) continue;
+    if (host.length > 253 || [host rangeOfString:@"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$"
+                                         options:NSRegularExpressionSearch].location == NSNotFound) {
+      [self show:@"证书监控请只填域名，不带协议、端口或路径" error:YES];
       return;
     }
-    _folderLabel.text = [NSString stringWithFormat:@"当前目录：%@ (自定义挂载)", LBMdStore.shared.folderDisplayName];
-    if (LBGitHub.shared.configured) {
-      [self show:@"已绑定目录，正在下载文章与附件…" ok:YES];
-      [LBMdStore.shared syncFromGitHub:^(NSError *error) {
-        [self show:error ? error.localizedDescription : @"文章与附件已下载，保留本地草稿与修改" ok:error == nil];
-      }];
-    } else {
-      [self show:@"目录已绑定；登录站长账号后将自动下载文章与附件" ok:YES];
-    }
-  } else {
-    [self show:err.localizedDescription ?: @"绑定目录失败" ok:NO];
   }
+  LBStore.siteURL = site;
+  LBStore.certHosts = _hosts.text;
+  [LBSiteData.shared resetConnection];
+  [LBSiteData.shared refreshAll:nil];
+  [self setDirty:NO];
+  [self show:@"已保存" error:NO];
+}
+
+- (void)saveGateway {
+  NSString *origin = [LBAuthSession normalizeHTTPSOrigin:LBSettingsTrim(_gateway.text)];
+  if (!origin) { [self show:@"请输入 HTTPS 根地址，不带路径、参数或账号密码。" error:YES]; return; }
+  if ([origin isEqualToString:LBAuthSession.shared.gatewayOrigin]) {
+    _gateway.text = origin;
+    [self setDirty:NO];
+    return;
+  }
+  if (!LBAuthSession.shared.signedIn) {
+    [self changeGatewayTo:origin];
+    return;
+  }
+  UIAlertController *prompt = [UIAlertController alertControllerWithTitle:@"切换管理网关？"
+      message:@"切换后会退出当前设备并锁定旧站点的私有缓存。" preferredStyle:UIAlertControllerStyleAlert];
+  [prompt addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+  __weak typeof(self) weakSelf = self;
+  [prompt addAction:[UIAlertAction actionWithTitle:@"切换网关" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [weakSelf changeGatewayTo:origin];
+  }]];
+  [self presentViewController:prompt animated:YES completion:nil];
+}
+
+- (void)changeGatewayTo:(NSString *)origin {
+  NSError *error = nil;
+  _changingGateway = YES;
+  BOOL changed = [LBAuthSession.shared updateGatewayOrigin:origin error:&error];
+  _changingGateway = NO;
+  if (!changed) {
+    [self show:error.localizedDescription ?: @"切换网关失败" error:YES];
+    return;
+  }
+  [self setDirty:NO];
+  [self.navigationController popToRootViewControllerAnimated:YES];
+}
+
+- (void)runConnectionCheck {
+  if (_testing || !LBSettingsOwnerActive()) return;
+  NSUInteger generation = ++_requestGeneration;
+  NSUInteger identityEra = LBAuthSession.shared.identityEra;
+  [self setTesting:YES];
+  [self show:@"正在检查连接…" error:NO];
+
+  NSMutableDictionary<NSString *, NSString *> *result = [NSMutableDictionary dictionary];
+  dispatch_group_t group = dispatch_group_create();
+  void (^addResult)(NSString *, BOOL) = ^(NSString *name, BOOL connected) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      result[name] = [NSString stringWithFormat:@"%@  %@", connected ? @"✓" : @"✕", name];
+      dispatch_group_leave(group);
+    });
+  };
+
+  dispatch_group_enter(group);
+  [LBAuthSession.shared refreshProfileWithCompletion:^(NSDictionary *profile, NSError *error) {
+    addResult(@"站长网关", profile != nil && error == nil);
+  }];
+  if ([LBAuthSession.shared hasCapability:@"chat.owner"]) {
+    dispatch_group_enter(group);
+    [LBSync.shared refresh:^(BOOL fresh) {
+      addResult(@"终端留言", LBSync.shared.lastError == nil);
+    }];
+  }
+  if ([LBAuthSession.shared hasCapability:@"memos.owner"]) {
+    dispatch_group_enter(group);
+    [LBMemosClient.shared validate:^(NSDictionary *user, NSError *error) {
+      addResult(@"说说", user != nil && error == nil);
+    }];
+  }
+  if ([LBAuthSession.shared hasCapability:@"github.publish"]) {
+    dispatch_group_enter(group);
+    [LBMdStore.shared syncFromGitHub:^(NSError *error) {
+      addResult(@"文章仓库", error == nil);
+    }];
+  }
+
+  __weak typeof(self) weakSelf = self;
+  dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+    typeof(self) self = weakSelf;
+    if (!self || generation != self->_requestGeneration || identityEra != LBAuthSession.shared.identityEra) return;
+    [self setTesting:NO];
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    BOOL failed = NO;
+    for (NSString *name in @[ @"站长网关", @"终端留言", @"说说", @"文章仓库" ]) {
+      NSString *value = result[name];
+      if (!value.length) continue;
+      [lines addObject:value];
+      if ([value hasPrefix:@"✕"]) failed = YES;
+    }
+    [self show:[lines componentsJoinedByString:@"\n"] error:failed];
+  });
 }
 @end

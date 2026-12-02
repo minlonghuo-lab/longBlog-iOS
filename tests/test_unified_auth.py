@@ -221,7 +221,8 @@ class UnifiedAuthArchitectureContracts(unittest.TestCase):
 
     def test_fresh_device_exposes_direct_github_login(self):
         settings = read_src('src/LBSettings.m')
-        self.assertIn('_advancedCard.hidden = [auth.gatewayOrigin isEqualToString:LBDefaultOwnerGatewayOrigin];', settings)
+        self.assertIn('if (![LBAuthSession.shared.gatewayOrigin isEqualToString:LBDefaultOwnerGatewayOrigin])', settings)
+        self.assertIn('使用 GitHub 统一登录', settings)
         self.assertIn('signInFromViewController:', settings)
         credentials = ('owner-key', 'github-token', 'memos-token', 'legacyFallbackEnabled')
         for source in ('LBAuth.m', 'LBAuth.h', 'LBAPI.m', 'LBSettings.m', 'LBSite.m', 'LBConfig.m', 'LBMemosClient.m', 'LBMemosViews.m'):

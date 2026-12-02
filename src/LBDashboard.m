@@ -115,12 +115,9 @@
   UIBarButtonItem *open = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"safari"] style:UIBarButtonItemStylePlain
                                                           target:self action:@selector(openSite)];
   open.accessibilityLabel = @"在浏览器中打开站点";
-  UIBarButtonItem *gear = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"] style:UIBarButtonItemStylePlain
-                                                          target:self action:@selector(openSettings)];
-  gear.accessibilityLabel = @"连接与设置";
   _themeItem = [[UIBarButtonItem alloc] initWithImage:[self themeSymbolImage] menu:[self themeMenu]];
   _themeItem.accessibilityLabel = @"切换浅色或深色外观";
-  self.navigationItem.rightBarButtonItems = @[ gear, _themeItem, open ];
+  self.navigationItem.rightBarButtonItems = @[ LBAccountBarButton(self), _themeItem, open ];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appearanceChanged) name:LBAppearanceDidChange object:nil];
   [self buildDashboard];
   for (NSString *n in @[ LBSiteDataDidChange, LBSyncDidChange ])
@@ -321,7 +318,6 @@
   _themeItem.menu = [self themeMenu];
 }
 - (void)openSite { LBOpenURL(self, [NSURL URLWithString:LBStore.siteURL]); }
-- (void)openSettings { LBPresentSettings(self); }
 
 #pragma mark Building blocks
 - (UIVisualEffectView *)card:(UIView *)content tint:(UIColor *)tint radius:(CGFloat)r {

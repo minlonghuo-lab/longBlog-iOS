@@ -42,6 +42,15 @@ class NativeContracts(unittest.TestCase):
         self.assertNotIn('self.view.bounds.size.height - _composer.frame.origin.y', s)
         self.assertNotIn('_table.verticalScrollIndicatorInsets = in', s)
 
+    def test_reused_chat_bubble_has_one_geometry_owner(self):
+        bubble = read('LBChat.m').split('#pragma mark - Chat', 1)[0]
+        self.assertIn('layerClass { return CAGradientLayer.class; }', bubble)
+        self.assertIn('_fill = (CAGradientLayer *)_bubble.layer;', bubble)
+        self.assertIn('_bubble.cornerConfiguration', bubble)
+        self.assertIn('_text.lineBreakMode = NSLineBreakByWordWrapping;', bubble)
+        self.assertNotIn('_fill.frame', bubble)
+        self.assertNotIn('_bubble.layer.mask', bubble)
+
     def test_history_reading_not_forced_to_bottom(self):
         s = read('LBChat.m')
         for text in ['_table.dragging && !_table.decelerating', '_followBottom = bottom - _table.contentOffset.y <= 44',

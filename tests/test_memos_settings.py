@@ -1,8 +1,4 @@
-"""Offline source contracts for Memos through the shared owner settings.
-Run: python3 -m unittest discover -s tests -p 'test_memos_settings.py'
-UIKit/Keychain/network behavior still requires device testing. SDK compilation is
-strict when clang + IOS_SDK (or the standard local 26.5 SDK) are available.
-"""
+"""Source checks for the native account sheet and authenticated Settings routes."""
 from pathlib import Path
 import os
 import re
@@ -24,65 +20,69 @@ def method(name):
     return CODE[start:start + 1 + end.start()] if end else CODE[start:]
 
 
-
-class MemosSettingsContracts(unittest.TestCase):
-    def test_only_shared_owner_settings_open_from_memos(self):
+class AccountSettingsContracts(unittest.TestCase):
+    def test_share_sheet_from_persistent_presenter(self):
         views = (ROOT / 'src/LBMemosViews.m').read_text()
         self.assertIn('LBPresentSettings(from);', views)
         for retired in ('configureBaseURL:', '_memosToken', '_memosBase', 'LBMemosConnection'):
             self.assertNotIn(retired, CODE + views)
-        self.assertIn('secureTextEntry = secure', method('field'))
-        self.assertIn('_aiKey = [self field:', method('viewDidLoad'))
-        self.assertNotIn('removeDraft', CODE)
+        self.assertIn('from.tabBarController ?: from', CODE)
+        self.assertIn('UISheetPresentationControllerDetent.largeDetent', CODE)
+        self.assertIn('UIBarButtonSystemItemClose', method('viewDidLoad'))
+        self.assertIn('dismissViewControllerAnimated:YES', method('close'))
 
-    def test_health_check_requires_memos_capability_and_balances_stale_results(self):
-        check = method('runUnifiedHealthCheckWithPrefix')
-        branch = check.split('hasCapability:@"memos.owner"', 1)[1].split('NSString *aiModel', 1)[0]
-        self.assertEqual(CODE.count('[memos validate:'), 1)
-        self.assertEqual(branch.count('dispatch_group_enter(g)'), 1)
-        self.assertEqual(branch.count('dispatch_group_leave(g)'), 1)
-        self.assertIn('dispatch_async(dispatch_get_main_queue()', branch)
-        gate = branch.index('revision == self->_saveGeneration && memosGen == memos.generation')
-        self.assertLess(branch.index('}', gate), branch.index('dispatch_group_leave(g)'))
-        self.assertIn('memosFailure(error)', branch)
+    def test_signed_out_renders_profile_and_only_repairs_custom_gateway(self):
+        refresh = method('refreshStatus')
+        locked = refresh.split('if (!LBSettingsOwnerActive())', 1)[1].split('    return;', 1)[0]
+        self.assertIn('[self profilePanel]', refresh)
+        self.assertIn('LBDefaultOwnerGatewayOrigin', locked)
+        self.assertIn('LBSettingsPageGateway', locked)
+        for forbidden in ('folderDisplayName', 'LBAI.shared', 'openDevicesPressed', '站点与证书监控'):
+            self.assertNotIn(forbidden, locked)
+        profile = method('profilePanel')
+        self.assertIn('active && auth.repository.length', profile)
+        self.assertIn('使用 GitHub 统一登录', profile)
+        self.assertIn('重新验证 GitHub 身份', profile)
+
+    def test_detail_guard_locks_open_settings_and_clears_pending_results(self):
+        detail = CODE.split('@implementation LBSettingsDetailViewController', 1)[1]
+        auth_change = detail.split('- (void)authSessionDidChange:', 1)[1].split('- (UITextField *)field:', 1)[0]
+        self.assertIn('LBSettingsOwnerActive()', auth_change)
+        self.assertIn('_content.hidden = YES', auth_change)
+        self.assertIn('popToRootViewControllerAnimated:NO', auth_change)
+        self.assertIn('_requestGeneration++', auth_change)
+        self.assertIn('LBDevicesViewController.class', method('authSessionDidChange'))
+
+    def test_memos_check_requires_capability_and_shows_only_service_state(self):
+        check = method('runConnectionCheck')
+        branch = check.split('hasCapability:@"memos.owner"', 1)[1].split('hasCapability:@"github.publish"', 1)[0]
+        self.assertEqual(check.count('[LBMemosClient.shared validate:'), 1)
+        self.assertIn('dispatch_group_enter(group)', branch)
+        self.assertIn('addResult(@"说说", user != nil && error == nil)', branch)
+        self.assertIn('dispatch_group_leave(group)', check)
+        self.assertIn('identityEra != LBAuthSession.shared.identityEra', check)
+        self.assertNotIn('localizedDescription', check)
         self.assertNotIn('user[@', branch)
-        self.assertNotIn('localizedDescription', branch)
 
-    def test_edits_and_close_invalidate_old_results(self):
+    def test_forms_save_separately_and_require_confirmation_on_dismissal(self):
         self.assertIn('UIControlEventEditingChanged', method('field'))
-        edited = method('settingsEdited')
-        self.assertIn('_saveGeneration++', edited)
-        self.assertIn('[self setTesting:NO]', edited)
-        self.assertIn('_saveGeneration++', method('close'))
-        self.assertIn('_saveGeneration++', method('viewDidDisappear'))
-        self.assertIn('self.navigationController.isBeingDismissed', method('viewDidDisappear'))
-        save = method('saveAndTest')
-        self.assertIn('if (!NSThread.isMainThread)', save)
-        self.assertIn('if (_testing) return;', save)
-        check = method('runUnifiedHealthCheckWithPrefix')
-        self.assertIn('NSUInteger revision = ++_saveGeneration', check)
-        notify = check.split('dispatch_group_notify')[1]
-        self.assertLess(notify.index('revision != self->_saveGeneration'), notify.index('[self setTesting:NO]'))
-
-    def test_open_site_and_ai_settings_remain_available_before_sign_in(self):
-        save = method('saveAndTest')
-        self.assertLess(save.index('saveCommonPreferencesAndAIWithError:'), save.index('!LBAuthSession.shared.signedIn'))
-        self.assertIn('normalizeHTTPSOrigin:', save)
-        self.assertIn('[LBSiteData.shared refreshAll:nil]', save)
-        common = method('saveCommonPreferencesAndAIWithError')
-        for fragment in ('if (!https(site))', 'LBStore.siteURL = site', 'LBStore.certHosts',
-                         'LBAI.shared.baseURL', 'LBAI.shared.apiKey'):
-            self.assertIn(fragment, common)
-        for logging in ('NSLog(', 'printf(', 'os_log(', 'printenv'):
+        self.assertIn('setDirty:YES', method('fieldEdited'))
+        self.assertIn('self.navigationController.modalInPresentation = dirty', method('setDirty'))
+        self.assertIn('popGesture.enabled = NO', method('setDirty'))
+        self.assertIn('放弃未保存的修改', method('confirmDiscardAndDismissSheet'))
+        self.assertIn('LBAuthSession normalizeHTTPSOrigin:', method('saveGateway'))
+        self.assertIn('LBStore.siteURL = site', method('saveMonitoring'))
+        self.assertIn('LBStore.certHosts = _hosts.text', method('saveMonitoring'))
+        self.assertIn('LBAI.shared.apiKey = key', method('saveAI'))
+        self.assertNotIn('removeDraft', CODE)
+        for logging in ('NSLog(', 'printf(', 'os_log('):
             self.assertNotIn(logging, CODE)
 
-    def test_native_scroll_keyboard_and_weak_button_capture(self):
-        load = method('viewDidLoad')
-        for fragment in ('scroll.contentLayoutGuide', 'scroll.frameLayoutGuide',
-                         'self.view.keyboardLayoutGuide.topAnchor',
-                         'UIScrollViewKeyboardDismissModeInteractive',
-                         '__weak typeof(self) weakSelf = self', '[weakSelf saveAndTest]'):
-            self.assertIn(fragment, load)
+    def test_native_scroll_respects_keyboard_without_floating_save_bar(self):
+        for fragment in ('scroll.contentLayoutGuide', 'scroll.frameLayoutGuide', 'view.keyboardLayoutGuide.topAnchor',
+                         'UIScrollViewKeyboardDismissModeInteractive', 'LBTheme glassWithTint:'):
+            self.assertIn(fragment, CODE)
+        self.assertIn('UIBarButtonItemStyleProminent target:self action:@selector(save)', method('addForm'))
         self.assertNotIn('WKWebView', CODE)
 
     def test_strict_sdk_26_compilation(self):

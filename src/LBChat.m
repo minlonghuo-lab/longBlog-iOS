@@ -1,6 +1,14 @@
 #import "LBLayout.h"
 
 #pragma mark - Bubble cell
+
+@interface LBChatBubbleView : UIView
+@end
+
+@implementation LBChatBubbleView
++ (Class)layerClass { return CAGradientLayer.class; }
+@end
+
 @interface LBBubbleCell : UITableViewCell
 - (void)apply:(LBMessage *)m showTime:(BOOL)showTime;
 - (void)apply:(LBMessage *)m showTime:(BOOL)showTime isFollowup:(BOOL)isFollowup;
@@ -12,7 +20,6 @@
   CAGradientLayer *_fill;
   UILabel *_text, *_meta;
   NSLayoutConstraint *_lead, *_trail, *_metaH, *_bubbleTop, *_bubbleBottom;
-  BOOL _isVisitor;
 }
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
   if ((self = [super initWithStyle:style reuseIdentifier:rid])) {
@@ -22,21 +29,21 @@
     _meta.font = [LBTheme rounded:11 weight:UIFontWeightMedium];
     _meta.textColor = LBTheme.muted;
     _meta.textAlignment = NSTextAlignmentCenter;
-    _bubble = [UIView new];
-    _bubble.layer.cornerRadius = 18;
-    _bubble.layer.cornerCurve = kCACornerCurveContinuous;
+    _bubble = [LBChatBubbleView new];
     _bubble.clipsToBounds = YES;
     // Visitor bubbles: glass. Owner bubbles: terracotta gradient (like the blog accent).
     _glass = [LBTheme glassWithTint:[LBTheme.surface colorWithAlphaComponent:0.4] interactive:NO];
     _glass.translatesAutoresizingMaskIntoConstraints = YES;
     _glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [_bubble addSubview:_glass];
-    _fill = [CAGradientLayer layer];
+    // The gradient and the bubble share one layer, so resizing a reused row
+    // cannot leave a gradient or clipping path drawn at its previous width.
+    _fill = (CAGradientLayer *)_bubble.layer;
     _fill.startPoint = CGPointMake(0, 0);
     _fill.endPoint = CGPointMake(1, 1);
-    [_bubble.layer addSublayer:_fill];
     _text = [UILabel new];
     _text.numberOfLines = 0;
+    _text.lineBreakMode = NSLineBreakByWordWrapping;
     _text.font = [LBTheme wenkai:16 weight:UIFontWeightRegular];
     for (UIView *v in @[ _meta, _bubble ]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self.contentView addSubview:v]; }
     _text.translatesAutoresizingMaskIntoConstraints = NO;
@@ -72,58 +79,34 @@
                                                           }] ]];
   }];
 }
-- (void)updateBubbleShape {
-  CGFloat w = _bubble.bounds.size.width, h = _bubble.bounds.size.height;
-  if (w <= 0 || h <= 0) return;
-  CGFloat r = 18.0;
-  CGFloat tail = 5.0;
-  CGFloat tl = r, tr = r;
-  CGFloat bl = _isVisitor ? tail : r;
-  CGFloat br = _isVisitor ? r : tail;
-  UIBezierPath *path = [UIBezierPath bezierPath];
-  [path moveToPoint:CGPointMake(tl, 0)];
-  [path addLineToPoint:CGPointMake(w - tr, 0)];
-  [path addArcWithCenter:CGPointMake(w - tr, tr) radius:tr startAngle:-M_PI_2 endAngle:0 clockwise:YES];
-  [path addLineToPoint:CGPointMake(w, h - br)];
-  [path addArcWithCenter:CGPointMake(w - br, h - br) radius:br startAngle:0 endAngle:M_PI_2 clockwise:YES];
-  [path addLineToPoint:CGPointMake(bl, h)];
-  [path addArcWithCenter:CGPointMake(bl, h - bl) radius:bl startAngle:M_PI_2 endAngle:M_PI clockwise:YES];
-  [path addLineToPoint:CGPointMake(0, tl)];
-  [path addArcWithCenter:CGPointMake(tl, tl) radius:tl startAngle:M_PI endAngle:-M_PI_2 clockwise:YES];
-  [path closePath];
-  CAShapeLayer *mask = [CAShapeLayer layer];
-  mask.path = path.CGPath;
-  _bubble.layer.mask = mask;
-}
-- (void)layoutSubviews {
-  [super layoutSubviews];
-  [CATransaction begin];
-  [CATransaction setDisableActions:YES];
-  _fill.frame = _bubble.bounds;
-  [self updateBubbleShape];
-  [CATransaction commit];
+- (void)updateBubbleShapeForVisitor:(BOOL)visitor {
+  UICornerRadius *round = [UICornerRadius fixedRadius:18];
+  UICornerRadius *tail = [UICornerRadius fixedRadius:5];
+  _bubble.cornerConfiguration = [UICornerConfiguration configurationWithUniformTopRadius:round
+      bottomLeftRadius:visitor ? tail : round bottomRightRadius:visitor ? round : tail];
 }
 - (void)apply:(LBMessage *)m showTime:(BOOL)showTime {
   [self apply:m showTime:showTime isFollowup:NO];
 }
 - (void)apply:(LBMessage *)m showTime:(BOOL)showTime isFollowup:(BOOL)isFollowup {
   BOOL visitor = [m fromVisitor];
-  _isVisitor = visitor;
   _text.text = m.text;
   _text.textColor = visitor ? LBTheme.ink : UIColor.whiteColor;
   _glass.hidden = !visitor;
-  _fill.hidden = visitor;
   UIColor *a = LBTheme.accent;
   UIColor *resolved = [a resolvedColorWithTraitCollection:self.traitCollection];
   CGFloat h = 0, s = 0, b = 0, al = 1;
   [resolved getHue:&h saturation:&s brightness:&b alpha:&al];
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  _fill.colors = @[ (id)[UIColor colorWithHue:h saturation:s * 0.9 brightness:MIN(1, b * 1.18) alpha:1].CGColor, (id)resolved.CGColor ];
+  _fill.colors = visitor ? nil : @[ (id)[UIColor colorWithHue:h saturation:s * 0.9 brightness:MIN(1, b * 1.18) alpha:1].CGColor, (id)resolved.CGColor ];
   [CATransaction commit];
   _bubble.alpha = m.pending ? 0.6 : 1;
-  _lead.active = visitor;
-  _trail.active = !visitor;
+  NSLayoutConstraint *alignment = visitor ? _lead : _trail;
+  if (!alignment.active) {
+    (visitor ? _trail : _lead).active = NO;
+    alignment.active = YES;
+  }
   NSString *meta = showTime ? LBRelativeTime(m.createdAt) : @"";
   if (m.failed) meta = @"发送失败 · 轻点气泡重试";
   else if (m.pending) meta = @"发送中…";
@@ -136,7 +119,7 @@
   self.accessibilityTraits = m.failed ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText;
   self.accessibilityLabel = [NSString stringWithFormat:@"%@：%@%@", visitor ? @"访客" : @"我", m.text ?: @"",
       meta.length ? [NSString stringWithFormat:@"（%@）", meta] : @""];
-  [self updateBubbleShape];
+  [self updateBubbleShapeForVisitor:visitor];
 }
 @end
 

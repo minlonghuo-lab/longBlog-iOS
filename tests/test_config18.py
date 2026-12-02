@@ -75,6 +75,32 @@ class Config18Contracts(unittest.TestCase):
         self.assertIn('if (_selectedSection) { [_owner pull:rc]; return; }', refresh)
         self.assertLess(refresh.index('if (self.dirty)'), refresh.index('refreshEnv:'))
 
+    def test_left_swipe_can_return_from_both_config_levels_without_discarding_draft(self):
+        load = method('- (void)viewDidLoad')
+        self.assertIn('UISwipeGestureRecognizerDirectionLeft', load)
+        self.assertLess(load.index('[_table addGestureRecognizer:_returnSwipe]'),
+                        load.index('if (_selectedSection) { [self rebuild]; return; }'))
+        leave = method('- (BOOL)returnFromConfig')
+        self.assertIn('[self canReturnFromConfig]', leave)
+        self.assertIn('popViewControllerAnimated:LBShouldAnimate(YES)', leave)
+        self.assertIn('self.returnToPreviousTab()', leave)
+        for mutation in ('_file', '_baseText', 'draftChanged', 'revert', 'refreshEnv:'):
+            self.assertNotIn(mutation, leave)
+        escape = method('- (BOOL)accessibilityPerformEscape')
+        self.assertIn('[self returnFromConfig]', escape)
+
+    def test_left_swipe_respects_editors_scroll_and_active_navigation(self):
+        can_leave = method('- (BOOL)canReturnFromConfig')
+        for guard in ('navigation.topViewController == self', '!navigation.transitionCoordinator',
+                      '!navigation.presentedViewController', '!self.presentedViewController'):
+            self.assertIn(guard, can_leave)
+        receives = method('- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:')
+        self.assertIn('UIControl.class', receives)
+        self.assertIn('@protocol(UITextInput)', receives)
+        simultaneous = method('- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer\n')
+        self.assertIn('otherGestureRecognizer == _table.panGestureRecognizer', simultaneous)
+        self.assertNotIn('interactivePopGestureRecognizer.enabled', CONFIG)
+
     def test_background_refresh_cannot_detach_open_value_editor(self):
         guard = method('- (BOOL)hasActiveEditor')
         self.assertIn('self.presentedViewController != nil', guard)

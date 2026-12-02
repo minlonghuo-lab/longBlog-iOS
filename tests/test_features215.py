@@ -176,15 +176,18 @@ class AIAssistant(unittest.TestCase):
         self.assertIn('insertTextAtCursor:text', apply)
         self.assertIn('LBAIMaxInput', method(EDITOR, 'aiPolishBody'))
 
-    def test_settings_card_probe_and_validation(self):
-        load = method(SETTINGS, 'viewDidLoad')
+    def test_ai_settings_save_and_probe_independently(self):
+        detail = SETTINGS.split('@implementation LBSettingsDetailViewController', 1)[1]
+        load = method(detail, 'viewDidLoad')
         for text in ('@"AI 写作助手"', '_aiBase', '_aiModel', '_aiKey'):
             self.assertIn(text, load)
-        save = method(SETTINGS, 'saveAndTest')
-        self.assertIn('[LBAI endpointForBase:aiBase]', save)
-        self.assertIn('maxTokens:1', save)
-        self.assertIn('LBAI.shared.apiKey = aiKey', save)
-        self.assertIn('[LBAI.shared.apiKey ?: @"" isEqualToString:aiKey]', save)
+        save = method(detail, 'saveAI')
+        self.assertIn('[LBAI endpointForBase:base]', save)
+        self.assertIn('LBAI.shared.apiKey = key', save)
+        self.assertIn('[LBAI.shared.apiKey ?: @"" isEqualToString:key]', save)
+        test = method(detail, 'testAI')
+        self.assertIn('maxTokens:1', test)
+        self.assertIn('if (_dirty)', test)
 
 
 class MemoPreviewParity(unittest.TestCase):
@@ -208,19 +211,21 @@ class MemoPreviewParity(unittest.TestCase):
 
 
 class SettingsRedesign(unittest.TestCase):
-    def test_sections_status_chips_and_filled_fields(self):
-        load = method(SETTINGS, 'viewDidLoad')
-        self.assertEqual(load.count('sectionHeader('), 8)
-        self.assertIn('[self refreshStatus]', load)
+    def test_profile_precedes_native_grouped_rows(self):
+        refresh = method(SETTINGS, 'refreshStatus')
+        profile = refresh.index('[self profilePanel]')
+        self.assertLess(profile, refresh.index('LBSettingsGroup(@"账号"'))
+        self.assertIn('LBSettingsGroup(@"偏好"', refresh)
+        self.assertIn('LBSettingsGroup(@"站点"', refresh)
+        self.assertIn('pushViewController:', method(SETTINGS, 'openPage'))
         field = method(SETTINGS, 'field')
         self.assertIn('UIColor.tertiarySystemFillColor', field)
         self.assertIn('field.secureTextEntry = !field.secureTextEntry', field)
 
-    def test_primary_button_pinned_above_keyboard(self):
-        load = method(SETTINGS, 'viewDidLoad')
-        self.assertIn('[_test.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor', load)
-        self.assertEqual(load.count('keyboardLayoutGuide'), 1)
-        self.assertIn('_resultCard.hidden', method(SETTINGS, 'show'))
+    def test_forms_use_navigation_save_button_and_scroll_above_keyboard(self):
+        self.assertIn('[scroll.bottomAnchor constraintEqualToAnchor:view.keyboardLayoutGuide.topAnchor]', SETTINGS)
+        self.assertIn('UIBarButtonItemStyleProminent', method(SETTINGS, 'addForm'))
+        self.assertIn('_feedback.hidden = message.length == 0', method(SETTINGS, 'show'))
 
 
 class StrictCompile(unittest.TestCase):

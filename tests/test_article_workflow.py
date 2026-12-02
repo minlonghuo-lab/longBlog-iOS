@@ -11,7 +11,7 @@ class ArticleWorkflow(unittest.TestCase):
             if p.suffix in ('.m','.h'):
                 self.assertNotIn('LBTriliumClient',p.read_text(),str(p))
                 self.assertNotIn('/etapi/',p.read_text(),str(p))
-    def test_settings_downloads_after_token_save_and_folder_selection(self):
+    def test_settings_syncs_on_connection_check_and_folder_selection(self):
         settings=(SRC/'LBSettings.m').read_text()
         self.assertEqual(settings.count('[LBMdStore.shared syncFromGitHub:'),2)
         self.assertNotIn('_trilium',settings)

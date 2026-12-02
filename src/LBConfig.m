@@ -261,7 +261,7 @@
 @end
 
 #pragma mark - Config screen
-@interface LBSiteConfigViewController () <UITableViewDataSource, UITableViewDelegate>
+@interface LBSiteConfigViewController () <UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate>
 // Details are projections of the root draft, never independent editors/files.
 - (instancetype)initWithOwner:(LBSiteConfigViewController *)owner selectedSection:(NSDictionary *)section;
 - (LBEnvFile *)file;
@@ -270,6 +270,7 @@
 
 @implementation LBSiteConfigViewController {
   UITableView *_table;
+  UISwipeGestureRecognizer *_returnSwipe;
   LBEnvFile *_file; // root only; details always resolve through -file
   __weak LBSiteConfigViewController *_owner;
   __weak LBSiteConfigViewController *_activeDetail;
@@ -347,6 +348,10 @@
   // Titles live in the native inline navigation bar, not repeated table headers.
   _table.sectionHeaderHeight = 0;
   _table.sectionFooterHeight = 0;
+  _returnSwipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipedBack:)];
+  _returnSwipe.direction = UISwipeGestureRecognizerDirectionLeft;
+  _returnSwipe.delegate = self;
+  [_table addGestureRecognizer:_returnSwipe];
   UIRefreshControl *rc = [UIRefreshControl new];
   [rc addTarget:self action:@selector(pull:) forControlEvents:UIControlEventValueChanged];
   _table.refreshControl = rc;
@@ -360,6 +365,42 @@
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authChanged) name:LBAuthSessionDidChangeNotification object:nil];
   [self dataChanged];
   if (!LBSiteData.shared.envText && LBGitHub.shared.configured) [LBSiteData.shared refreshEnv:nil];
+}
+- (BOOL)canReturnFromConfig {
+  UINavigationController *navigation = self.navigationController;
+  return navigation.topViewController == self && !navigation.transitionCoordinator &&
+      !navigation.presentedViewController && !self.presentedViewController &&
+      (navigation.viewControllers.count > 1 || self.returnToPreviousTab != nil);
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+  return gestureRecognizer != _returnSwipe || [self canReturnFromConfig];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+  if (gestureRecognizer != _returnSwipe) return YES;
+  for (UIView *view = touch.view; view && view != _table; view = view.superview) {
+    if ([view isKindOfClass:UIControl.class] || [view conformsToProtocol:@protocol(UITextInput)]) return NO;
+  }
+  return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+  // Keep normal vertical scrolling and let UIKit arbitrate the native edge-pop.
+  return gestureRecognizer == _returnSwipe && otherGestureRecognizer == _table.panGestureRecognizer;
+}
+- (BOOL)returnFromConfig {
+  if (![self canReturnFromConfig]) return NO;
+  UINavigationController *navigation = self.navigationController;
+  if (navigation.viewControllers.count > 1) {
+    return [navigation popViewControllerAnimated:LBShouldAnimate(YES)] != nil;
+  }
+  self.returnToPreviousTab();
+  return YES;
+}
+- (void)swipedBack:(UISwipeGestureRecognizer *)recognizer {
+  if (recognizer.state == UIGestureRecognizerStateRecognized) [self returnFromConfig];
+}
+- (BOOL)accessibilityPerformEscape {
+  return [self returnFromConfig] || [super accessibilityPerformEscape];
 }
 - (void)authChanged {
   if (!LBGitHub.shared.configured) {
