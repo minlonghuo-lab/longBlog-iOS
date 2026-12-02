@@ -2,9 +2,36 @@
 #import "LBNavigationController.h"
 #import "LBAuth.h"
 
+@interface LBConfigSheetNavigationController : LBNavigationController <UIGestureRecognizerDelegate>
+@property (nonatomic, copy) void (^returnAction)(void);
+@end
+
+@implementation LBConfigSheetNavigationController
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipeBack:)];
+  swipe.direction = UISwipeGestureRecognizerDirectionLeft;
+  swipe.delegate = self;
+  [self.view addGestureRecognizer:swipe];
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+  return self.returnAction && !self.topViewController.modalInPresentation && !self.presentedViewController && !self.transitionCoordinator;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+  for (UIView *view = touch.view; view && view != self.view; view = view.superview) {
+    if ([view isKindOfClass:UIControl.class] || [view conformsToProtocol:@protocol(UITextInput)]) return NO;
+  }
+  return YES;
+}
+- (void)swipeBack:(UISwipeGestureRecognizer *)gesture {
+  if (gesture.state == UIGestureRecognizerStateRecognized && self.returnAction) self.returnAction();
+}
+@end
+
 #pragma mark - Single value editor
 @interface LBValueEditor : UIViewController <UITextViewDelegate>
 - (instancetype)initWithFile:(LBEnvFile *)file key:(NSString *)key help:(NSString *)help done:(void (^)(void))done;
+- (void)requestReturn;
 @end
 
 @implementation LBValueEditor {
@@ -70,6 +97,16 @@
   return YES;
 }
 - (void)cancel { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)requestReturn {
+  if ([_text.text isEqualToString:[_file valueFor:_key] ?: @""]) { [self cancel]; return; }
+  UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"放弃本项修改？" message:nil preferredStyle:UIAlertControllerStyleAlert];
+  [alert addAction:[UIAlertAction actionWithTitle:@"继续编辑" style:UIAlertActionStyleCancel handler:nil]];
+  __weak typeof(self) weakSelf = self;
+  [alert addAction:[UIAlertAction actionWithTitle:@"放弃" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [weakSelf cancel];
+  }]];
+  [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)save {
   NSString *err = [_file updateValue:_text.text forKey:_key];
   if (err) {
@@ -574,7 +611,9 @@
     [LBSiteData.shared didCommitEnv:edited commit:commit];
     [s rebuild];
   }];
-  UINavigationController *n = [[LBNavigationController alloc] initWithRootViewController:r];
+  LBConfigSheetNavigationController *n = [[LBConfigSheetNavigationController alloc] initWithRootViewController:r];
+  __weak UIViewController *weakReview = r;
+  n.returnAction = ^{ [weakReview dismissViewControllerAnimated:YES completion:nil]; };
   n.sheetPresentationController.prefersGrabberVisible = YES;
   [self presentViewController:n animated:YES completion:nil];
 }
@@ -769,7 +808,9 @@
   if (!_selectedSection || ![self file]) return;
   __weak typeof(self) w = self;
   LBValueEditor *e = [[LBValueEditor alloc] initWithFile:[self file] key:key help:help done:^{ [w draftChanged]; }];
-  UINavigationController *n = [[LBNavigationController alloc] initWithRootViewController:e];
+  LBConfigSheetNavigationController *n = [[LBConfigSheetNavigationController alloc] initWithRootViewController:e];
+  __weak LBValueEditor *weakEditor = e;
+  n.returnAction = ^{ [weakEditor requestReturn]; };
   n.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent ];
   n.sheetPresentationController.prefersGrabberVisible = YES;
   [self presentViewController:n animated:YES completion:nil];

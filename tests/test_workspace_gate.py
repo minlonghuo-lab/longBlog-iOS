@@ -12,7 +12,9 @@ class WorkspaceGateTests(unittest.TestCase):
         lock = APP.split('@implementation LBLockedTabViewController', 1)[1].split('@end', 1)[0]
         self.assertIn('self.view.backgroundColor = LBTheme.paper;', lock)
         self.assertIn('self.navigationItem.rightBarButtonItem = LBAccountBarButton(self);', lock)
-        self.assertNotIn('addSubview:', lock)
+        self.assertIn('LBNotice(@"lock"', lock)
+        self.assertEqual(lock.count('addSubview:'), 1)
+        self.assertIn('打开个人账户', lock)
         rebuild = APP.split('- (void)rebuildTabsForSession {', 1)[1].split('- (void)scene:', 1)[0]
         unlocked = rebuild.split('if (unlocked) {', 1)[1].split('if (replaceRoots)', 1)[0]
         for kind in ('LBInboxViewController', 'LBDashboardViewController', 'LBPostsViewController',
@@ -22,7 +24,11 @@ class WorkspaceGateTests(unittest.TestCase):
         self.assertIn('auth.signedIn && !auth.reauthenticationRequired', APP)
 
     def test_account_stays_accessible_as_private_stacks_are_replaced(self):
-        self.assertIn('rightBarButtonItems = @[ LBAccountBarButton(self)', DASHBOARD)
+        self.assertIn('rightBarButtonItem = LBAccountBarButton(self);', DASHBOARD)
+        self.assertNotIn('themeMenu', DASHBOARD)
+        self.assertNotIn('openSite', DASHBOARD)
+        theme = (SRC / 'LBTheme.m').read_text()
+        self.assertIn('!auth.signedIn || auth.reauthenticationRequired) return UIUserInterfaceStyleUnspecified', theme)
         self.assertIn('LBPresentSettings(source.tabBarController ?: source)', APP)
         self.assertIn('![modalRoot isKindOfClass:LBSettingsViewController.class]', APP)
         self.assertIn('[presented dismissViewControllerAnimated:NO completion:nil]', APP)
@@ -36,6 +42,15 @@ class WorkspaceGateTests(unittest.TestCase):
         self.assertIn('config.returnToPreviousTab = ^{ [tabs returnFromConfig]; };', APP)
         self.assertIn('locked.returnToPreviousTab = ^{ [tabs returnFromConfig]; };', APP)
         self.assertIn('UISwipeGestureRecognizerDirectionLeft', APP)
+
+    def test_chat_and_config_subpages_handle_left_swipe(self):
+        chat = (SRC / 'LBChat.m').read_text()
+        config = (SRC / 'LBConfig.m').read_text()
+        self.assertIn('_returnSwipe.direction = UISwipeGestureRecognizerDirectionLeft', chat)
+        self.assertIn('[self.navigationController popViewControllerAnimated:LBShouldAnimate(YES)]', chat)
+        self.assertIn('swipe.direction = UISwipeGestureRecognizerDirectionLeft', config)
+        self.assertIn('n.returnAction = ^{ [weakEditor requestReturn]; }', config)
+        self.assertIn('放弃本项修改？', config)
 
 
 if __name__ == '__main__':

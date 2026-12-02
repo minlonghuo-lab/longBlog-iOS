@@ -35,11 +35,11 @@ class ArticleUI211(unittest.TestCase):
         self.assertNotIn('LBDateText(',CONTENT)
         self.assertIn('c.metaLabel.numberOfLines = 1',CONTENT)
         self.assertNotIn('HTML保真',CONTENT)
-    def test_folder_picker_and_explicit_organizer_use_safe_migration(self):
+    def test_fixed_workspace_and_explicit_force_sync(self):
         self.assertIn('云端强制覆盖',CONTENT)
-        self.assertIn('migrateToArticleFoldersWithError:',CONTENT)
-        self.assertIn('migrateToArticleFoldersWithError:',SETTINGS)
-        self.assertIn('if (![self organizeArticleFolder]) return',CONTENT)
+        self.assertNotIn('UIDocumentPicker',CONTENT)
+        self.assertNotIn('UIDocumentPicker',SETTINGS)
+        self.assertIn('Documents/Posts',SETTINGS)
     def test_error_recovery_does_not_repeat_publication(self):
         error=CONTENT.split('- (void)showArticleError:')[1].split('- (void)viewDidAppear:')[0]
         self.assertIn('核验并同步',error)

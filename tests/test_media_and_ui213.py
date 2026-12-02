@@ -107,7 +107,7 @@ class MediaAndUI213Tests(unittest.TestCase):
 
     def test_v2132_fixes(self):
         md_store = (ROOT / 'src/LBMdStore.m').read_text()
-        self.assertIn('[self.operation isEqual:@"sync"] || [self.operation isEqual:@"forceSync"]', md_store)
+        self.assertIn('[self.operation isEqual:@"sync"] || [self.operation isEqual:@"checkSync"] || [self.operation isEqual:@"forceSync"]', md_store)
 
         card = (ROOT / 'src/LBCard.m').read_text()
         self.assertIn('systemLayoutSizeFittingSize:', card)

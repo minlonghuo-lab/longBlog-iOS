@@ -26,9 +26,9 @@ class MdStoreContracts(unittest.TestCase):
         self.assertIn('LBMdStoreDidChange', self.store_h)
         self.assertIn('articlesFolderURL', self.store_h)
         self.assertIn('folderDisplayName', self.store_h)
-        self.assertIn('isCustomFolder', self.store_h)
-        self.assertIn('setFolderURL:', self.store_h)
-        self.assertIn('resetFolderToDefault', self.store_h)
+        self.assertNotIn('isCustomFolder', self.store_h)
+        self.assertNotIn('setFolderURL:', self.store_h)
+        self.assertNotIn('resetFolderToDefault', self.store_h)
         self.assertIn('listArticles', self.store_h)
         self.assertIn('loadArticle:', self.store_h)
         self.assertIn('saveArticleWithId:', self.store_h)
@@ -37,11 +37,20 @@ class MdStoreContracts(unittest.TestCase):
         self.assertIn('assetsFolderForNote:', self.store_h)
 
     def test_security_scoped_bookmark_lifecycle(self):
-        self.assertIn('bookmarkDataWithOptions:', self.store_m)
+        self.assertNotIn('bookmarkDataWithOptions:', self.store_m)
+        self.assertIn('replaceItemAtURL:destination withItemAtURL:incoming', self.store_m)
+        self.assertIn('NSFileManagerItemReplacementWithoutDeletingBackupItem', self.store_m)
         self.assertIn('URLByResolvingBookmarkData:', self.store_m)
         self.assertIn('startAccessingSecurityScopedResource', self.store_m)
         self.assertIn('stopAccessingSecurityScopedResource', self.store_m)
         self.assertIn('LBArticlesFolderBookmark', self.store_m)
+
+    def test_sign_in_uses_head_before_requesting_a_snapshot(self):
+        load = self.store_m.split('- (void)start {', 1)[1].split('- (BOOL)revertSelectionCurrent:', 1)[0]
+        self.assertLess(load.index('resumePending:'), load.index('lastSyncHead'))
+        self.assertIn('[self.github headCommit:', load)
+        self.assertIn('if ([checkedHead isEqual:head[@"sha"]]) return [self finish:nil];', load)
+        self.assertIn('[LBMdStore.shared syncAfterSignIn]', read_src('LBApp.m'))
 
     def test_12_character_base62_note_id_generator(self):
         self.assertIn('generateUniqueNoteID', self.store_m)
@@ -71,17 +80,18 @@ class MdStoreContracts(unittest.TestCase):
         self.assertNotIn('putArticleFile:', self.editor_m)
         self.assertNotIn('__block void (^upload', self.editor_m)
 
-    def test_article_list_loads_from_md_store_and_provides_folder_picker(self):
+    def test_article_list_loads_from_fixed_local_store(self):
         self.assertIn('[LBMdStore.shared listArticles]', self.content_m)
-        self.assertIn('chooseFolder', self.content_m)
-        self.assertIn('UTTypeFolder', self.content_m)
+        self.assertNotIn('chooseFolder', self.content_m)
+        self.assertNotIn('UTTypeFolder', self.content_m)
         self.assertIn('LBMdStoreDidChange', self.content_m)
 
     def test_settings_contains_markdown_workspace_page(self):
         self.assertIn('openPage:LBSettingsPageWorkspace', self.settings_m)
         self.assertIn('case LBSettingsPageWorkspace:', self.settings_m)
-        self.assertIn('chooseFolderPressed', self.settings_m)
-        self.assertIn('resetFolderPressed', self.settings_m)
+        self.assertIn('Documents/Posts', self.settings_m)
+        self.assertNotIn('chooseFolderPressed', self.settings_m)
+        self.assertNotIn('resetFolderPressed', self.settings_m)
 
 
 if __name__ == '__main__':

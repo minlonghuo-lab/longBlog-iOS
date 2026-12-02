@@ -124,7 +124,7 @@
 @end
 
 #pragma mark - Chat
-@interface LBChatViewController () <UITableViewDataSource, UITableViewDelegate, UITextViewDelegate>
+@interface LBChatViewController () <UITableViewDataSource, UITableViewDelegate, UITextViewDelegate, UIGestureRecognizerDelegate>
 @end
 
 @implementation LBChatViewController {
@@ -135,6 +135,7 @@
   BOOL _loading, _sending, _visible, _pendingTableUpdate;
   NSArray<LBMessage *> *_displayMessages;
   UITableView *_table;
+  UISwipeGestureRecognizer *_returnSwipe;
   UIVisualEffectView *_composer;
   UITextView *_input;
   UILabel *_placeholder, *_counter;
@@ -184,6 +185,10 @@
   // Resize the actual viewport above the composer. Safe-area insets belong to
   // UIKit; never subtract tab/keyboard heights from them a second time.
   LBInstallContentScrollView(self, _table, _composer.topAnchor);
+  _returnSwipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipedBack:)];
+  _returnSwipe.direction = UISwipeGestureRecognizerDirectionLeft;
+  _returnSwipe.delegate = self;
+  [_table addGestureRecognizer:_returnSwipe];
   UIBarButtonItem *copy = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"number"] menu:
       [UIMenu menuWithChildren:@[ [UIAction actionWithTitle:@"拷贝会话编号" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
                                                     handler:^(UIAction *a) {
@@ -194,6 +199,28 @@
   self.navigationItem.rightBarButtonItem = copy;
   [self load:YES];
   [self loadContact];
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+  UINavigationController *navigation = self.navigationController;
+  return gestureRecognizer != _returnSwipe ||
+      (navigation.topViewController == self && navigation.viewControllers.count > 1 &&
+       !navigation.transitionCoordinator && !self.presentedViewController && !navigation.presentedViewController);
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+  if (gestureRecognizer != _returnSwipe) return YES;
+  for (UIView *view = touch.view; view && view != _table; view = view.superview) {
+    if ([view isKindOfClass:UIControl.class]) return NO;
+  }
+  return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+  return gestureRecognizer == _returnSwipe && other == _table.panGestureRecognizer;
+}
+- (void)swipedBack:(UISwipeGestureRecognizer *)recognizer {
+  if (recognizer.state == UIGestureRecognizerStateRecognized) {
+    [self.navigationController popViewControllerAnimated:LBShouldAnimate(YES)];
+  }
 }
 - (void)loadContact {
   NSUInteger revision = _connectionRevision;

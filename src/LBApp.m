@@ -1,5 +1,6 @@
 #import "LBLayout.h"
 #import "LBAuth.h"
+#import "LBMdStore.h"
 #import "LBNavigationController.h"
 #import "LBPostReader.h"
 #import "LBMemos.h"
@@ -260,7 +261,6 @@ UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
   UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithPrimaryAction:action];
   item.accessibilityLabel = @"个人账户";
   item.accessibilityIdentifier = @"longblog.account";
-  item.tintColor = LBTheme.accent;
   return item;
 }
 
@@ -273,6 +273,21 @@ UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
   [super viewDidLoad];
   self.view.backgroundColor = LBTheme.paper;
   self.navigationItem.rightBarButtonItem = LBAccountBarButton(self);
+  __weak typeof(self) weakSelf = self;
+  BOOL expired = LBAuthSession.shared.reauthenticationRequired;
+  UIView *notice = LBNotice(@"lock", expired ? @"请重新验证账号" : @"登录后查看",
+      [self.title isEqualToString:@"longBlog"] ? @"使用 GitHub 登录，打开你的工作台。" :
+      [NSString stringWithFormat:@"登录站长账号后即可查看%@。", self.title ?: @"此板块"],
+      @"打开个人账户", ^{ LBPresentSettings(weakSelf); });
+  notice.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.view addSubview:notice];
+  UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+  [NSLayoutConstraint activateConstraints:@[
+    [notice.topAnchor constraintEqualToAnchor:safe.topAnchor],
+    [notice.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+    [notice.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+    [notice.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+  ]];
   if (self.returnToPreviousTab) {
     UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(returnFromConfig)];
     swipe.direction = UISwipeGestureRecognizerDirectionLeft;
@@ -432,9 +447,9 @@ static UINavigationController *navFor(UIViewController *vc) {
   BOOL unlocked = LBWorkspaceUnlocked();
   NSUInteger identityEra = LBAuthSession.shared.identityEra;
   if (_hasRenderedWorkspace && _showingWorkspace == unlocked &&
-      (!unlocked || _workspaceIdentityEra == identityEra)) return;
+      _workspaceIdentityEra == identityEra) return;
 
-  BOOL replaceRoots = unlocked || _showingWorkspace;
+  BOOL replaceRoots = unlocked || _hasRenderedWorkspace || LBAuthSession.shared.reauthenticationRequired;
   if (_showingWorkspace) [self dismissWorkspacePresentation];
   _hasRenderedWorkspace = YES;
   _showingWorkspace = unlocked;
@@ -461,6 +476,7 @@ static UINavigationController *navFor(UIViewController *vc) {
   }
   [_tabs updateMinimizePolicy];
 
+  [LBTheme applyAppearanceToWindow:self.window];
   if (!unlocked) {
     [LBSync.shared stopForegroundPolling];
     return;
@@ -470,6 +486,7 @@ static UINavigationController *navFor(UIViewController *vc) {
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     typeof(self) owner = weakSelf;
     if (!owner || !owner->_showingWorkspace || owner->_workspaceIdentityEra != identityEra) return;
+    if ([LBAuthSession.shared hasCapability:@"github.publish"]) [LBMdStore.shared syncAfterSignIn];
     [LBPostReaderViewController prewarmReader];
     [LBMemoContentView prewarmMemoEngine];
   });

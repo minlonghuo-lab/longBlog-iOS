@@ -653,9 +653,6 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   [self prefetchChatTicketIfNeeded];
   [LBSync.shared refresh:nil];
   [LBSiteData.shared refreshAll:nil];
-  if ([self hasCapability:@"github.publish"]) {
-    [LBMdStore.shared syncFromGitHub:^(NSError *e) { (void)e; }];
-  }
 
   [NSNotificationCenter.defaultCenter postNotificationName:LBAuthSessionDidChangeNotification object:self];
   return nil;

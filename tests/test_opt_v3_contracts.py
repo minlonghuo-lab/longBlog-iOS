@@ -104,7 +104,7 @@ class OptV3Contracts(unittest.TestCase):
         self.assertIn('LBAppearanceDidChange', theme)
         self.assertIn('setAppearanceMode:', theme)
         self.assertIn('applyAppearanceToWindow:', app)
-        self.assertIn('themeMenu', read('LBDashboard.m'))
+        self.assertNotIn('themeMenu', read('LBDashboard.m'))
         self.assertIn('UISegmentedControl', read('LBSettings.m'))
         self.assertIn("html.lb-article-reader[data-theme='dark']{color-scheme:dark}", adapter_css)
         self.assertIn('prefers-color-scheme:dark', memo_css)

@@ -43,7 +43,6 @@
   UIStackView *_navSubtitleStack;
   UIImageView *_navSyncIcon;
   UILabel *_navSubtitleLabel;
-  UIBarButtonItem *_themeItem;
 }
 - (void)viewDidLoad {
   [super viewDidLoad];
@@ -112,13 +111,7 @@
     [_stack.leadingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.leadingAnchor constant:16],
     [_stack.trailingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.trailingAnchor constant:-16],
   ]];
-  UIBarButtonItem *open = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"safari"] style:UIBarButtonItemStylePlain
-                                                          target:self action:@selector(openSite)];
-  open.accessibilityLabel = @"在浏览器中打开站点";
-  _themeItem = [[UIBarButtonItem alloc] initWithImage:[self themeSymbolImage] menu:[self themeMenu]];
-  _themeItem.accessibilityLabel = @"切换浅色或深色外观";
-  self.navigationItem.rightBarButtonItems = @[ LBAccountBarButton(self), _themeItem, open ];
-  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appearanceChanged) name:LBAppearanceDidChange object:nil];
+  self.navigationItem.rightBarButtonItem = LBAccountBarButton(self);
   [self buildDashboard];
   for (NSString *n in @[ LBSiteDataDidChange, LBSyncDidChange ])
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestUpdate) name:n object:nil];
@@ -286,39 +279,6 @@
   (void)scrollView;
   [self scheduleUpdate];
 }
-- (UIImage *)themeSymbolImage {
-  LBAppearanceMode mode = [LBTheme appearanceMode];
-  NSString *symbol = (mode == LBAppearanceDark) ? @"moon.stars" : (mode == LBAppearanceLight ? @"sun.max" : @"circle.lefthalf.filled");
-  return [UIImage systemImageNamed:symbol];
-}
-- (UIMenu *)themeMenu {
-  LBAppearanceMode current = [LBTheme appearanceMode];
-  UIAction *light = [UIAction actionWithTitle:@"浅色模式" image:[UIImage systemImageNamed:@"sun.max"] identifier:nil handler:^(UIAction *a) {
-    (void)a;
-    [[UISelectionFeedbackGenerator new] selectionChanged];
-    [LBTheme setAppearanceMode:LBAppearanceLight];
-  }];
-  light.state = (current == LBAppearanceLight) ? UIMenuElementStateOn : UIMenuElementStateOff;
-  UIAction *dark = [UIAction actionWithTitle:@"深色模式" image:[UIImage systemImageNamed:@"moon.stars"] identifier:nil handler:^(UIAction *a) {
-    (void)a;
-    [[UISelectionFeedbackGenerator new] selectionChanged];
-    [LBTheme setAppearanceMode:LBAppearanceDark];
-  }];
-  dark.state = (current == LBAppearanceDark) ? UIMenuElementStateOn : UIMenuElementStateOff;
-  UIAction *system = [UIAction actionWithTitle:@"跟随系统" image:[UIImage systemImageNamed:@"circle.lefthalf.filled"] identifier:nil handler:^(UIAction *a) {
-    (void)a;
-    [[UISelectionFeedbackGenerator new] selectionChanged];
-    [LBTheme setAppearanceMode:LBAppearanceSystem];
-  }];
-  system.state = (current == LBAppearanceSystem) ? UIMenuElementStateOn : UIMenuElementStateOff;
-  return [UIMenu menuWithTitle:@"外观模式" children:@[ light, dark, system ]];
-}
-- (void)appearanceChanged {
-  _themeItem.image = [self themeSymbolImage];
-  _themeItem.menu = [self themeMenu];
-}
-- (void)openSite { LBOpenURL(self, [NSURL URLWithString:LBStore.siteURL]); }
-
 #pragma mark Building blocks
 - (UIVisualEffectView *)card:(UIView *)content tint:(UIColor *)tint radius:(CGFloat)r {
   UIVisualEffectView *g = [LBTheme glassWithTint:tint ?: [LBTheme.surface colorWithAlphaComponent:0.3] interactive:NO];

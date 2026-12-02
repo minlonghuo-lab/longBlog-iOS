@@ -27,6 +27,8 @@
   NSArray<NSDictionary *> *_lastRenderedRows, *_filteredRows;
   NSString *_filteredQuery, *_filteredTag;
   UILabel *_cacheProgressLabel;
+  UIView *_cacheProgressHeader;
+  BOOL _cacheProgressNeedsLayout;
   BOOL _hasLocalSeed;
   UIView *_navHeaderView;
   UILabel *_navTitleLabel;
@@ -125,6 +127,32 @@
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outboxProgress:) name:LBMemoOutboxProgressNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:) name:UIApplicationWillResignActiveNotification object:nil];
+}
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  [self layoutCacheProgress];
+}
+- (void)cacheProgressTypeSizeChanged {
+  _cacheProgressNeedsLayout = YES;
+  [self.view setNeedsLayout];
+}
+- (void)layoutCacheProgress {
+  CGFloat width = CGRectGetWidth(_table.bounds);
+  if (!_cacheProgressLabel.text.length || width <= 32) {
+    if (_table.tableHeaderView == _cacheProgressHeader) _table.tableHeaderView = nil;
+    return;
+  }
+  if (!_cacheProgressNeedsLayout && _table.tableHeaderView == _cacheProgressHeader &&
+      CGRectGetWidth(_cacheProgressHeader.bounds) == width) return;
+  _cacheProgressNeedsLayout = NO;
+  CGFloat labelWidth = width - 40;
+  CGFloat height = ceil([_cacheProgressLabel sizeThatFits:CGSizeMake(labelWidth, CGFLOAT_MAX)].height);
+  CGRect headerFrame = CGRectMake(0, 0, width, height + 18);
+  _cacheProgressLabel.frame = CGRectMake(20, 5, labelWidth, height);
+  if (_table.tableHeaderView != _cacheProgressHeader || !CGSizeEqualToSize(_cacheProgressHeader.frame.size, headerFrame.size)) {
+    _cacheProgressHeader.frame = headerFrame;
+    _table.tableHeaderView = _cacheProgressHeader;
+  }
 }
 - (void)authChanged:(NSNotification *)note {
   if (!LBMemosClient.shared.configured) {
@@ -401,19 +429,35 @@
   } else _table.backgroundView = nil;
   NSDictionary *progress = [LBMemosClient.shared cacheProgress];
   BOOL caching = [progress[@"running"] boolValue] || [progress[@"failed"] unsignedIntegerValue] > 0 || [progress[@"error"] boolValue];
-  if (caching && _display.count) {
+  if (configured && caching && _display.count) {
     if (!_cacheProgressLabel) {
-      _cacheProgressLabel = [UILabel new]; _cacheProgressLabel.numberOfLines = 0; _cacheProgressLabel.textAlignment = NSTextAlignmentCenter;
-      _cacheProgressLabel.font = [LBTheme textStyle:UIFontTextStyleCaption1]; _cacheProgressLabel.textColor = LBTheme.muted;
+      _cacheProgressHeader = [UIView new];
+      _cacheProgressLabel = [UILabel new];
+      _cacheProgressLabel.numberOfLines = 0;
+      _cacheProgressLabel.font = [LBTheme textStyle:UIFontTextStyleCaption1];
+      _cacheProgressLabel.adjustsFontForContentSizeCategory = YES;
+      [_cacheProgressLabel registerForTraitChanges:@[ UITraitPreferredContentSizeCategory.class ]
+          withTarget:self action:@selector(cacheProgressTypeSizeChanged)];
+      _cacheProgressLabel.textColor = LBTheme.muted;
+      [_cacheProgressHeader addSubview:_cacheProgressLabel];
     }
-    UILabel *label = _cacheProgressLabel;
-    NSString *text = [NSString stringWithFormat:@"附件本地缓存 %@/%@ · 失败%@（下拉重试）", progress[@"completed"] ?: @0, progress[@"total"] ?: @0, progress[@"failed"] ?: @0];
-    if ([progress[@"error"] boolValue]) text = [text stringByAppendingString:@"\n部分缓存未完成，请检查网络或本机可用空间。"];
-    if (![label.text isEqualToString:text]) label.text = text;
-    CGRect frame = CGRectMake(12, 0, MAX(1, _table.bounds.size.width-24), 50);
-    if (!CGRectEqualToRect(label.frame, frame)) label.frame = frame;
-    if (_table.tableFooterView != label) _table.tableFooterView = label;
-  } else if (_more || (_loading && !_display.count) || (_error && _display.count)) {
+    NSUInteger complete = [progress[@"completed"] unsignedIntegerValue];
+    NSUInteger total = [progress[@"total"] unsignedIntegerValue];
+    NSUInteger failed = [progress[@"failed"] unsignedIntegerValue];
+    NSString *text = total ? [NSString stringWithFormat:@"附件缓存 %lu/%lu", (unsigned long)complete, (unsigned long)total] : @"附件缓存";
+    if (failed || [progress[@"error"] boolValue]) {
+      text = failed ? [text stringByAppendingFormat:@" · %lu 项未完成，下拉重试", (unsigned long)failed]
+                    : [text stringByAppendingString:@" · 未完成，下拉重试"];
+    } else if (!total) text = [text stringByAppendingString:@" · 准备中"];
+    if (![_cacheProgressLabel.text isEqualToString:text]) {
+      _cacheProgressLabel.text = text;
+      _cacheProgressNeedsLayout = YES;
+    }
+  } else {
+    _cacheProgressLabel.text = nil;
+  }
+  [self layoutCacheProgress];
+  if (_more || (_loading && !_display.count) || (_error && _display.count)) {
     UIButtonConfiguration *c = [UIButtonConfiguration glassButtonConfiguration]; c.title = _loading ? @"加载中…" : _error ? @"重试 / 刷新" : @"加载更多"; c.showsActivityIndicator = _loading;
     __weak typeof(self) weakSelf = self;
     UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { typeof(self) self = weakSelf; if (!self) return; if (self->_error) [self refresh]; else [self fetch:YES]; }]];

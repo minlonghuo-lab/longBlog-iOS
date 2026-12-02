@@ -104,7 +104,8 @@ class RevertStoreContracts(unittest.TestCase):
         self.assertLess(apply.index('for (NSString *local in self.before)'), apply.index('!MDWrite('))
         self.assertIn('MDSaveState(self.root, newState', apply)
         self.assertIn('journal[@"phase"] = @"applied"', apply)
-        self.assertGreaterEqual(MD.count('if (self.revertInstalling)'), 6)
+        for method in ('saveArticleWithId:', 'deleteArticleWithId:'):
+            self.assertIn('self.revertInstalling', MD.split(method, 1)[1].split('\n- (', 1)[0])
 
     def test_interrupted_journal_and_layout_install_require_review(self):
         journal = section('static BOOL MDRevertJournalClear(', '@interface LBMdStore')

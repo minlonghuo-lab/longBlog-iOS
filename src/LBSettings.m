@@ -4,7 +4,6 @@
 #import "LBMemos.h"
 #import "LBNavigationController.h"
 #import "LBAI.h"
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 typedef NS_ENUM(NSInteger, LBSettingsPage) {
   LBSettingsPageAppearance,
@@ -15,7 +14,7 @@ typedef NS_ENUM(NSInteger, LBSettingsPage) {
   LBSettingsPageConnections,
 };
 
-@interface LBSettingsDetailViewController : UIViewController <UITextFieldDelegate, UIDocumentPickerDelegate>
+@interface LBSettingsDetailViewController : UIViewController <UITextFieldDelegate>
 - (instancetype)initWithPage:(LBSettingsPage)page;
 - (void)confirmSheetDismissal;
 @end
@@ -294,7 +293,7 @@ static NSString *LBSettingsTrim(NSString *text) {
   }
 
   UIImageView *avatar = LBSettingsSymbol(active ? @"person.crop.circle.badge.checkmark" : @"person.crop.circle",
-                                         LBTheme.accent, 58, 25);
+                                         LBTheme.muted, 58, 25);
   UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[ avatar, identityText ]];
   header.alignment = UIStackViewAlignmentCenter;
   header.spacing = 14;
@@ -309,7 +308,7 @@ static NSString *LBSettingsTrim(NSString *text) {
   } else {
     _signInButton = nil;
   }
-  return LBSettingsPanel(body, 17, YES);
+  return LBSettingsPanel(body, 17, NO);
 }
 
 - (void)refreshStatus {
@@ -420,7 +419,7 @@ static NSString *LBSettingsTrim(NSString *text) {
 @implementation LBSettingsDetailViewController {
   LBSettingsPage _page;
   UIStackView *_content;
-  UILabel *_feedback, *_folder;
+  UILabel *_feedback;
   UITextField *_site, *_hosts, *_gateway, *_aiBase, *_aiModel, *_aiKey;
   UIButton *_action;
   NSUInteger _requestGeneration;
@@ -457,12 +456,12 @@ static NSString *LBSettingsTrim(NSString *text) {
     }
     case LBSettingsPageWorkspace: {
       self.title = @"文章工作区";
-      _folder = LBSettingsLabel(LBMdStore.shared.folderDisplayName, [LBTheme rounded:17 weight:UIFontWeightSemibold], LBTheme.ink);
-      [_content addArrangedSubview:LBSettingsPanel(_folder, 16, YES)];
-      [_content addArrangedSubview:LBSettingsGroup(nil, @[
-        LBSettingsRow(@"选择目录", nil, @"folder.badge.plus", LBTheme.accent, YES, ^{ [weakSelf chooseFolderPressed]; }),
-        LBSettingsRow(@"恢复默认目录", nil, @"arrow.uturn.backward", LBTheme.accent, YES, ^{ [weakSelf resetFolderPressed]; }),
-      ])];
+      UILabel *folder = LBSettingsLabel(@"本机 · Documents/Posts", [LBTheme rounded:17 weight:UIFontWeightSemibold], LBTheme.ink);
+      [_content addArrangedSubview:LBSettingsPanel(folder, 16, NO)];
+      NSString *message = LBMdStore.shared.workspaceImportNotice;
+      if (message.length) {
+        [_content addArrangedSubview:LBSettingsLabel(message, [LBTheme textStyle:UIFontTextStyleFootnote], LBTheme.muted)];
+      }
       break;
     }
     case LBSettingsPageAI: {
@@ -659,48 +658,6 @@ static NSString *LBSettingsTrim(NSString *text) {
   LBAppearanceMode mode = control.selectedSegmentIndex == 0 ? LBAppearanceLight :
       (control.selectedSegmentIndex == 1 ? LBAppearanceDark : LBAppearanceSystem);
   [LBTheme setAppearanceMode:mode];
-}
-
-- (void)chooseFolderPressed {
-  if (!LBSettingsOwnerActive()) return;
-  UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-      initForOpeningContentTypes:@[ UTTypeFolder ] asCopy:NO];
-  picker.delegate = self;
-  picker.allowsMultipleSelection = NO;
-  [self presentViewController:picker animated:YES completion:nil];
-}
-
-- (void)resetFolderPressed {
-  if (!LBSettingsOwnerActive()) return;
-  [LBMdStore.shared resetFolderToDefault];
-  _folder.text = LBMdStore.shared.folderDisplayName;
-  [self show:@"已恢复为默认目录" error:NO];
-}
-
-- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-  if (!LBSettingsOwnerActive() || !urls.count) return;
-  NSError *error = nil;
-  if (![LBMdStore.shared setFolderURL:urls.firstObject error:&error] ||
-      ![LBMdStore.shared migrateToArticleFoldersWithError:&error]) {
-    _folder.text = LBMdStore.shared.folderDisplayName;
-    [self show:error.localizedDescription ?: @"目录设置未完成" error:YES];
-    return;
-  }
-  _folder.text = LBMdStore.shared.folderDisplayName;
-  if (!LBGitHub.shared.configured) {
-    [self show:@"已绑定目录" error:NO];
-    return;
-  }
-  [self show:@"正在同步文章与附件…" error:NO];
-  NSUInteger generation = ++_requestGeneration;
-  __weak typeof(self) weakSelf = self;
-  [LBMdStore.shared syncFromGitHub:^(NSError *syncError) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      typeof(self) self = weakSelf;
-      if (!self || generation != self->_requestGeneration || !LBSettingsOwnerActive()) return;
-      [self show:syncError.localizedDescription ?: @"文章与附件已同步" error:syncError != nil];
-    });
-  }];
 }
 
 - (void)save {

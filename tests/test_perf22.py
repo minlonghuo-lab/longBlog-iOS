@@ -83,17 +83,16 @@ class Perf22Contracts(unittest.TestCase):
         self.assertIn('allState:self->_state text:@"" tag:@""', method(src, 'fetch'))
         self.assertIn('allState:other text:@"" tag:@""', method(src, 'fetch'))
 
-    def test_progress_footer_is_reused_without_unconditional_layout(self):
+    def test_progress_header_is_reused_without_unconditional_layout(self):
         render = method(SOURCES['LBMemosTimeline.m'], 'render')
-        start = render.index('if (caching && _display.count)')
-        progress = braced(render, start)
+        progress = braced(render, render.index('if (configured && caching && _display.count)'))
         lazy = braced(progress, progress.index('if (!_cacheProgressLabel)'))
         self.assertEqual(progress.count('[UILabel new]'), 1)
         self.assertIn('_cacheProgressLabel = [UILabel new]', lazy)
-        for guard in ['if (![label.text isEqualToString:text]) label.text = text',
-                      'if (!CGRectEqualToRect(label.frame, frame)) label.frame = frame',
-                      'if (_table.tableFooterView != label) _table.tableFooterView = label']:
-            self.assertIn(guard, progress)
+        self.assertIn('if (![_cacheProgressLabel.text isEqualToString:text])', progress)
+        layout = method(SOURCES['LBMemosTimeline.m'], 'layoutCacheProgress')
+        self.assertIn('_table.tableHeaderView = _cacheProgressHeader', layout)
+        self.assertIn('!_cacheProgressNeedsLayout', layout)
         for text in ['progress[@"completed"]', 'progress[@"total"]', 'progress[@"failed"]',
                      'progress[@"error"]', '下拉重试']:
             self.assertIn(text, progress)
