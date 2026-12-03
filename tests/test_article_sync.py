@@ -54,7 +54,9 @@ class ArticleSyncContracts(unittest.TestCase):
         download = section(MD, '- (void)downloadNext', '- (void)applySync')
         self.assertIn('getArticleDataAtPath:remote head:self.snapshot[@"head"] expectedSHA:entry[@"sha"]', download)
         self.assertNotIn('getFile:', download)
-        self.assertIn('![local hasPrefix:@"assets/"]', download)
+        validate = section(MD, '- (NSError *)validatePulledData:', '- (void)prepareSync')
+        self.assertLess(validate.index('[local hasPrefix:@"assets/"]'), validate.index('initWithData:'))
+        self.assertIn('[self validatePulledData:data atPath:local]', download)
 
     def test_snapshot_is_immutable_and_gateway_errors_are_propagated(self):
         snapshot = section(SITE, '- (void)articleSnapshot:', '- (void)confirmPending:')

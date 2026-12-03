@@ -587,7 +587,49 @@ static NSString *GHSHA256Hex(NSData *data) {
 @interface LBSiteData ()
 - (void)refreshDeploy:(void (^)(void))done forceCertificates:(BOOL)force active:(BOOL)active;
 @end
+/// The blog's RSS includes every deployed post; local drafts and staged changes never enter it.
+@interface LBPublicArticleFeed : NSObject <NSXMLParserDelegate>
+@property (nonatomic) NSUInteger depth, count;
+@property (nonatomic) BOOL rss, channel, item;
+@property (nonatomic) long long latest;
+@property (nonatomic, strong) NSDateFormatter *date;
+@property (nonatomic, strong) NSMutableString *publication;
+@end
+
+@implementation LBPublicArticleFeed
+- (void)parser:(NSXMLParser *)parser didStartElement:(NSString *)element namespaceURI:(NSString *)namespace
+ qualifiedName:(NSString *)name attributes:(NSDictionary *)attributes {
+  self.depth++;
+  if (self.depth == 1) self.rss = [element isEqual:@"rss"];
+  if (self.depth == 2 && self.rss && [element isEqual:@"channel"]) self.channel = YES;
+  if (self.depth == 3 && self.channel && [element isEqual:@"item"]) {
+    self.item = YES;
+    self.count++;
+  }
+  if (self.depth == 4 && self.item && [element isEqual:@"pubDate"]) self.publication = [NSMutableString string];
+}
+- (void)parser:(NSXMLParser *)parser foundCharacters:(NSString *)string {
+  if (self.publication.length < 80) [self.publication appendString:string];
+}
+- (void)parser:(NSXMLParser *)parser didEndElement:(NSString *)element namespaceURI:(NSString *)namespace
+ qualifiedName:(NSString *)name {
+  if (self.depth == 4 && self.publication) {
+    if (!self.date) {
+      self.date = [NSDateFormatter new];
+      self.date.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
+      self.date.dateFormat = @"EEE, dd MMM yyyy HH:mm:ss zzz";
+    }
+    NSDate *date = [self.date dateFromString:[self.publication stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
+    self.latest = MAX(self.latest, (long long)(date.timeIntervalSince1970 * 1000));
+    self.publication = nil;
+  }
+  if (self.depth == 3) self.item = NO;
+  self.depth--;
+}
+@end
+
 @implementation LBSiteData {
+  NSMutableArray *_publicArticleWaiters;
   NSMutableDictionary *_errors, *_certs;
   NSMutableDictionary<NSString *, NSDate *> *_certCheckedAt, *_certAttemptAt;
   NSMutableArray *_deployCompletions;
@@ -613,6 +655,7 @@ static NSString *GHSHA256Hex(NSData *data) {
 }
 - (void)resetConnection {
   _generation++;
+  _publicArticleStats = nil; _publicArticleWaiters = nil;
   _posts = nil; _memos = nil; _memosVersion = nil; _envText = nil; _envSha = nil; _envHead = nil;
   _head = nil; _build = nil; _pendingCommit = nil; _pendingSince = nil;
   _headAtMilliseconds = 0; _builtAtMilliseconds = 0;
@@ -644,6 +687,45 @@ static long long msFromDateString(NSString *s) {
   });
   for (NSDateFormatter *f in fs) { NSDate *d = [f dateFromString:s]; if (d) return (long long)(d.timeIntervalSince1970 * 1000); }
   return 0;
+}
+
+- (void)refreshPublicArticles:(void (^)(void))done {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self refreshPublicArticles:done]; });
+    return;
+  }
+  NSURL *url = [self site:@"/rss.xml"];
+  if (!url.host.length) { if (done) done(); return; }
+  if (_publicArticleWaiters) {
+    if (done) [_publicArticleWaiters addObject:[done copy]];
+    return;
+  }
+  _publicArticleWaiters = [NSMutableArray array];
+  if (done) [_publicArticleWaiters addObject:[done copy]];
+  NSMutableArray *waiters = _publicArticleWaiters;
+  NSUInteger generation = _generation;
+  NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:15];
+  [request setValue:@"application/rss+xml, application/xml, text/xml" forHTTPHeaderField:@"Accept"];
+  [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    LBPublicArticleFeed *feed = [LBPublicArticleFeed new];
+    NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+    BOOL valid = !error && status == 200 && data.length > 0 && data.length <= 24 * 1024 * 1024;
+    if (valid) {
+      NSXMLParser *parser = [[NSXMLParser alloc] initWithData:data];
+      parser.shouldResolveExternalEntities = NO;
+      parser.delegate = feed;
+      valid = [parser parse] && feed.rss && feed.channel;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (self->_publicArticleWaiters == waiters) self->_publicArticleWaiters = nil;
+      if (generation == self->_generation && [url isEqual:[self site:@"/rss.xml"]]) {
+        if (valid) self->_publicArticleStats = @{@"count":@(feed.count), @"latest":@(feed.latest)};
+        [self set:@"publicArticles" error:valid ? nil : httpErr(500, @"暂时无法读取公开文章数量")];
+        [self changed];
+      }
+      for (void (^callback)(void) in waiters) callback();
+    });
+  }] resume];
 }
 
 - (void)refreshPosts:(void (^)(void))done {
@@ -861,13 +943,14 @@ static long long msFromDateString(NSString *s) {
 
 - (void)refreshAll:(void (^)(void))done {
   dispatch_group_t g = dispatch_group_create();
-  for (NSString *part in @[ @"memos", @"deploy", @"posts", @"env" ]) {
-    if (([part isEqualToString:@"posts"] || [part isEqualToString:@"env"]) && !LBGitHub.shared.configured) continue;
+  for (NSString *part in @[ @"memos", @"deploy", @"posts", @"publicArticles", @"env" ]) {
+    if (([part isEqualToString:@"posts"] || [part isEqualToString:@"publicArticles"] || [part isEqualToString:@"env"]) && !LBGitHub.shared.configured) continue;
     dispatch_group_enter(g);
     void (^leave)(void) = ^{ dispatch_group_leave(g); };
     if ([part isEqualToString:@"memos"]) [self refreshMemos:leave];
     else if ([part isEqualToString:@"deploy"]) [self refreshDeploy:leave forceCertificates:YES active:NO];
     else if ([part isEqualToString:@"posts"]) [self refreshPosts:leave];
+    else if ([part isEqualToString:@"publicArticles"]) [self refreshPublicArticles:leave];
     else [self refreshEnv:leave];
   }
   dispatch_group_notify(g, dispatch_get_main_queue(), ^{ if (done) done(); });

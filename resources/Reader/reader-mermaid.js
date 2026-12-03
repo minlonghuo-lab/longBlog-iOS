@@ -62,7 +62,7 @@ function config(doc) {
     themeVariables:{darkMode:doc.documentElement.dataset.theme==='dark',background:token('--surface','#fcfaf6'),primaryColor:token('--code','#eee9df'),primaryTextColor:token('--foreground',token('--ink','#302b25')),primaryBorderColor:token('--border',token('--line','#ded7ca')),lineColor:token('--muted-foreground',token('--muted','#756d61')),textColor:token('--foreground',token('--ink','#302b25')),secondaryColor:token('--surface','#fcfaf6'),tertiaryColor:token('--background',token('--paper','#f7f4ee')),edgeLabelBackground:token('--surface','#fcfaf6'),clusterBkg:token('--background',token('--paper','#f7f4ee')),clusterBorder:token('--border',token('--line','#ded7ca')),fontSize:'16px'},
     flowchart:{htmlLabels:false,curve:'linear',useMaxWidth:false,nodeSpacing:28,rankSpacing:36,padding:16}};
 }
-function install(content,doc,send,setPreviewImage) {
+function install(content,doc,send,setPreviewImage,engineReady) {
   const entries=Array.from(new Set(Array.from(content.querySelectorAll('pre code.language-mermaid, pre code.language-text-x-mermaid, pre.mermaid, div.mermaid'),e=>e.closest('pre')||e)));
   let total=0; const jobs=[];
   entries.forEach((el,index)=>{
@@ -77,7 +77,9 @@ function install(content,doc,send,setPreviewImage) {
   // Serialized because Mermaid config is global. Article becomes usable immediately,
   // then diagrams settle independently; readiness is never tied to graph latency.
   const complete=queue=queue.catch(()=>{}).then(async()=>{
+    if (!jobs.length) return;
     await new Promise(resolve=>root.setTimeout(resolve,40));
+    if (engineReady && !root.mermaid) await engineReady;
     for(const job of jobs){
       if(!job.holder.isConnected)return;
       const scratch=doc.createElement('div');scratch.className='mermaid-scratch';doc.body.append(scratch);
@@ -113,7 +115,7 @@ function install(content,doc,send,setPreviewImage) {
   });
   // Only explicit trusted activation sends the sanitized diagram data-image.
   // Source text and renderer SVG markup never cross the bridge directly.
-  return {count:entries.length,complete};
+  return {count:entries.length,complete,needsEngine:jobs.length>0};
 }
 root.LBMermaid={validate,imageSVG,install,limits:LIMIT};
 })(typeof window!=='undefined'?window:globalThis);

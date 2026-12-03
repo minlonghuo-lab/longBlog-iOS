@@ -1,4 +1,5 @@
 #import "LB.h"
+#import "LBInboxCache.h"
 #import <BackgroundTasks/BackgroundTasks.h>
 
 NSString *const LBRefreshTaskID = @"longBlog.refresh";
@@ -62,12 +63,24 @@ static NSString *const kBaseline = @"LBBaselineDone";
   [UNUserNotificationCenter.currentNotificationCenter setBadgeCount:[self unreadCount] withCompletionHandler:nil];
 }
 
+- (BOOL)isSyncing { return _inFlight; }
+
 - (void)refresh:(void (^)(BOOL))done {
   if (done) [_waiters addObject:[done copy]];
   if (_inFlight) return;
   if (![LBAPI.shared configured]) { [self finish:NO]; return; }
   _inFlight = YES;
+  [NSNotificationCenter.defaultCenter postNotificationName:LBSyncDidChange object:self];
   NSUInteger generation = _generation;
+  LBInboxCache *cache = LBInboxCache.shared;
+  if (!_lastSync && !_sessions.count) {
+    [cache cachedActiveSessions:^(NSArray<LBSession *> *local) {
+      if (!local.count || generation != self->_generation || self->_lastSync || !LBAPI.shared.configured) return;
+      self->_sessions = local;
+      [self updateBadge];
+      [NSNotificationCenter.defaultCenter postNotificationName:LBSyncDidChange object:self];
+    }];
+  }
   [LBAPI.shared fetchSessions:^(NSArray<LBSession *> *list, NSError *e) {
     if (generation != self->_generation) return;
     self->_inFlight = NO;
@@ -75,6 +88,8 @@ static NSString *const kBaseline = @"LBBaselineDone";
     if (e) { [self finish:NO]; return; }
     self->_lastSync = [NSDate date];
     self->_sessions = list;
+    [cache recordActiveSessions:list];
+    [cache warmSessions:list];
     BOOL fresh = [self notifyNewMessages:list];
     // Forget local state for sessions that expired server-side.
     NSSet *alive = [NSSet setWithArray:[list valueForKey:@"sessionId"]];

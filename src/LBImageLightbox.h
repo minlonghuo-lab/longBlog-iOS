@@ -20,3 +20,7 @@ void LBInstallImageLightbox(UIViewController *presented, LBLightboxAnchorProvide
     UIScrollView * _Nullable (^viewport)(void), NSArray<UIView *> * _Nonnull (^controls)(void), UIColor *backdrop);
 
 NS_ASSUME_NONNULL_END
+
+/// Supplies the currently visible image at action time, including the selected page of a gallery.
+UIMenu *LBImageActions(UIViewController *host, UIBarButtonItem * _Nullable barItem, UIView * _Nullable sourceView,
+    void (^load)(void (^ready)(UIImage * _Nullable image, NSURL * _Nullable original)));

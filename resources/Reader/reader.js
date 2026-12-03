@@ -476,9 +476,25 @@ function render(data, doc, send) {
   // Diagrams render after the synchronous article pass; native readiness does not
   // wait for SVG layout. Expose completion only to the trusted test/debug world.
   root.LBReaderDiagramsComplete = Promise.resolve();
+  let needsMermaidEngine = false;
   if (root.LBMermaid) {
     try {
-      const diagrams = root.LBMermaid.install(content,doc,send,setPreviewImage);
+      let resolveEngine;
+      const engineReady = data.deferMermaidEngine === true && !root.mermaid
+        ? new Promise(resolve => { resolveEngine = resolve; }) : undefined;
+      const diagrams = root.LBMermaid.install(content,doc,send,setPreviewImage,engineReady);
+      needsMermaidEngine = Boolean(resolveEngine && diagrams?.needsEngine);
+      if (needsMermaidEngine) {
+        const generation = str(data.initialTopGeneration);
+        const finish = value => {
+          if (generation !== value) return;
+          root.clearTimeout(timeout);
+          if (root.LBReaderFinishMermaid === finish) delete root.LBReaderFinishMermaid;
+          resolveEngine();
+        };
+        const timeout = root.setTimeout(() => finish(generation), 8000);
+        root.LBReaderFinishMermaid = finish;
+      } else if (resolveEngine) resolveEngine();
       root.LBReaderDiagramsComplete = diagrams && diagrams.complete ? diagrams.complete : Promise.resolve();
       root.LBReaderDiagramsComplete.then(top.settle).catch(()=>{});
     } catch (_) {
@@ -488,7 +504,7 @@ function render(data, doc, send) {
   }
   top.finish(root.LBReaderDiagramsComplete);
   doc.getElementById('status').textContent = '';
-  return {formulas, tables:content.querySelectorAll('table').length};
+  return {formulas, tables:content.querySelectorAll('table').length, needsMermaidEngine};
 }
 const api = {render, safeURL, findPost};
 if (typeof module !== 'undefined' && module.exports) module.exports = api;

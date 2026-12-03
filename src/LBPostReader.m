@@ -135,6 +135,7 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
 @property (nonatomic, strong, nullable) UIImage *previewImage;
 @property (nonatomic, strong, nullable) NSNumber *previewMemoGeneration;
 - (UIScrollView *)lightboxViewport;
+- (void)provideImage:(void (^)(UIImage *, NSURL *))ready;
 @end
 @implementation LBReaderImageController {
   NSURL *_url;
@@ -172,6 +173,13 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
     self.title = @"图片预览";
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
     self.navigationItem.leftBarButtonItem.accessibilityLabel = @"关闭图片预览";
+    UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"] menu:nil];
+    more.accessibilityLabel = @"图片操作";
+    __weak typeof(self) weakSelf = self;
+    more.menu = LBImageActions(self, more, nil, ^(void (^ready)(UIImage *, NSURL *)) {
+      [weakSelf provideImage:ready];
+    });
+    self.navigationItem.rightBarButtonItem = more;
   }
   _scroll = [UIScrollView new]; _scroll.delegate = self; _scroll.translatesAutoresizingMaskIntoConstraints = NO;
   _scroll.minimumZoomScale = 1; _scroll.maximumZoomScale = 5; _scroll.bouncesZoom = YES;
@@ -343,6 +351,11 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   CGPoint p = [tap locationInView:_image]; CGSize b = _scroll.bounds.size;
   [_scroll zoomToRect:CGRectMake(p.x-b.width/6, p.y-b.height/6, b.width/3, b.height/3) animated:animate];
 }
+- (void)provideImage:(void (^)(UIImage *, NSURL *))ready {
+  BOOL current = (!_memoResource || _memoGeneration == LBMemosClient.shared.generation)
+      && (!self.previewMemoGeneration || self.previewMemoGeneration.unsignedIntegerValue == LBMemosClient.shared.generation);
+  ready(current ? _image.image : nil, current ? _localFile : nil);
+}
 - (UIScrollView *)lightboxViewport { return _scroll; }
 - (BOOL)accessibilityPerformEscape { [self close]; return YES; }
 - (void)stopImageLoad {
@@ -453,6 +466,14 @@ void LBPresentMemoLightbox(UIViewController *from, UIViewController *viewer, UIV
   self.delegate = self;
   self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(closeGallery)];
   self.navigationItem.leftBarButtonItem.accessibilityLabel = @"关闭图片预览";
+  UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"] menu:nil];
+  more.accessibilityLabel = @"图片操作";
+  __weak typeof(self) weakSelf = self;
+  more.menu = LBImageActions(self, more, nil, ^(void (^ready)(UIImage *, NSURL *)) {
+    LBReaderImageController *page = (id)weakSelf.viewControllers.firstObject;
+    if (page) [page provideImage:ready];
+  });
+  self.navigationItem.rightBarButtonItem = more;
   UINavigationBarAppearance *bar = [UINavigationBarAppearance new];
   [bar configureWithTransparentBackground];
   bar.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
@@ -613,6 +634,7 @@ static NSCache<NSString *, NSDictionary *> *LBArticleBodyCache(void) {
   dispatch_once(&once, ^{
     cache = [NSCache new];
     cache.countLimit = 48;
+    cache.totalCostLimit = 16 * 1024 * 1024;
   });
   return cache;
 }
@@ -632,10 +654,11 @@ static NSDictionary *LBReaderBuildPayload(NSDictionary *post, NSURL *site, LBRea
   NSString *meta = LBReaderMetaTextForPost(post, memoPreview);
   BOOL editorPreview = [post[@"isEditorPreview"] boolValue];
   BOOL allowDataImages = [post[@"isLocalDraft"] boolValue] || editorPreview;
-  return @{@"html":LBReaderString(post[@"html"]), @"title":memoPreview ? @"" : LBReaderString(post[@"title"]),
+  BOOL hasMarkdown = [post[@"markdown"] isKindOfClass:NSString.class];
+  return @{@"html":hasMarkdown || memoPreview ? @"" : LBReaderString(post[@"html"]), @"title":memoPreview ? @"" : LBReaderString(post[@"title"]),
     @"meta":meta, @"summary":LBReaderString(post[@"summary"]), @"site":site.absoluteString ?: @"https://huowenlong.com/", @"posts":posts,
     @"initialTopGeneration":[NSString stringWithFormat:@"%lu", (unsigned long)loadGeneration], @"initialTopCancelled":@(!initialTopPending),
-    @"hasMarkdown":@([post[@"markdown"] isKindOfClass:NSString.class]),
+    @"hasMarkdown":@(hasMarkdown),
     @"bodyFormat":memoPreview ? @"markdown" : LBReaderString(post[@"bodyFormat"]),
     @"isEditorPreview":@(editorPreview), @"noteID":LBReaderString(post[@"id"]),
     @"previewAnchor":editorPreview ? LBReaderString(post[@"previewAnchor"]) : @"",
@@ -721,6 +744,7 @@ static CGRect LBReaderViewportBounds(void) {
 static LBReaderWarmStandby *LBSharedWarmStandby = nil;
 static LBReaderWarmStandby *LBSecondaryWarmStandby = nil;
 static BOOL LBWarmStandbyScheduled = NO;
+static BOOL LBWarmStandbyPreparing = NO;
 static NSMutableArray<LBReaderPreRenderedEntry *> *LBReaderPreRenderedPool = nil;
 static NSUInteger LBReaderPrewarmGeneration = 0;
 
@@ -747,16 +771,18 @@ static void LBReplenishWarmStandby(void) {
     LBSharedWarmStandby = LBSecondaryWarmStandby;
     LBSecondaryWarmStandby = nil;
   }
-  if (LBSharedWarmStandby && [LBSharedWarmStandby.rootPath isEqualToString:root.path] &&
-      LBSecondaryWarmStandby && [LBSecondaryWarmStandby.rootPath isEqualToString:root.path]) return;
+  if (LBWarmStandbyPreparing || (LBSharedWarmStandby && [LBSharedWarmStandby.rootPath isEqualToString:root.path] &&
+      LBSecondaryWarmStandby && [LBSecondaryWarmStandby.rootPath isEqualToString:root.path])) return;
   NSURL *dir = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Reader" isDirectory:YES];
   NSURL *entry = [dir URLByAppendingPathComponent:@"index.html"];
   if (![NSFileManager.defaultManager fileExistsAtPath:entry.path]) return;
 
+  LBWarmStandbyPreparing = YES;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     NSString *core = LBReaderCoreScript(dir);
-    if (!core.length) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+      LBWarmStandbyPreparing = NO;
+      if (!core.length) return;
       NSURL *currentRoot = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath;
       if (!currentRoot.path.length) return;
       BOOL hasPrimary = LBSharedWarmStandby && [LBSharedWarmStandby.rootPath isEqualToString:currentRoot.path];
@@ -868,7 +894,7 @@ static void LBPreRenderArticleIntoPool(NSDictionary *fullPost, NSString *rootPat
   entry.fullPost = fullPost;
   entry.rendering = YES;
 
-  while (LBReaderPreRenderedPool.count >= 4) {
+  while (LBReaderPreRenderedPool.count >= 2) {
     LBReaderPreRenderedEntry *evict = LBReaderPreRenderedPool.firstObject;
     [LBReaderPreRenderedPool removeObjectAtIndex:0];
     LBDisposePreRenderedEntry(evict);
@@ -877,11 +903,13 @@ static void LBPreRenderArticleIntoPool(NSDictionary *fullPost, NSString *rootPat
 
   NSURL *site = LBReaderSiteURL(fullPost);
   NSDictionary *payload = LBReaderBuildPayload(fullPost, site, entry.resources, NO, 1, YES);
+  __weak LBReaderPreRenderedEntry *weakEntry = entry;
   [entry.webView callAsyncJavaScript:@"return window.LBReaderRender(payload);" arguments:@{@"payload":payload} inFrame:nil inContentWorld:entry.world completionHandler:^(id result, NSError *error) {
     (void)result;
-    // Keep the operation state until completion even after a tap removes it
-    // from the pool. The entry's callback holds only a weak view controller.
-    LBReaderPreRenderedEntry *strongEntry = entry;
+    // The pool or the visible reader owns a live attempt. An abandoned
+    // WebKit callback must not keep its off-screen view or article alive.
+    LBReaderPreRenderedEntry *strongEntry = weakEntry;
+    if (!strongEntry) return;
     strongEntry.rendering = NO;
     strongEntry.rendered = (error == nil);
     strongEntry.failed = (error != nil);
@@ -893,6 +921,12 @@ static void LBPreRenderArticleIntoPool(NSDictionary *fullPost, NSString *rootPat
       LBDisposePreRenderedEntry(strongEntry);
     }
   }];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    LBReaderPreRenderedEntry *entry = weakEntry;
+    if (!entry.rendering || ![LBReaderPreRenderedPool containsObject:entry]) return;
+    [LBReaderPreRenderedPool removeObject:entry];
+    LBDisposePreRenderedEntry(entry);
+  });
 }
 
 static LBReaderPreRenderedEntry *LBClaimPreRenderedEntry(NSString *postId, NSString *rootPath, NSString *signature) {
@@ -918,18 +952,21 @@ static LBReaderPreRenderedEntry *LBClaimPreRenderedEntry(NSString *postId, NSStr
 @property (nonatomic, strong) NSBlockOperation *operation;
 @property (nonatomic, strong) NSMutableArray *readers;
 @property (nonatomic) BOOL preRender;
+@property (nonatomic) BOOL foreground;
 @end
 @implementation LBReaderBodyJob
 @end
 
 static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preRender,
                                NSOperationQueuePriority priority, void (^reader)(NSDictionary *)) {
-  static NSOperationQueue *io;
+  static NSOperationQueue *io, *foregroundIO;
   static NSMutableDictionary<NSArray *, LBReaderBodyJob *> *jobs;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    io = [NSOperationQueue new]; io.maxConcurrentOperationCount = 2;
+    io = [NSOperationQueue new]; io.maxConcurrentOperationCount = 1;
     io.qualityOfService = NSQualityOfServiceUtility;
+    foregroundIO = [NSOperationQueue new]; foregroundIO.maxConcurrentOperationCount = 2;
+    foregroundIO.qualityOfService = NSQualityOfServiceUserInitiated;
     jobs = [NSMutableDictionary dictionary];
   });
   NSString *postId = LBReaderString(item[@"id"]), *sig = LBReaderContentSignature(item);
@@ -945,15 +982,23 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   NSArray *key = @[rootPath, postId, sig, @(generation)];
   LBReaderBodyJob *job = jobs[key];
   if (job) {
-    job.preRender |= preRender;
-    if (reader) [job.readers addObject:[reader copy]];
-    if (priority > job.operation.queuePriority) job.operation.queuePriority = priority;
-    return;
+    if (reader && !job.foreground && !job.operation.executing) {
+      // Move a queued speculative read onto the foreground lane. An operation
+      // already reading this same file is shared rather than loading it twice.
+      [job.operation cancel];
+    } else {
+      job.preRender |= preRender;
+      if (reader) [job.readers addObject:[reader copy]];
+      if (priority > job.operation.queuePriority) job.operation.queuePriority = priority;
+      return;
+    }
   }
   job = [LBReaderBodyJob new]; job.preRender = preRender;
+  job.foreground = reader != nil;
   job.readers = [NSMutableArray array]; if (reader) [job.readers addObject:[reader copy]];
   jobs[key] = job;
   NSDictionary *snapshot = [item copy];
+  __weak LBReaderBodyJob *request = job;
   NSBlockOperation *op = [NSBlockOperation blockOperationWithBlock:^{
     NSDictionary *loaded = [LBMdStore.shared loadArticle:postId];
     NSString *file = [loaded[@"filePath"] stringByResolvingSymlinksInPath].stringByStandardizingPath;
@@ -963,17 +1008,24 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     }
     NSDictionary *full = [merged copy];
     dispatch_async(dispatch_get_main_queue(), ^{
-      LBReaderBodyJob *finished = jobs[key]; [jobs removeObjectForKey:key];
+      LBReaderBodyJob *finished = request;
+      if (!finished || jobs[key] != finished) return;
+      [jobs removeObjectForKey:key];
       NSString *activeRoot = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
       NSDictionary *current = [activeRoot isEqualToString:rootPath] ? full : nil;
-      if (current && generation == LBReaderPrewarmGeneration) [LBArticleBodyCache() setObject:current forKey:cacheKey];
+      if (current && generation == LBReaderPrewarmGeneration) {
+        NSUInteger cost = sizeof(unichar) * (LBReaderString(current[@"markdown"]).length + LBReaderString(current[@"html"]).length);
+        [LBArticleBodyCache() setObject:current forKey:cacheKey cost:cost];
+      }
       for (void (^done)(NSDictionary *) in finished.readers) done(current);
       // A live reader already owns rendering; don't launch a competing hidden DOM.
       if (!finished.readers.count && finished.preRender && current && generation == LBReaderPrewarmGeneration)
         LBPreRenderArticleIntoPool(current, rootPath, generation);
     });
   }];
-  op.queuePriority = priority; job.operation = op; [io addOperation:op];
+  op.queuePriority = priority;
+  job.operation = op;
+  [(reader ? foregroundIO : io) addOperation:op];
 }
 
 @interface LBPostReaderViewController () <WKNavigationDelegate, WKScriptMessageHandler, QLPreviewControllerDataSource>
@@ -992,12 +1044,15 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   UIView *_notice;
   UIView *_surfaceVeil;
   UIActivityIndicatorView *_spinner;
-  BOOL _ready, _rendered, _bodyLoaded, _usedWarmStandby, _usedMermaidReader;
+  LBReaderPreRenderedEntry *_claimedInFlight;
+  NSString *_bodyFailure;
+  BOOL _ready, _rendering, _rendered, _bodyLoaded, _usedWarmStandby, _usedMermaidReader;
   // Initial positioning is a load-scoped capability, revoked on ANY native or
   // DOM interaction. Layout/font/diagram callbacks can never re-arm it.
   BOOL _initialTopPending, _initialTopDOMSettled;
   NSUInteger _initialTopCompletionGeneration;
   NSUInteger _loadGeneration;
+  NSUInteger _bodyRequest;
   NSUInteger _lightboxRequest;
 }
 + (void)prewarmReader {
@@ -1064,25 +1119,40 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     _post = [post copy];
     NSString *postId = LBReaderString(_post[@"id"]);
     if (![self memoPreview] && ![_post[@"isEditorPreview"] boolValue] && postId.length && ![_post[@"markdown"] isKindOfClass:NSString.class]) {
-      NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
-      __weak typeof(self) weakSelf = self;
-      LBRequestLocalBody(_post, rootPath, NO, NSOperationQueuePriorityVeryHigh, ^(NSDictionary *full) {
-        typeof(self) owner = weakSelf;
-        if (!owner || owner->_bodyLoaded) return; // A claimed pre-render already supplied the body.
-        if (full) owner->_post = full;
-        owner->_bodyLoaded = YES;
-        if (!owner.isViewLoaded) return;
-        if (!owner->_usedMermaidReader && LBPostNeedsMermaid(owner->_post)) {
-          [owner mountReaderWebViewAllowingWarm:NO];
-        } else if (owner->_ready && !owner->_rendered) {
-          [owner renderPost];
-        }
-      });
+      [self requestLocalBody];
     } else {
       _bodyLoaded = YES;
     }
   }
   return self;
+}
+- (void)requestLocalBody {
+  _bodyFailure = nil;
+  NSUInteger request = ++_bodyRequest;
+  NSString *rootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+  __weak typeof(self) weakSelf = self;
+  LBRequestLocalBody(_post, rootPath, NO, NSOperationQueuePriorityVeryHigh, ^(NSDictionary *full) {
+    typeof(self) owner = weakSelf;
+    if (!owner || owner->_bodyRequest != request || owner->_bodyLoaded) return;
+    // Older catalog entries can carry a complete HTML body. A bare list row
+    // has only a summary and cannot turn a failed local read into success.
+    if (!full && !LBReaderString(owner->_post[@"html"]).length) {
+      owner->_bodyFailure = @"无法读取本机的文章正文，请检查工作区后重试。";
+      if (owner.isViewLoaded) [owner showFailure:owner->_bodyFailure];
+      return;
+    }
+    if (full) owner->_post = full;
+    owner->_bodyLoaded = YES;
+    if (owner.isViewLoaded) [owner renderPost];
+  });
+  if (_bodyLoaded || _bodyFailure) return;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    typeof(self) owner = weakSelf;
+    if (!owner || owner->_bodyRequest != request || owner->_bodyLoaded || owner->_bodyFailure) return;
+    owner->_bodyRequest++;
+    owner->_bodyFailure = @"读取本机正文超时，请点按重试。";
+    if (owner.isViewLoaded) [owner showFailure:owner->_bodyFailure];
+  });
 }
 - (void)applySurfaceVeilColor {
   if (!_surfaceVeil) return;
@@ -1132,10 +1202,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     more.accessibilityLabel = @"文章操作";
     self.navigationItem.rightBarButtonItem = more;
   }
-  NSString *base = LBStore.siteURL ?: @"https://huowenlong.com";
-  if (![base hasSuffix:@"/"]) base = [base stringByAppendingString:@"/"];
-  _site = [NSURL URLWithString:base];
-  if ([_post[@"readerBaseURL"] isKindOfClass:NSString.class]) _site = [NSURL URLWithString:_post[@"readerBaseURL"]];
+  _site = LBReaderSiteURL(_post);
 
   _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
   _spinner.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:_spinner];
@@ -1143,6 +1210,11 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   [self mountReaderWebViewAllowingWarm:YES];
 }
 - (void)mountReaderWebViewAllowingWarm:(BOOL)allowWarm {
+  NSUInteger generation = ++_loadGeneration;
+  _ready = NO; _rendering = NO; _rendered = NO;
+  _initialTopPending = YES; _initialTopDOMSettled = NO; _initialTopCompletionGeneration = 0;
+  _claimedInFlight.onRenderComplete = nil;
+  _claimedInFlight = nil;
   if (_web) {
     [_web stopLoading];
     _web.navigationDelegate = nil;
@@ -1152,16 +1224,20 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     _bridge = nil;
     _touchObserver = nil;
   }
+  if (_bodyFailure) { [self showFailure:_bodyFailure]; return; }
   NSURL *dir = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Reader" isDirectory:YES];
   _entry = [dir URLByAppendingPathComponent:@"index.html"];
-  BOOL needsMermaid = _bodyLoaded && LBPostNeedsMermaid(_post);
-  _usedMermaidReader = needsMermaid;
+  if (!LBReaderHTTPS(_site) || ![NSFileManager.defaultManager fileExistsAtPath:_entry.path]) {
+    [self showFailure:@"站点地址必须为 HTTPS，且应用必须包含 Reader 资源。"];
+    return;
+  }
+  _usedMermaidReader = NO;
   _usedWarmStandby = NO;
   BOOL claimedPreRendered = NO;
   LBReaderPreRenderedEntry *preRendered = nil;
   NSString *activeRootPath = LBMdStore.shared.articlesFolderURL.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
 
-  if (allowWarm && ![self memoPreview] && ![_post[@"isEditorPreview"] boolValue] && !needsMermaid && activeRootPath.length) {
+  if (allowWarm && ![self memoPreview] && ![_post[@"isEditorPreview"] boolValue] && activeRootPath.length) {
     NSString *postId = LBReaderString(_post[@"id"]);
     preRendered = LBClaimPreRenderedEntry(postId, activeRootPath, LBReaderContentSignature(_post));
   }
@@ -1179,7 +1255,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     _usedWarmStandby = YES;
     claimedPreRendered = YES;
     LBScheduleWarmStandbyReplenish();
-  } else if (allowWarm && ![self memoPreview] && !needsMermaid && LBSharedWarmStandby && LBSharedWarmStandby.ready &&
+  } else if (allowWarm && ![self memoPreview] && LBSharedWarmStandby && LBSharedWarmStandby.ready &&
       activeRootPath.length && [LBSharedWarmStandby.rootPath isEqualToString:activeRootPath]) {
     LBReaderWarmStandby *standby = LBSharedWarmStandby;
     LBSharedWarmStandby = LBSecondaryWarmStandby;
@@ -1210,12 +1286,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     [config.userContentController addScriptMessageHandler:_bridge contentWorld:_world name:@"reader"];
     NSString *coreScript = LBReaderCoreScript(dir);
     if (!coreScript.length) { [self showFailure:@"阅读器资源缺失，请更新应用后重试。"]; return; }
-    NSMutableString *script = [NSMutableString string];
-    if (needsMermaid) {
-      NSString *mermaid = LBReaderMermaidScript(dir);
-      if (mermaid.length) [script appendFormat:@"\n%@\n;", mermaid];
-    }
-    [script appendString:coreScript];
+    NSMutableString *script = [coreScript mutableCopy];
     // Trusted, constant memo-only chrome; author Markdown never becomes CSS or JS.
     // Keep shared Reader assets/article rendering unchanged and preserve their CSP.
     if ([self memoPreview]) [script appendString:
@@ -1257,37 +1328,50 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     [_web.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     [_web.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
     [_web.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor]]];
+  __weak typeof(self) weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 160 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    typeof(self) owner = weakSelf;
+    if (owner && owner->_loadGeneration == generation && !owner->_rendered && !owner->_notice) [owner->_spinner startAnimating];
+  });
   if (claimedPreRendered) {
-    _initialTopPending = YES; _initialTopDOMSettled = YES; _initialTopCompletionGeneration = 0;
-    _loadGeneration++;
+    _initialTopDOMSettled = YES;
     _ready = YES; _web.hidden = NO;
     if (preRendered.rendered) {
-      _rendered = YES;
-      [_spinner stopAnimating];
-      [self resetReaderToTop];
+      [self finishRenderWithResult:nil generation:generation];
     } else {
-      _rendered = NO;
-      NSUInteger generation = _loadGeneration;
-      __weak typeof(self) weakSelf = self;
+      _rendering = YES;
+      _claimedInFlight = preRendered;
       preRendered.onRenderComplete = ^(BOOL ok) {
         typeof(self) owner = weakSelf;
         if (!owner || owner->_loadGeneration != generation) return;
-        if (!ok) { [owner retry]; return; }
-        owner->_rendered = YES;
-        [owner->_spinner stopAnimating];
-        [owner resetReaderToTop];
+        if (!ok) { [owner renderFailed:@"预热文章暂时无法显示。请重试。"]; return; }
+        [owner finishRenderWithResult:nil generation:generation];
       };
+      [self watchRenderForGeneration:generation timeout:3];
     }
   } else if (_usedWarmStandby) {
-    _initialTopPending = YES; _initialTopDOMSettled = NO; _initialTopCompletionGeneration = 0;
-    _loadGeneration++;
-    _ready = YES; _rendered = NO; _web.hidden = NO;
-    if (_bodyLoaded) [self renderPost];
+    _ready = YES; _web.hidden = NO;
+    [self renderPost];
   } else {
-    [self retry];
+    [_web loadFileURL:_entry allowingReadAccessToURL:dir];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      typeof(self) owner = weakSelf;
+      if (owner && owner->_loadGeneration == generation && !owner->_ready && !owner->_notice) {
+        [owner renderFailed:@"阅读器初始化超时。请点按重试。"];
+      }
+    });
   }
 }
+- (void)renderFailed:(NSString *)message {
+  if (_usedWarmStandby && !_rendered && !_notice) [self mountReaderWebViewAllowingWarm:NO];
+  else [self showFailure:message];
+}
 - (void)showFailure:(NSString *)message {
+  _loadGeneration++;
+  _ready = NO; _rendering = NO; _rendered = NO; _initialTopPending = NO;
+  _claimedInFlight.onRenderComplete = nil;
+  _claimedInFlight = nil;
+  [_web stopLoading];
   [_spinner stopAnimating]; [_notice removeFromSuperview]; _web.hidden = YES;
   __weak typeof(self) weakSelf = self;
   _notice = LBNotice(@"exclamationmark.triangle", @"文章暂时无法显示", message, @"重试", ^{ [weakSelf retry]; });
@@ -1349,21 +1433,10 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   [_web.scrollView setContentOffset:CGPointMake(-inset.left, -inset.top) animated:NO];
 }
 - (void)retry {
-  if (!_web) return;
-  _initialTopPending = YES; _initialTopDOMSettled = NO; _initialTopCompletionGeneration = 0;
-  [self resetReaderToTop];
-  [_notice removeFromSuperview]; _notice = nil; _ready = NO; _rendered = NO;
-  _web.hidden = NO; [_spinner startAnimating];
-  NSUInteger generation = ++_loadGeneration;
-  if (!LBReaderHTTPS(_site) || ![NSFileManager.defaultManager fileExistsAtPath:_entry.path]) {
-    [self showFailure:@"站点地址必须为 HTTPS，且应用必须包含 Reader 资源。"]; return;
-  }
-  [_web loadFileURL:_entry allowingReadAccessToURL:[_entry URLByDeletingLastPathComponent]];
-  __weak typeof(self) weakSelf = self;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-    typeof(self) self = weakSelf;
-    if (self && self->_loadGeneration == generation && !self->_ready) [self showFailure:@"阅读器初始化超时。请点按重试。"];
-  });
+  if (![self memosPreviewCurrent]) return;
+  [_notice removeFromSuperview]; _notice = nil;
+  if (!_bodyLoaded) [self requestLocalBody];
+  [self mountReaderWebViewAllowingWarm:NO];
 }
 - (BOOL)memoPreview { return [_post[@"isPrivateMemoPreview"] boolValue] || _post[@"memosGeneration"] != nil; }
 - (BOOL)hasPublishedDate {
@@ -1419,43 +1492,75 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   [_web evaluateJavaScript:js completionHandler:nil];
 }
 
+- (void)watchRenderForGeneration:(NSUInteger)generation timeout:(NSTimeInterval)timeout {
+  __weak typeof(self) weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    typeof(self) owner = weakSelf;
+    if (owner && owner->_loadGeneration == generation && owner->_rendering) {
+      [owner renderFailed:@"文章排版超时。请重试，或使用右上角打开网页版。"];
+    }
+  });
+}
+- (void)loadMermaidForGeneration:(NSUInteger)generation {
+  NSURL *dir = _entry.URLByDeletingLastPathComponent;
+  __weak typeof(self) weakSelf = self;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    NSString *source = LBReaderMermaidScript(dir);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      typeof(self) owner = weakSelf;
+      if (!owner || owner->_loadGeneration != generation || !owner->_rendered) return;
+      WKWebView *web = owner->_web;
+      WKContentWorld *world = owner->_world;
+      void (^finish)(void) = ^{
+        typeof(self) current = weakSelf;
+        if (!current || current->_loadGeneration != generation || current->_web != web) return;
+        [web callAsyncJavaScript:@"window.LBReaderFinishMermaid?.(generation);"
+            arguments:@{@"generation":[@(generation) stringValue]} inFrame:nil inContentWorld:world completionHandler:nil];
+      };
+      // Only the bundled engine enters the isolated world. The native render
+      // already displayed the article; diagram failure is handled in its block.
+      if (!source.length) { finish(); return; }
+      [web evaluateJavaScript:source inFrame:nil inContentWorld:world completionHandler:^(id result, NSError *error) {
+        finish();
+      }];
+    });
+  });
+}
+- (void)finishRenderWithResult:(id)result generation:(NSUInteger)generation {
+  if (_loadGeneration != generation) return;
+  _claimedInFlight = nil;
+  _rendering = NO; _rendered = YES;
+  BOOL needsMermaid = [result isKindOfClass:NSDictionary.class] && [result[@"needsMermaidEngine"] isEqual:@YES];
+  _usedMermaidReader = needsMermaid;
+  [_spinner stopAnimating];
+  [self resetReaderToTop];
+  [self finishInitialReaderTopIfPossible];
+  // UIKit can recalculate safe-area insets on the next layout pass.
+  __weak typeof(self) weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    typeof(self) owner = weakSelf;
+    if (!owner || owner->_loadGeneration != generation) return;
+    [owner resetReaderToTop];
+    if (needsMermaid) [owner loadMermaidForGeneration:generation];
+  });
+}
 - (void)renderPost {
-  if (!_ready || _rendered || !_bodyLoaded || ![self memosPreviewCurrent]) return;
-  NSMutableArray *posts = [NSMutableArray array];
-  for (NSDictionary *post in LBSiteData.shared.posts ?: @[]) {
-    [posts addObject:@{@"id":LBReaderString(post[@"id"]), @"slug":LBReaderString(post[@"slug"]),
-      @"title":LBReaderString(post[@"title"]), @"summary":LBReaderString(post[@"summary"])}];
-  }
-  NSString *meta = [self currentMetaText];
-  BOOL editorPreview = [_post[@"isEditorPreview"] boolValue];
-  BOOL allowDataImages = [_post[@"isLocalDraft"] boolValue] || [_post[@"isEditorPreview"] boolValue];
-  NSDictionary *payload = @{@"html":LBReaderString(_post[@"html"]), @"title":[self memoPreview] ? @"" : LBReaderString(_post[@"title"]),
-    @"meta":meta, @"summary":LBReaderString(_post[@"summary"]), @"site":_site.absoluteString, @"posts":posts,
-    @"initialTopGeneration":[NSString stringWithFormat:@"%lu", (unsigned long)_loadGeneration], @"initialTopCancelled":@(!_initialTopPending),
-    @"hasMarkdown":@([_post[@"markdown"] isKindOfClass:NSString.class]),
-    @"bodyFormat":[self memoPreview] ? @"markdown" : LBReaderString(_post[@"bodyFormat"]),
-    @"isEditorPreview":@(editorPreview), @"noteID":LBReaderString(_post[@"id"]),
-    @"previewAnchor":editorPreview ? LBReaderString(_post[@"previewAnchor"]) : @"",
-    @"previewRatio":@(editorPreview ? MIN(1.0, MAX(0.0, [_post[@"previewRatio"] doubleValue])) : 0.0),
-    @"resourceBase":_resources ? [NSString stringWithFormat:@"lbreader-resource://%@/", _resources.host] : @"",
-    @"memoSiteStyle":@([self memoPreview]),
-    @"allowDataImages":@(allowDataImages),
-    @"markdown":LBReaderString(_post[@"markdown"]), @"isMemo":@([self memoPreview])};
+  if (!_ready || _rendering || _rendered || !_bodyLoaded || _notice || ![self memosPreviewCurrent]) return;
+  NSMutableDictionary *payload = [LBReaderBuildPayload(_post, _site, _resources, [self memoPreview], _loadGeneration, _initialTopPending) mutableCopy];
+  payload[@"deferMermaidEngine"] = @YES;
+  _rendering = YES;
   NSUInteger generation = _loadGeneration;
   __weak typeof(self) weakSelf = self;
   [_web callAsyncJavaScript:@"return window.LBReaderRender(payload);" arguments:@{@"payload":payload} inFrame:nil inContentWorld:_world completionHandler:^(id result, NSError *error) {
-    typeof(self) self = weakSelf;
-    if (!self || self->_loadGeneration != generation) return;
-    if (error) { [self showFailure:@"文章格式不受支持或内容过大。请重试，或使用右上角打开网页版。"]; return; }
-    self->_rendered = YES; [self->_spinner stopAnimating];
-    [self resetReaderToTop];
-    // Re-evaluate adjusted safe-area insets on the following UIKit layout turn.
-    // This is not viewDidAppear: returning from image/QuickLook keeps position.
-    dispatch_async(dispatch_get_main_queue(), ^{
-      typeof(self) owner = weakSelf;
-      if (owner && owner->_loadGeneration == generation) [owner resetReaderToTop];
-    });
+    typeof(self) owner = weakSelf;
+    if (!owner || owner->_loadGeneration != generation) return;
+    if (error || ![result isKindOfClass:NSDictionary.class]) {
+      [owner renderFailed:@"文章格式不受支持或内容过大。请重试，或使用右上角打开网页版。"];
+      return;
+    }
+    [owner finishRenderWithResult:result generation:generation];
   }];
+  [self watchRenderForGeneration:generation timeout:_usedWarmStandby ? 4 : 8];
 }
 - (BOOL)canActOnReader {
   UINavigationController *nav = self.navigationController;
@@ -1483,7 +1588,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
 }
 - (BOOL)isEntry:(NSURL *)url { return url.isFileURL && [url.URLByStandardizingPath.path isEqualToString:_entry.URLByStandardizingPath.path]; }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
-  if (![self memosPreviewCurrent]) return;
+  if (_notice || ![self memosPreviewCurrent]) return;
   // No arbitrary page may call this bridge: isolated world + main frame + exact bundled file + nonce.
   if (message.webView != _web || !message.frameInfo.mainFrame || ![self isEntry:message.frameInfo.request.URL] ||
       ![message.name isEqualToString:@"reader"] || ![message.body isKindOfClass:NSDictionary.class]) return;
@@ -1511,7 +1616,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     else { _initialTopDOMSettled = YES; [self resetReaderToTop]; [self finishInitialReaderTopIfPossible]; }
     return;
   }
-  if ([type isEqualToString:@"error"]) { if (!value.length) [self showFailure:@"文章解析失败。请重试或打开网页版。"]; return; }
+  if ([type isEqualToString:@"error"]) return; // The generation-checked render result owns failure and retry.
   if (!_rendered || ![self canActOnReader]) return;
   if ([type isEqualToString:@"copy"]) {
     UIPasteboard.generalPasteboard.string = value;
@@ -1739,7 +1844,10 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
   [alert addAction:[UIAlertAction actionWithTitle:@"永久删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
     __weak typeof(self) weakSelf = self;
-    [LBMdStore.shared deleteArticle:noteId done:^(NSError *error) {
+    if (LBNavigationDeletionActive(self)) return;
+    dispatch_block_t finishDeletion = LBBeginNavigationDeletion(self, nil);
+    [LBMdStore.shared deleteLocalDraft:noteId done:^(NSError *error) {
+      finishDeletion();
       dispatch_async(dispatch_get_main_queue(), ^{
         typeof(self) owner = weakSelf;
         if (!owner) return;
@@ -1762,13 +1870,29 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   BOOL allow = action.targetFrame.mainFrame && [self isEntry:action.request.URL] && action.navigationType != WKNavigationTypeLinkActivated;
   decisionHandler(allow ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+  if (webView != _web || _ready || _notice || ![self isEntry:webView.URL]) return;
+  NSUInteger generation = _loadGeneration;
+  __weak typeof(self) weakSelf = self;
+  // An early script message can be lost as WebKit installs a fresh process.
+  // Probe the same isolated, bundled document before waiting for the deadline.
+  [webView callAsyncJavaScript:@"return typeof window.LBReaderRender === 'function' && typeof window.LBReader?.render === 'function';"
+      arguments:@{} inFrame:nil inContentWorld:_world completionHandler:^(id result, NSError *error) {
+    typeof(self) owner = weakSelf;
+    if (!owner || owner->_loadGeneration != generation || owner->_ready || owner->_notice || error || ![result isEqual:@YES]) return;
+    owner->_ready = YES;
+    [owner renderPost];
+  }];
+}
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-  if (error.code != NSURLErrorCancelled) [self showFailure:@"本地阅读器加载失败，请重试。"];
+  if (webView == _web && !_notice && error.code != NSURLErrorCancelled) [self renderFailed:@"本地阅读器加载失败，请重试。"];
 }
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-  if (error.code != NSURLErrorCancelled) [self showFailure:@"本地阅读器无法打开，请重试。"];
+  if (webView == _web && !_notice && error.code != NSURLErrorCancelled) [self renderFailed:@"本地阅读器无法打开，请重试。"];
 }
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView { [self showFailure:@"阅读器已释放内存，请点按重试。"]; }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+  if (webView == _web && !_notice) [self renderFailed:@"阅读器已释放内存，请点按重试。"];
+}
 - (void)dealloc {
   [NSNotificationCenter.defaultCenter removeObserver:self];
   NSString *postId = LBReaderString(_post[@"id"]);
@@ -1794,7 +1918,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
         LBDisposePreRenderedEntry(existing);
       }
     }
-    while (LBReaderPreRenderedPool.count >= 4) {
+    while (LBReaderPreRenderedPool.count >= 2) {
       LBReaderPreRenderedEntry *evict = LBReaderPreRenderedPool.firstObject;
       [LBReaderPreRenderedPool removeObjectAtIndex:0];
       LBDisposePreRenderedEntry(evict);

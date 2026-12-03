@@ -1,3 +1,5 @@
+#import "LBMemosOutbox.h"
+#import "LBTransferProgressView.h"
 #import "LBCardZoom.h"
 #import "LBLayout.h"
 #import "LB.h"
@@ -186,6 +188,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   BOOL _searchDismissing;
   BOOL _visible;
   BOOL _syncingArticles;
+  BOOL _checkingRemoteHead;
   NSUUID *_articleSyncOperation;
   NSString *_articleSyncMessage;
   NSMutableDictionary<NSString *, NSString *> *_transitioningArticles;
@@ -200,6 +203,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   UIImageView *_navSyncIcon;
   NSString *_navSyncSymbol;
   UILabel *_navSubtitleLabel;
+  LBTransferProgressView *_navProgress;
   NSArray<NSDictionary *> *_stagedArticles;
   NSMutableDictionary<NSString *, NSString *> *_stagedDict;
   UIBarButtonItem *_composeItem;
@@ -253,7 +257,9 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   _navSubtitleStack.spacing = 4;
   _navSubtitleStack.alignment = UIStackViewAlignmentCenter;
 
-  UIStackView *navStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _navTitleLabel, _navSubtitleStack ]];
+  _navProgress = [LBTransferProgressView new];
+  _navProgress.hidden = YES;
+  UIStackView *navStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _navTitleLabel, _navSubtitleStack, _navProgress ]];
   navStack.axis = UILayoutConstraintAxisVertical;
   navStack.spacing = 2;
   navStack.alignment = UIStackViewAlignmentLeading;
@@ -292,6 +298,11 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   self.navigationItem.hidesSearchBarWhenScrolling = NO;
   self.navigationItem.searchBarPlacementAllowsToolbarIntegration = NO;
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(articlesDidChange:) name:LBMdStoreDidChange object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resumeInitialPull:)
+      name:LBNetworkConnectionRestored object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resumeInitialPull:)
+      name:UIApplicationDidBecomeActiveNotification object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(articleProgressDidChange:) name:LBArticleOperationProgressDidChange object:LBMdStore.shared];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(editorDidFinish:) name:LBPostEditorDidFinish object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:) name:LBAuthSessionDidChangeNotification object:nil];
   // Site/memos notifications are unrelated to the local article metadata snapshot.
@@ -419,10 +430,30 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   });
 }
 
+- (void)resumeInitialPull:(NSNotification *)notification {
+  if (_visible && [LBMdStore.shared.articleOperationProgress[@"paused"] boolValue])
+    [self checkRemoteCommitAndSyncIfNeeded:nil];
+}
+
+- (void)articleProgressDidChange:(NSNotification *)notification {
+  if (self.isViewLoaded) [self updateArticleFeedback];
+}
+
 - (void)updateArticleFeedback {
   BOOL configured = LBGitHub.shared.configured;
-  BOOL busy = configured && (_syncingArticles || _articleOperation != nil);
+  NSDictionary *progress = configured ? LBMdStore.shared.articleOperationProgress : nil;
+  BOOL deleting = LBNavigationDeletionActive(self);
+  BOOL busy = configured && (deleting || (progress && ![progress[@"paused"] boolValue]) || _checkingRemoteHead || _syncingArticles || _articleOperation != nil);
+  NSUInteger total = [progress[@"total"] unsignedIntegerValue];
+  NSUInteger completed = [progress[@"completed"] unsignedIntegerValue];
+  NSString *phase = progress[@"phase"] ?: (_checkingRemoteHead ? @"检查云端版本" : nil);
   NSString *message = configured ? (_syncingArticles ? @"正在同步文章与附件…" : (_articleOperationMessage ?: _articleSyncMessage)) : nil;
+  if (phase.length) message = total ? [NSString stringWithFormat:@"%@ %lu/%lu", phase, (unsigned long)completed, (unsigned long)total] : phase;
+  BOOL firstPull = [progress[@"initial"] boolValue] && total > 0;
+  if (firstPull) message = [NSString stringWithFormat:@"%@ · %lu%%", phase, (unsigned long)(completed * 100 / total)];
+  if (deleting) message = @"正在删除中";
+  _navProgress.hidden = !firstPull || deleting;
+  [_navProgress setCompleted:completed total:total];
   [self updateRightBarButtons:NO];
   // Sync feedback belongs to the navigation header, never a duplicate footer.
   NSString *subText = !configured
@@ -434,7 +465,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
              : LBMdStore.shared.folderDisplayName)));
   self.navigationItem.subtitle = nil;
   if (![_navSubtitleLabel.text isEqualToString:subText]) {
-    if (self.isViewLoaded && self.view.window != nil) {
+    if (!busy && self.isViewLoaded && self.view.window != nil && LBShouldAnimate(YES)) {
       CATransition *transition = [CATransition animation];
       transition.duration = 0.22;
       transition.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
@@ -460,46 +491,52 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
     [_navSyncIcon removeAllSymbolEffects];
     if (first) _navSyncIcon.image = [UIImage systemImageNamed:symbol];
     else [_navSyncIcon setSymbolImage:[UIImage systemImageNamed:symbol] withContentTransition:[NSSymbolReplaceContentTransition replaceDownUpTransition]];
-    if (busy) {
+    if (busy && LBShouldAnimate(YES)) {
       [_navSyncIcon addSymbolEffect:[NSSymbolRotateEffect rotateClockwiseEffect]
           options:[NSSymbolEffectOptions optionsWithRepeatBehavior:[NSSymbolEffectOptionsRepeatBehavior behaviorContinuous]]];
-    } else if (!first && message.length) {
+    } else if (!busy && !first && message.length && LBShouldAnimate(YES)) {
       [_navSyncIcon addSymbolEffect:[NSSymbolBounceEffect effect] options:[NSSymbolEffectOptions optionsWithNonRepeating]];
     }
   }
 }
 
 - (void)checkRemoteCommitAndSyncIfNeeded:(UIRefreshControl *)refresh {
-  if (_syncingArticles || _articleOperation) { [refresh endRefreshing]; return; }
-  if (!LBGitHub.shared.configured) {
+  if (_checkingRemoteHead || _syncingArticles) return;
+  if (_articleOperation || !LBGitHub.shared.configured) {
     [refresh endRefreshing];
     [self updateArticleFeedback];
     return;
   }
-  // Local-first: Check if remote main HEAD commit differs before touching disk or tree snapshot.
-  // One lightweight GET /commits/main (~200B). If unchanged, skip heavy full sync completely!
+  _checkingRemoteHead = YES;
+  [self updateArticleFeedback];
+  NSUInteger era = LBAuthSession.shared.identityEra;
+  NSURL *folder = LBMdStore.shared.articlesFolderURL;
   __weak typeof(self) weakSelf = self;
-  [LBGitHub.shared headCommit:^(NSDictionary *head, NSError *error) {
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSString *localHead = [LBMdStore.shared currentHeadCommit];
     dispatch_async(dispatch_get_main_queue(), ^{
       typeof(self) self = weakSelf;
-      if (!self) return;
-      if (error) {
-        // Network unavailable or offline: remain local-first gracefully.
-        [refresh endRefreshing];
+      if (!self) { [refresh endRefreshing]; return; }
+      if (!localHead.length) {
+        self->_checkingRemoteHead = NO;
+        if (era == LBAuthSession.shared.identityEra && [folder isEqual:LBMdStore.shared.articlesFolderURL]) [self syncArticles:refresh];
+        else [refresh endRefreshing];
         return;
       }
-      NSString *remoteSha = head[@"sha"];
-      NSString *localHead = [LBMdStore.shared currentHeadCommit];
-      if (remoteSha.length && [remoteSha isEqualToString:localHead]) {
-        // Remote main has not changed at all; already up to date!
-        [refresh endRefreshing];
-        [self updateArticleFeedback];
-        return;
-      }
-      // Remote commit differs (e.g. modified on GitHub directly): trigger genuine sync.
-      [self syncArticles:refresh];
+      [LBGitHub.shared headCommit:^(NSDictionary *head, NSError *error) {
+        self->_checkingRemoteHead = NO;
+        if (error || !LBGitHub.shared.configured || era != LBAuthSession.shared.identityEra ||
+            ![folder isEqual:LBMdStore.shared.articlesFolderURL] ||
+            [head[@"sha"] isEqualToString:localHead]) {
+          [refresh endRefreshing];
+          [self->_table.refreshControl endRefreshing];
+          [self updateArticleFeedback];
+          return;
+        }
+        [self syncArticles:refresh];
+      }];
     });
-  }];
+  });
 }
 
 - (void)syncArticles:(UIRefreshControl *)refresh {
@@ -528,7 +565,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
       [self updateArticleFeedback];
       [refresh endRefreshing];
       [self->_table.refreshControl endRefreshing]; // Also stop a pull begun during auto-sync.
-      if (error && self->_visible) [self showArticleError:error];
+      if (error && self->_visible && ![LBMdStore.shared.articleOperationProgress[@"paused"] boolValue]) [self showArticleError:error];
     });
   }];
 }
@@ -588,6 +625,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   [super viewDidAppear:animated];
   [self clearSearchRowMotion];
   _visible = YES;
+  if ([LBMdStore.shared.articleOperationProgress[@"paused"] boolValue]) [self checkRemoteCommitAndSyncIfNeeded:nil];
   if (_articlesDirty || !_articles) {
     [self loadArticles];
     [self updateArticleFeedback];
@@ -1068,7 +1106,11 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   return c;
 }
 - (void)deletePost:(NSString *)noteId done:(void (^)(BOOL))done {
-  [LBMdStore.shared deleteArticle:noteId done:^(NSError *error) {
+  if (LBNavigationDeletionActive(self)) { if (done) done(NO); return; }
+  __weak typeof(self) weakSelf = self;
+  dispatch_block_t finishDeletion = LBBeginNavigationDeletion(self, ^{ [weakSelf updateArticleFeedback]; });
+  [LBMdStore.shared deleteLocalDraft:noteId done:^(NSError *error) {
+    finishDeletion();
     if (error) [self showArticleError:error];
     if (done) done(error == nil);
   }];
@@ -1139,9 +1181,9 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
                                                         preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) { done(NO); }]];
     [a addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+      done(NO);
       [self deletePost:noteId done:^(BOOL ok) {
         [self loadArticles];
-        done(ok);
       }];
     }]];
     [self presentViewController:a animated:YES completion:nil];

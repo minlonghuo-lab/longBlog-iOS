@@ -99,6 +99,7 @@ typedef NS_ENUM(NSInteger, LBAppearanceMode) {
 @property (nonatomic, readonly) NSArray<LBSession *> *sessions;
 @property (nonatomic, readonly, nullable) NSError *lastError;
 @property (nonatomic, readonly, nullable) NSDate *lastSync;
+@property (nonatomic, readonly, getter=isSyncing) BOOL syncing;
 @property (nonatomic, copy, nullable) NSString *activeSession; // no banners for the open chat
 - (void)refresh:(nullable void (^)(BOOL newData))done;
 - (BOOL)isUnread:(LBSession *)s;
@@ -215,6 +216,7 @@ extern NSString *const LBSiteDataDidChange;
 
 @interface LBSiteData : NSObject
 + (instancetype)shared;
+@property (nonatomic, readonly, nullable) NSDictionary *publicArticleStats; // deployed RSS count and latest publication
 @property (nonatomic, readonly, nullable) NSArray<NSDictionary *> *posts;   // newest first
 @property (nonatomic, readonly, nullable) NSArray<NSDictionary *> *memos;   // newest first
 @property (nonatomic, readonly, nullable) NSDictionary *memosVersion;
@@ -225,6 +227,7 @@ extern NSString *const LBSiteDataDidChange;
 @property (nonatomic, readonly) NSDictionary<NSString *, NSError *> *errors;
 - (void)resetConnection;
 - (void)refreshAll:(nullable void (^)(void))done;
+- (void)refreshPublicArticles:(nullable void (^)(void))done;
 - (void)refreshPosts:(nullable void (^)(void))done;
 - (void)refreshMemos:(nullable void (^)(void))done;
 - (void)refreshEnv:(nullable void (^)(void))done;
@@ -272,3 +275,7 @@ void LBPresentSettingsFromBarButton(UIViewController *from, UIBarButtonItem *_Nu
 UIBarButtonItem *LBAccountBarButton(UIViewController *controller);
 
 NS_ASSUME_NONNULL_END
+
+BOOL LBNavigationDeletionActive(UIViewController *controller);
+dispatch_block_t LBBeginNavigationDeletion(UIViewController *controller, dispatch_block_t _Nullable refreshHeader);
+void LBSetNavigationActivitySymbol(UIImageView *icon, NSString *symbol, BOOL rotating, BOOL bounce);

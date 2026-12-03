@@ -1,3 +1,4 @@
+#import "LBTransferProgressView.h"
 #import "LBCardZoom.h"
 #import "LBLayout.h"
 #import "LBAuth.h"
@@ -27,6 +28,7 @@
   NSArray<NSDictionary *> *_lastRenderedRows, *_filteredRows;
   NSString *_filteredQuery, *_filteredTag;
   UILabel *_cacheProgressLabel;
+  LBTransferProgressView *_cacheProgressBar;
   UIView *_cacheProgressHeader;
   BOOL _cacheProgressNeedsLayout;
   BOOL _hasLocalSeed;
@@ -122,6 +124,8 @@
   self.navigationItem.rightBarButtonItems = LBMemosClient.shared.configured ? @[ _composeItem, _filterItem ] : @[ _filterItem ];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed:) name:LBMemosDidChange object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authChanged:) name:LBAuthSessionDidChangeNotification object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resumeInitialMemoPull:)
+      name:LBNetworkConnectionRestored object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cacheChanged:) name:LBMemosCacheDidChange object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outboxChanged:) name:LBMemoOutboxDidChangeNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(outboxProgress:) name:LBMemoOutboxProgressNotification object:nil];
@@ -130,6 +134,39 @@
 }
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  [self layoutCacheProgress];
+}
+- (void)updateCacheProgress {
+  BOOL configured = LBMemosClient.shared.configured;
+  NSDictionary *progress = [LBMemosClient.shared cacheProgress];
+  NSUInteger total = [progress[@"initialTotal"] unsignedIntegerValue];
+  if (configured && total) {
+    if (!_cacheProgressLabel) {
+      _cacheProgressHeader = [UIView new];
+      _cacheProgressLabel = [UILabel new];
+      _cacheProgressLabel.numberOfLines = 0;
+      _cacheProgressLabel.font = [LBTheme textStyle:UIFontTextStyleCaption1];
+      _cacheProgressLabel.adjustsFontForContentSizeCategory = YES;
+      [_cacheProgressLabel registerForTraitChanges:@[ UITraitPreferredContentSizeCategory.class ]
+          withTarget:self action:@selector(cacheProgressTypeSizeChanged)];
+      _cacheProgressLabel.textColor = LBTheme.muted;
+      [_cacheProgressHeader addSubview:_cacheProgressLabel];
+      _cacheProgressBar = [LBTransferProgressView new];
+      [_cacheProgressHeader addSubview:_cacheProgressBar];
+    }
+    NSUInteger complete = [progress[@"initialCompleted"] unsignedIntegerValue];
+    _cacheProgressBar.hidden = NO;
+    [_cacheProgressBar setCompleted:complete total:total];
+    NSString *text = [NSString stringWithFormat:@"首次同步说说 · %lu%%", (unsigned long)(complete * 100 / total)];
+    if ([progress[@"error"] boolValue] || _error) text = [text stringByAppendingString:@" · 已暂停，下拉重试"];
+    if (![_cacheProgressLabel.text isEqualToString:text]) {
+      _cacheProgressLabel.text = text;
+      _cacheProgressNeedsLayout = YES;
+    }
+  } else {
+    _cacheProgressLabel.text = nil;
+    _cacheProgressBar.hidden = YES;
+  }
   [self layoutCacheProgress];
 }
 - (void)cacheProgressTypeSizeChanged {
@@ -147,8 +184,10 @@
   _cacheProgressNeedsLayout = NO;
   CGFloat labelWidth = width - 40;
   CGFloat height = ceil([_cacheProgressLabel sizeThatFits:CGSizeMake(labelWidth, CGFLOAT_MAX)].height);
-  CGRect headerFrame = CGRectMake(0, 0, width, height + 18);
+  CGFloat barSpace = _cacheProgressBar.hidden ? 0 : 10;
+  CGRect headerFrame = CGRectMake(0, 0, width, height + 18 + barSpace);
   _cacheProgressLabel.frame = CGRectMake(20, 5, labelWidth, height);
+  _cacheProgressBar.frame = CGRectMake(20, height + 11, labelWidth, 3);
   if (_table.tableHeaderView != _cacheProgressHeader || !CGSizeEqualToSize(_cacheProgressHeader.frame.size, headerFrame.size)) {
     _cacheProgressHeader.frame = headerFrame;
     _table.tableHeaderView = _cacheProgressHeader;
@@ -217,7 +256,11 @@
   if (_loading || _checkingCloud || !client.configured || client.authenticationRequired || client.busy) return;
   // A cold credential-bound disk cache is read-only, NOT /user/me proof.
   // The lightweight endpoint requires a live user; refresh validates first.
+  NSDictionary *progress = client.cacheProgress;
   if (!client.user) { [self refresh]; return; }
+  if ([progress[@"initialPending"] boolValue] && ![progress[@"running"] boolValue]) {
+    [self refresh]; return;
+  }
   _checkingCloud = YES;
   NSUInteger request = _request, generation = client.generation;
   __weak typeof(self) weakSelf = self;
@@ -262,7 +305,16 @@
   }
   [self render];
 }
-- (void)cacheChanged:(NSNotification *)note { (void)note; if (_visible) [self loadCachedRows]; }
+- (void)resumeInitialMemoPull:(NSNotification *)notification {
+  NSDictionary *progress = LBMemosClient.shared.cacheProgress;
+  if (_visible && !_loading && [progress[@"initialPending"] boolValue] && ![progress[@"running"] boolValue])
+    [self refresh];
+}
+- (void)cacheChanged:(NSNotification *)note {
+  if (!_visible) return;
+  if (_hasLocalSeed) [self updateCacheProgress];
+  else [self loadCachedRows];
+}
 - (void)dealloc { [_syncTimer invalidate]; [_thumbnailQueue cancelAllOperations]; [NSObject cancelPreviousPerformRequestsWithTarget:self]; [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (void)refresh {
   _otherStateCount = nil;
@@ -383,15 +435,16 @@
   if (_query.length || _tag.length) counts = [NSString stringWithFormat:@"%lu 条匹配", (unsigned long)_display.count];
   NSString *status = !configured ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录") : _loading ? @"正在同步说说…" : _error ? @"未联网" : counts;
   if (_display.count && _loading) status = [counts stringByAppendingString:@" · 同步中"];
+  BOOL deleting = LBNavigationDeletionActive(self);
   self.navigationItem.subtitle = nil;
-  _navSubtitleLabel.text = status;
+  _navSubtitleLabel.text = deleting ? @"正在删除中" : status;
   if (!_lastMenuTag || ![_lastMenuTag isEqualToString:_tag ?: @""] || _lastMenuConfigured != configured) {
     _lastMenuTag = [_tag ?: @"" copy];
     _lastMenuConfigured = configured;
     _filterItem.menu = [self filters];
   }
 
-  BOOL busy = configured && _loading;
+  BOOL busy = configured && (_loading || deleting);
   NSString *symbol = busy ? @"arrow.triangle.2.circlepath"
       : (_error && configured ? @"exclamationmark.circle"
       : (!configured ? @"key.horizontal"
@@ -427,36 +480,7 @@
       !configured ? (reauth ? @"当前设备的站长会话已过期或已被撤销，重新验证 GitHub 身份后即可恢复管理说说。" : @"使用 GitHub 统一登录后，即可管理本人公开、登录可见及私密说说与归档。") : _error ? _error.localizedDescription : @"新建默认仅自己可见；归档与永久删除是不同操作。",
       !configured ? @"使用 GitHub 统一登录" : _error ? @"重试" : nil, !configured ? ^{ LBStartUnifiedSignIn(weakSelf); } : _error ? ^{ [weakSelf refresh]; } : nil);
   } else _table.backgroundView = nil;
-  NSDictionary *progress = [LBMemosClient.shared cacheProgress];
-  BOOL caching = [progress[@"running"] boolValue] || [progress[@"failed"] unsignedIntegerValue] > 0 || [progress[@"error"] boolValue];
-  if (configured && caching && _display.count) {
-    if (!_cacheProgressLabel) {
-      _cacheProgressHeader = [UIView new];
-      _cacheProgressLabel = [UILabel new];
-      _cacheProgressLabel.numberOfLines = 0;
-      _cacheProgressLabel.font = [LBTheme textStyle:UIFontTextStyleCaption1];
-      _cacheProgressLabel.adjustsFontForContentSizeCategory = YES;
-      [_cacheProgressLabel registerForTraitChanges:@[ UITraitPreferredContentSizeCategory.class ]
-          withTarget:self action:@selector(cacheProgressTypeSizeChanged)];
-      _cacheProgressLabel.textColor = LBTheme.muted;
-      [_cacheProgressHeader addSubview:_cacheProgressLabel];
-    }
-    NSUInteger complete = [progress[@"completed"] unsignedIntegerValue];
-    NSUInteger total = [progress[@"total"] unsignedIntegerValue];
-    NSUInteger failed = [progress[@"failed"] unsignedIntegerValue];
-    NSString *text = total ? [NSString stringWithFormat:@"附件缓存 %lu/%lu", (unsigned long)complete, (unsigned long)total] : @"附件缓存";
-    if (failed || [progress[@"error"] boolValue]) {
-      text = failed ? [text stringByAppendingFormat:@" · %lu 项未完成，下拉重试", (unsigned long)failed]
-                    : [text stringByAppendingString:@" · 未完成，下拉重试"];
-    } else if (!total) text = [text stringByAppendingString:@" · 准备中"];
-    if (![_cacheProgressLabel.text isEqualToString:text]) {
-      _cacheProgressLabel.text = text;
-      _cacheProgressNeedsLayout = YES;
-    }
-  } else {
-    _cacheProgressLabel.text = nil;
-  }
-  [self layoutCacheProgress];
+  [self updateCacheProgress];
   if (_more || (_loading && !_display.count) || (_error && _display.count)) {
     UIButtonConfiguration *c = [UIButtonConfiguration glassButtonConfiguration]; c.title = _loading ? @"加载中…" : _error ? @"重试 / 刷新" : @"加载更多"; c.showsActivityIndicator = _loading;
     __weak typeof(self) weakSelf = self;
@@ -502,6 +526,22 @@
     return time == NSOrderedSame ? [b[@"id"] compare:a[@"id"]] : time;
   }];
 }
+- (void)deleteMemo:(NSDictionary *)memo permanently:(BOOL)permanent {
+  if (LBNavigationDeletionActive(self)) return;
+  LBMemosClient *client = LBMemosClient.shared;
+  NSUInteger generation = client.generation;
+  __weak typeof(self) weakSelf = self;
+  dispatch_block_t finish = LBBeginNavigationDeletion(self, ^{ [weakSelf render]; });
+  void (^report)(NSError *) = ^(NSError *error) {
+    finish();
+    if (error && client.generation == generation) LBMemosShowError(weakSelf, error);
+  };
+  if ([memo[@"rowStatus"] isEqual:@"ARCHIVED"]) { [client deleteArchived:memo done:report]; return; }
+  [client updateMemo:memo fields:@{@"rowStatus":@"ARCHIVED"} done:^(NSDictionary *row, NSError *error) {
+    if (error || client.generation != generation || !permanent) { report(error); return; }
+    [client deleteArchived:row done:report];
+  }];
+}
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
   if (path.row < (NSInteger)_outboxJobs.count) return nil;
   NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
@@ -513,19 +553,12 @@
     UIAlertController *confirm = [UIAlertController alertControllerWithTitle:archived ? @"永久删除说说？" : @"将说说移至归档？" message:archived ? @"正文无法恢复。不会自动删除可能被其他说说引用的附件文件。" : @"删除先移至归档，可恢复；在归档中可再次确认永久删除。" preferredStyle:UIAlertControllerStyleAlert];
     [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { finish(NO); }]];
     [confirm addAction:[UIAlertAction actionWithTitle:archived ? @"永久删除" : @"移至归档" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-      if (archived) [LBMemosClient.shared deleteArchived:memo done:^(NSError *error) { finish(error == nil); if (error) LBMemosShowError(self, error); }];
-      else [LBMemosClient.shared updateMemo:memo fields:@{@"rowStatus":@"ARCHIVED"} done:^(NSDictionary *row, NSError *error) { finish(error == nil); if (error) LBMemosShowError(self, error); }];
+      finish(NO);
+      [self deleteMemo:memo permanently:archived];
     }]];
     if (!archived) [confirm addAction:[UIAlertAction actionWithTitle:@"永久删除（不可恢复）" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-      NSUInteger generation = LBMemosClient.shared.generation;
-      [LBMemosClient.shared updateMemo:memo fields:@{@"rowStatus":@"ARCHIVED"} done:^(NSDictionary *row, NSError *error) {
-        if (error || generation != LBMemosClient.shared.generation) { finish(NO); if (error) LBMemosShowError(self, error); return; }
-        // Legacy server requires archived state first; one preflighted DELETE,
-        // never retry or delete a record that has been restored elsewhere.
-        [LBMemosClient.shared deleteArchived:row done:^(NSError *deletionError) {
-          finish(deletionError == nil); if (deletionError) LBMemosShowError(self, deletionError);
-        }];
-      }];
+      finish(NO);
+      [self deleteMemo:memo permanently:YES];
     }]];
     [self presentViewController:confirm animated:YES completion:nil];
   }];
@@ -584,14 +617,7 @@
       [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
       [confirm addAction:[UIAlertAction actionWithTitle:@"永久删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
         if (generation != LBMemosClient.shared.generation) return;
-        if (archived) {
-          [LBMemosClient.shared deleteArchived:memo done:^(NSError *error) { if (error) LBMemosShowError(self, error); }];
-        } else {
-          [LBMemosClient.shared updateMemo:memo fields:@{@"rowStatus":@"ARCHIVED"} done:^(NSDictionary *row, NSError *error) {
-            if (error || generation != LBMemosClient.shared.generation) { if (error) LBMemosShowError(self, error); return; }
-            [LBMemosClient.shared deleteArchived:row done:^(NSError *deletionError) { if (deletionError) LBMemosShowError(self, deletionError); }];
-          }];
-        }
+        [self deleteMemo:memo permanently:YES];
       }]];
       [self presentViewController:confirm animated:YES completion:nil];
     }];

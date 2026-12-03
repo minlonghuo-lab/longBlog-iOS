@@ -1,3 +1,4 @@
+#import <objc/runtime.h>
 #import "LBNavigationController.h"
 #import "LB.h"
 
@@ -189,3 +190,45 @@
   }
 }
 @end
+
+@interface LBLeftBackGesture : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, copy) BOOL (^canReturn)(void);
+@property (nonatomic, copy) dispatch_block_t returnAction;
+@end
+
+@implementation LBLeftBackGesture
+- (BOOL)gestureRecognizerShouldBegin:(UIPanGestureRecognizer *)gesture {
+  CGPoint velocity = [gesture velocityInView:gesture.view];
+  return self.canReturn() && velocity.x < -40 && -velocity.x > 1.4 * fabs(velocity.y);
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+  // On the right edge, a deliberate inward swipe still works when an editor
+  // covers the page. Elsewhere leave text selection and controls to UIKit.
+  if ([touch locationInView:gesture.view].x >= CGRectGetWidth(gesture.view.bounds) - 24) return YES;
+  for (UIView *view = touch.view; view && view != gesture.view; view = view.superview)
+    if ([view isKindOfClass:UIControl.class] || [view conformsToProtocol:@protocol(UITextInput)]) return NO;
+  return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+  UIScrollView *scroll = [other.view isKindOfClass:UIScrollView.class] ? (id)other.view : nil;
+  return scroll && other == scroll.panGestureRecognizer;
+}
+- (void)handlePan:(UIPanGestureRecognizer *)gesture {
+  if (gesture.state != UIGestureRecognizerStateEnded || !self.canReturn()) return;
+  CGPoint distance = [gesture translationInView:gesture.view];
+  CGPoint velocity = [gesture velocityInView:gesture.view];
+  if ((distance.x <= -54 || (distance.x <= -24 && velocity.x < -550)) &&
+      -distance.x > 1.25 * fabs(distance.y)) self.returnAction();
+}
+@end
+
+void LBInstallLeftSwipeBack(UIView *view, BOOL (^canReturn)(void), dispatch_block_t returnAction) {
+  LBLeftBackGesture *handler = [LBLeftBackGesture new];
+  handler.canReturn = canReturn;
+  handler.returnAction = returnAction;
+  UIPanGestureRecognizer *gesture = [[UIPanGestureRecognizer alloc] initWithTarget:handler action:@selector(handlePan:)];
+  gesture.maximumNumberOfTouches = 1;
+  gesture.delegate = handler;
+  objc_setAssociatedObject(gesture, @selector(handlePan:), handler, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  [view addGestureRecognizer:gesture];
+}

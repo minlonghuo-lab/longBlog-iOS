@@ -1,4 +1,5 @@
 #import "LB.h"
+#import "LBInboxCache.h"
 #import "LBAuth.h"
 #import <Security/Security.h>
 
@@ -200,6 +201,7 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
     if (next == NSNull.null) next = nil;
     if (next && (![next isKindOfClass:NSString.class] || [next length] == 0 || [next length] > 2048 || [next isEqual:cursor]
                  || !out.count)) return done(nil, nil, LBErr(500, @"归档游标异常"));
+    if (!cursor.length) [LBInboxCache.shared warmSessions:out];
     done(out, next, nil);
   }];
 }
@@ -208,6 +210,8 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
   [self call:@"POST" path:@"/owner/archive-delete" query:nil body:@{ @"sessionId" : sid } done:^(NSDictionary *json, NSError *error) {
     if (error) return done(error);
     if (![json[@"success"] isEqual:@YES] || ![json[@"sessionId"] isEqual:sid]) return done(LBErr(500, @"删除结果无法确认，请刷新归档列表核对"));
+    [LBInboxCache.shared forgetSession:sid archived:YES];
+    [LBInboxCache.shared forgetSession:sid archived:NO];
     done(nil);
   }];
 }
@@ -267,6 +271,7 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
     if (e) return done(nil, e);
     LBMessage *m = [LBMessage fromJSON:j[@"message"]];
     BOOL valid = m && [m.mid isEqualToString:mid] && [m.sender isEqualToString:@"author"] && [m.text isEqualToString:text];
+    if (valid) [LBInboxCache.shared recordConfirmedReply:m forSession:sid];
     done(valid ? m : nil, valid ? nil : LBErr(500, @"回复结果无法确认，请下拉刷新"));
   }];
 }

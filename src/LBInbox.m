@@ -148,8 +148,6 @@
   UIView *_empty;
   UILabel *_emptyTitle, *_emptyBody;
   UIButton *_emptyButton;
-  UIVisualEffectView *_statusPill;
-  UILabel *_statusLabel;
   NSString *_pendingOpen;
   NSArray<LBSession *> *_displaySessions;
   NSString *_rowsSignature;
@@ -158,6 +156,8 @@
   UILabel *_navTitleLabel;
   UIStackView *_navSubtitleStack;
   UIImageView *_navSyncIcon;
+  NSString *_navSyncSymbol;
+  BOOL _navUsesReducedMotion;
   UILabel *_navSubtitleLabel;
   UIBarButtonItem *_gearItem, *_archiveItem;
 }
@@ -189,6 +189,11 @@
   _navSubtitleStack.axis = UILayoutConstraintAxisHorizontal;
   _navSubtitleStack.spacing = 4;
   _navSubtitleStack.alignment = UIStackViewAlignmentCenter;
+  _navSubtitleStack.userInteractionEnabled = YES;
+  [_navSubtitleStack addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(pull:)]];
+  _navSubtitleStack.isAccessibilityElement = YES;
+  _navSubtitleStack.accessibilityCustomActions = @[[[UIAccessibilityCustomAction alloc]
+      initWithName:@"立即同步留言" target:self selector:@selector(accessibilitySyncInbox:)]];
 
   UIStackView *navStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _navTitleLabel, _navSubtitleStack ]];
   navStack.axis = UILayoutConstraintAxisVertical;
@@ -212,7 +217,7 @@
   _table.delegate = self;
   _table.rowHeight = UITableViewAutomaticDimension;
   _table.estimatedRowHeight = 120;
-  _table.contentInset = UIEdgeInsetsMake(8, 0, 76, 0);
+  _table.contentInset = UIEdgeInsetsMake(8, 0, 12, 0);
   [_table registerClass:LBSessionCell.class forCellReuseIdentifier:@"s"];
   UIRefreshControl *rc = [UIRefreshControl new];
   [rc addTarget:self action:@selector(pull:) forControlEvents:UIControlEventValueChanged];
@@ -227,7 +232,7 @@
   self.navigationItem.rightBarButtonItems = [LBAPI.shared configured] ? @[ _gearItem, _archiveItem ] : @[ _gearItem ];
 
   [self buildEmptyState];
-  [self buildStatusPill];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:LBSyncDidChange object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authDidChange) name:LBAuthSessionDidChangeNotification object:nil];
   [self reload];
@@ -323,31 +328,10 @@
     [st.leadingAnchor constraintEqualToAnchor:_empty.leadingAnchor], [st.trailingAnchor constraintEqualToAnchor:_empty.trailingAnchor],
   ]];
 }
-- (void)buildStatusPill {
-  _statusPill = [LBTheme glassWithTint:nil interactive:YES];
-  _statusPill.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
-  _statusPill.isAccessibilityElement = YES;
-  _statusPill.accessibilityTraits = UIAccessibilityTraitButton;
-  _statusPill.accessibilityHint = @"轻点立即同步留言";
-  [self.view addSubview:_statusPill];
-  _statusLabel = [UILabel new];
-  _statusLabel.font = [LBTheme rounded:13 weight:UIFontWeightSemibold];
-  _statusLabel.textColor = LBTheme.ink;
-  _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
-  _statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-  [_statusPill.contentView addSubview:_statusLabel];
-  UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(pull:)];
-  [_statusPill addGestureRecognizer:tap];
-  [NSLayoutConstraint activateConstraints:@[
-    [_statusPill.centerXAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerXAnchor],
-    [_statusPill.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12],
-    [_statusPill.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12],
-    [_statusPill.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-10],
-    [_statusPill.heightAnchor constraintEqualToConstant:44],
-    [_statusLabel.leadingAnchor constraintEqualToAnchor:_statusPill.contentView.leadingAnchor constant:18],
-    [_statusLabel.trailingAnchor constraintEqualToAnchor:_statusPill.contentView.trailingAnchor constant:-18],
-    [_statusLabel.centerYAnchor constraintEqualToAnchor:_statusPill.contentView.centerYAnchor],
-  ]];
+- (BOOL)accessibilitySyncInbox:(UIAccessibilityCustomAction *)action {
+  if (![LBAPI.shared configured]) return NO;
+  [self pull:nil];
+  return YES;
 }
 
 - (void)pull:(id)sender {
@@ -374,12 +358,26 @@
       ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录")
       : unread ? [NSString stringWithFormat:@"%ld 个会话有新消息", (long)unread]
       : [NSString stringWithFormat:@"%lu 个进行中的会话", (unsigned long)s.sessions.count];
+  NSString *symbol = !configured ? @"bubble.left.and.text.bubble.right" : (s.isSyncing ? @"arrow.triangle.2.circlepath" :
+      (s.lastError ? @"exclamationmark.circle" : (s.lastSync ? @"checkmark.circle" : @"clock")));
+  NSString *status = !configured ? nil : (s.isSyncing ? @"正在同步" :
+      (s.lastError ? @"同步失败" : (s.lastSync ? @"已同步" : @"等待同步")));
   self.navigationItem.subtitle = nil;
-  _navSubtitleLabel.text = subtitle;
-  _navSyncIcon.tintColor = !configured ? LBTheme.muted : (unread ? UIColor.systemOrangeColor : [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0]);
+  _navSubtitleLabel.text = status ? [NSString stringWithFormat:@"%@ · %@", subtitle, status] : subtitle;
+  _navSubtitleStack.accessibilityLabel = _navSubtitleLabel.text;
+  _navSubtitleStack.accessibilityTraits = configured ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText;
+  _navSubtitleStack.accessibilityHint = configured ? @"轻点立即同步留言" : nil;
+  _navSyncIcon.tintColor = !configured ? LBTheme.muted :
+      (s.isSyncing ? LBTheme.accent : (s.lastError ? UIColor.systemRedColor : (unread ? UIColor.systemOrangeColor : UIColor.systemGreenColor)));
+  BOOL reducing = UIAccessibilityIsReduceMotionEnabled();
+  if (![_navSyncSymbol isEqual:symbol] || reducing != _navUsesReducedMotion) {
+    BOOL completed = s.lastSync && [_navSyncSymbol isEqual:@"arrow.triangle.2.circlepath"] && !s.isSyncing && !s.lastError;
+    _navSyncSymbol = symbol;
+    _navUsesReducedMotion = reducing;
+    LBSetNavigationActivitySymbol(_navSyncIcon, symbol, s.isSyncing, completed);
+  }
   _empty.hidden = configured && s.sessions.count > 0;
   _emptyButton.hidden = configured;
-  _statusPill.hidden = !configured;
   if (!configured) {
     _emptyTitle.text = LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"还没登录站长账号";
     _emptyBody.text = LBAuthSession.shared.reauthenticationRequired
@@ -392,14 +390,6 @@
     _emptyTitle.text = @"终端很安静";
     _emptyBody.text = @"访客在 huowenlong.com 输入 chat 留言后，会第一时间出现在这里 ✨";
   }
-  NSString *status;
-  if (!configured) status = @"⌁ 未连接";
-  else if (s.lastError) status = [@"⚠︎ " stringByAppendingString:s.lastError.localizedDescription];
-  else if (s.lastSync) status = [NSString stringWithFormat:@"● 已同步 · %@", LBRelativeTime((long long)(s.lastSync.timeIntervalSince1970 * 1000))];
-  else status = @"○ 同步中…";
-  _statusLabel.text = status;
-  _statusLabel.textColor = s.lastError ? UIColor.systemRedColor : LBTheme.ink;
-  _statusPill.accessibilityLabel = status;
   if (_swipeActive) return;
   NSMutableArray *parts = [NSMutableArray array];
   if (configured) {
@@ -486,10 +476,6 @@
     }
     [actions addObject:[UIAction actionWithTitle:@"进入会话" image:[UIImage systemImageNamed:@"bubble.left.and.text.bubble.right"] identifier:nil handler:^(UIAction *a) {
       [self openVisibleConversation:s];
-    }]];
-    [actions addObject:[UIAction actionWithTitle:@"拷贝会话编号" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
-      UIPasteboard.generalPasteboard.string = s.shortId;
-      [[UISelectionFeedbackGenerator new] selectionChanged];
     }]];
     return [UIMenu menuWithChildren:actions];
   }];

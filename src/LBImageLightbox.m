@@ -1,3 +1,4 @@
+#import <Photos/Photos.h>
 #import "LBImageLightbox.h"
 #import <objc/runtime.h>
 
@@ -362,4 +363,61 @@ void LBInstallImageLightbox(UIViewController *presented, LBLightboxAnchorProvide
   presented.modalPresentationStyle = UIModalPresentationCustom;
   presented.transitioningDelegate = lightbox;
   objc_setAssociatedObject(presented, &lightboxKey, lightbox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LBImageActionStatus(UIViewController *host, NSString *message) {
+  if (!host.viewIfLoaded.window || host.presentedViewController) return;
+  UIAlertController *alert = [UIAlertController alertControllerWithTitle:message message:nil preferredStyle:UIAlertControllerStyleAlert];
+  [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+  [host presentViewController:alert animated:YES completion:nil];
+}
+
+UIMenu *LBImageActions(UIViewController *host, UIBarButtonItem *barItem, UIView *sourceView,
+    void (^load)(void (^ready)(UIImage *, NSURL *))) {
+  __weak UIViewController *weakHost = host;
+  __weak UIBarButtonItem *weakItem = barItem;
+  __weak UIView *weakView = sourceView;
+  UIAction *save = [UIAction actionWithTitle:@"保存图片" image:[UIImage systemImageNamed:@"square.and.arrow.down"] identifier:nil handler:^(UIAction *action) {
+    load(^(UIImage *image, NSURL *file) {
+      if (!image || !weakHost.viewIfLoaded.window) { LBImageActionStatus(weakHost, @"图片尚未加载完成"); return; }
+      [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus status) {
+        if (status != PHAuthorizationStatusAuthorized && status != PHAuthorizationStatusLimited) {
+          dispatch_async(dispatch_get_main_queue(), ^{ LBImageActionStatus(weakHost, @"请在系统设置中允许添加照片"); });
+          return;
+        }
+        [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+          if (file.isFileURL) {
+            PHAssetCreationRequest *request = [PHAssetCreationRequest creationRequestForAsset];
+            [request addResourceWithType:PHAssetResourceTypePhoto fileURL:file options:nil];
+          } else [PHAssetChangeRequest creationRequestForAssetFromImage:image];
+        } completionHandler:^(BOOL success, NSError *error) {
+          dispatch_async(dispatch_get_main_queue(), ^{ LBImageActionStatus(weakHost, success ? @"已保存到照片" : @"无法保存图片"); });
+        }];
+      }];
+    });
+  }];
+  UIAction *share = [UIAction actionWithTitle:@"发送图片" image:[UIImage systemImageNamed:@"square.and.arrow.up"] identifier:nil handler:^(UIAction *action) {
+    load(^(UIImage *image, NSURL *file) {
+      UIViewController *host = weakHost;
+      if (!host.viewIfLoaded.window || host.presentedViewController) return;
+      if (!image) { LBImageActionStatus(host, @"图片尚未加载完成"); return; }
+      UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[file ?: (id)image] applicationActivities:nil];
+      if (weakItem) sheet.popoverPresentationController.barButtonItem = weakItem;
+      else {
+        UIView *anchor = weakView ?: host.view;
+        sheet.popoverPresentationController.sourceView = anchor;
+        sheet.popoverPresentationController.sourceRect = anchor.bounds;
+      }
+      [host presentViewController:sheet animated:YES completion:nil];
+    });
+  }];
+  UIAction *copy = [UIAction actionWithTitle:@"复制图片" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *action) {
+    load(^(UIImage *image, NSURL *file) {
+      if (!weakHost.viewIfLoaded.window) return;
+      if (!image) { LBImageActionStatus(weakHost, @"图片尚未加载完成"); return; }
+      UIPasteboard.generalPasteboard.image = image;
+      [[UISelectionFeedbackGenerator new] selectionChanged];
+    });
+  }];
+  return [UIMenu menuWithChildren:@[save, share, copy]];
 }

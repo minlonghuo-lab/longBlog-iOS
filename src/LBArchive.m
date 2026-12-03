@@ -191,15 +191,11 @@
       if (self->_connectionRevision != LBAPI.shared.connectionRevision) { [self reloadArchive]; return; }
       [self.navigationController pushViewController:[[LBChatViewController alloc] initWithSession:session] animated:YES];
     }];
-    UIAction *copy = [UIAction actionWithTitle:@"拷贝会话编号" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
-      UIPasteboard.generalPasteboard.string = session.shortId;
-      [[UISelectionFeedbackGenerator new] selectionChanged];
-    }];
     UIAction *del = [UIAction actionWithTitle:@"删除归档…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
       [self confirmDeleteArchivedSession:session];
     }];
     del.attributes = UIMenuElementAttributesDestructive;
-    UIMenu *primary = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ open, copy ]];
+    UIMenu *primary = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ open ]];
     UIMenu *danger = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ del ]];
     return [UIMenu menuWithChildren:@[ primary, danger ]];
   }];

@@ -116,7 +116,24 @@ static NSString *LBDiagramCheckedURL(NSString *url, CGSize *size) {
   UIButton *fit = [UIButton buttonWithType:UIButtonTypeSystem]; [fit setTitle:@"适合屏幕" forState:UIControlStateNormal];
   fit.tintColor = LBTheme.accent; fit.accessibilityLabel = @"还原图表，适合屏幕";
   [fit addTarget:self action:@selector(resetZoom) forControlEvents:UIControlEventTouchUpInside];
-  UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[title, fit, close]];
+  UIButton *more = [UIButton buttonWithType:UIButtonTypeSystem];
+  [more setImage:[UIImage systemImageNamed:@"ellipsis.circle"] forState:UIControlStateNormal];
+  more.accessibilityLabel = @"图片操作";
+  more.showsMenuAsPrimaryAction = YES;
+  __weak typeof(self) weakSelf = self;
+  more.menu = LBImageActions(self, nil, more, ^(void (^ready)(UIImage *, NSURL *)) {
+    typeof(self) self = weakSelf;
+    if (!self || self->_image.isLoading || (self->_memoGeneration &&
+        self->_memoGeneration.unsignedIntegerValue != LBMemosClient.shared.generation)) { ready(nil, nil); return; }
+    [self->_image takeSnapshotWithConfiguration:nil completionHandler:^(UIImage *image, NSError *error) {
+      typeof(self) current = weakSelf;
+      if (current && (!current->_memoGeneration || current->_memoGeneration.unsignedIntegerValue == LBMemosClient.shared.generation))
+        ready(error ? nil : image, nil);
+    }];
+  });
+  [more.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+  [more.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+  UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[title, fit, close, more]];
   _controls = bar;
   bar.spacing = 8; bar.alignment = UIStackViewAlignmentCenter;
   _scroll = [UIScrollView new]; _scroll.delegate = self; _scroll.minimumZoomScale = 1; _scroll.maximumZoomScale = 5;

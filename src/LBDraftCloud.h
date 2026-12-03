@@ -12,6 +12,8 @@ NSString *LBDraftCloudFilesDigest(NSDictionary<NSString *, NSData *> *files);
 @property (class, nonatomic, readonly) LBDraftCloud *shared;
 @property (nonatomic) BOOL enabled;
 @property (nonatomic, readonly) BOOL syncing;
+@property (nonatomic, readonly) NSUInteger inspectedDrafts;
+@property (nonatomic, readonly) NSUInteger totalDrafts;
 @property (nonatomic, readonly, nullable) NSString *folderName;
 @property (nonatomic, readonly) NSString *statusTitle;
 @property (nonatomic, readonly) NSString *statusDetail;

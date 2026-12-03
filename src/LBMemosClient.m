@@ -170,6 +170,7 @@ static void LBProtect(NSURL *url) {
 @property NSMutableSet<NSString *> *cacheCompleted;
 @property BOOL cacheLoaded;
 - (void)cacheLoadBoundIdentity;
+@property (nonatomic) BOOL initialMemosReconciled;
 - (void)cacheIndexResources;
 - (void)cacheNotify;
 - (void)cachePump;
@@ -214,7 +215,7 @@ static void LBProtect(NSURL *url) {
   [self.cacheDownloads removeAllObjects]; self.cacheActive = 0;
   for (LBMemosCachedDownload *job in cacheJobs) for (void (^callback)(NSURL *, NSError *) in job.callbacks) dispatch_async(dispatch_get_main_queue(), ^{ callback(nil, LBStale()); });
   [self.diskCache invalidate];
-  self.diskCache = nil; self.cachePrefetching = NO; self.cacheError = nil; self.cacheLoaded = NO; self.cacheBindingLoading = NO; self.cacheBindingAttempted = NO; self.cacheReconciling = NO; [self.cacheCompleted removeAllObjects];
+  self.diskCache = nil; self.initialMemosReconciled = NO; self.cachePrefetching = NO; self.cacheError = nil; self.cacheLoaded = NO; self.cacheBindingLoading = NO; self.cacheBindingAttempted = NO; self.cacheReconciling = NO; [self.cacheCompleted removeAllObjects];
   [self.cacheResources removeAllObjects]; [self.cacheFailures removeAllObjects]; [self.cacheVerifiedStates removeAllObjects];
   [self cacheNotify];
   [self.session invalidateAndCancel]; self.session = nil;
@@ -448,7 +449,7 @@ static void LBProtect(NSURL *url) {
       [rows addObject:memo]; [ids addObject:memo[@"id"]];
     }
     if (!e && !text.length && !tag.length) {
-      if (self.cacheProofEpoch != self.epoch) { [self.cacheVerifiedStates removeAllObjects]; self.cacheProofEpoch = self.epoch; }
+      if (self.cacheProofEpoch != self.epoch) { [self.cacheVerifiedStates removeAllObjects]; self.cacheProofEpoch = self.epoch; self.initialMemosReconciled = NO; }
       self.cacheVerifiedStates[state] = [rows copy];
       LBMemosDiskCache *cache = self.diskCache;
       [cache replaceState:state rows:rows done:^(NSError *cacheError) {
@@ -801,6 +802,16 @@ static void LBProtect(NSURL *url) {
 }
 - (void)cacheNotify {
   NSAssert(NSThread.isMainThread, @"Main queue confinement");
+  if (self.initialMemosReconciled && !self.cacheError && !self.cacheFailures.count &&
+      !self.cacheDownloads.count && self.cacheCompleted.count == self.cacheResources.count) {
+    self.initialMemosReconciled = NO;
+    LBMemosDiskCache *cache = self.diskCache;
+    [cache markInitialPullComplete:^(NSError *error) {
+      if (cache != self.diskCache) return;
+      if (error) self.cacheError = error;
+      [self cacheNotify];
+    }];
+  }
   [NSNotificationCenter.defaultCenter postNotificationName:LBMemosCacheDidChange object:self userInfo:[self cacheProgress]];
 }
 - (NSArray<NSDictionary *> *)cachedState:(NSString *)state {
@@ -824,6 +835,12 @@ static void LBProtect(NSURL *url) {
     // transfer notification. Sets are reconciled once per full snapshot.
     NSMutableDictionary *progress = [@{@"total":@(self.cacheResources.count), @"completed":@(self.cacheCompleted.count), @"failed":@(self.cacheFailures.count), @"running":@(self.cacheDownloads.count > 0 || self.cacheBindingLoading || (self.diskCache && !self.cacheLoaded) || self.cacheReconciling)} mutableCopy];
     if (self.cacheError) { progress[@"message"] = self.cacheError.localizedDescription; progress[@"error"] = @YES; }
+    BOOL initial = self.configured && self.cacheLoaded && self.diskCache && !self.diskCache.initialPullComplete;
+    progress[@"initialPending"] = @(initial);
+    if (initial && self.diskCache.snapshots[@"NORMAL"] && self.diskCache.snapshots[@"ARCHIVED"]) {
+      progress[@"initialTotal"] = @(self.cacheResources.count + 3);
+      progress[@"initialCompleted"] = @(self.cacheCompleted.count + 2);
+    }
     return progress;
   });
 }
@@ -858,7 +875,7 @@ static void LBProtect(NSURL *url) {
     self.cacheReconciling = NO;
     if (epoch != self.epoch) { self.cacheError = LBStale(); [self cacheNotify]; return; }
     self.cacheError = error;
-    if (!error) [self prefetchAllResources]; else { [self cacheNotify]; [self cachePump]; }
+    if (!error) { self.initialMemosReconciled = !cache.initialPullComplete; [self prefetchAllResources]; } else { [self cacheNotify]; [self cachePump]; }
   }];
   [self cacheNotify];
 }

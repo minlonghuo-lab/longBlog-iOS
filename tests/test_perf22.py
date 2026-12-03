@@ -56,9 +56,10 @@ class Perf22Contracts(unittest.TestCase):
         for guard_text in ['!_visible', '_searchDismissing', '_table.dragging', '_table.decelerating']:
             self.assertLess(render.index(guard_text), render.index(guard))
         # Progress changes still update status/footer even when filtering is skipped.
-        self.assertGreater(render.index('cacheProgress'), render.index('_filteredTag = [_tag copy]'))
+        self.assertGreater(render.index('[self updateCacheProgress]'), render.index('_filteredTag = [_tag copy]'))
         self.assertIn('[_lastRenderedRows isEqual:_display]', render)
-        self.assertIn('[self loadCachedRows]', method(src, 'cacheChanged'))
+        self.assertIn('if (_hasLocalSeed) [self updateCacheProgress]', method(src, 'cacheChanged'))
+        self.assertIn('else [self loadCachedRows]', method(src, 'cacheChanged'))
 
     def test_snapshot_replacement_and_privacy_reset_invalidate_filter(self):
         src = SOURCES['LBMemosTimeline.m']
@@ -84,18 +85,22 @@ class Perf22Contracts(unittest.TestCase):
         self.assertIn('allState:other text:@"" tag:@""', method(src, 'fetch'))
 
     def test_progress_header_is_reused_without_unconditional_layout(self):
-        render = method(SOURCES['LBMemosTimeline.m'], 'render')
-        progress = braced(render, render.index('if (configured && caching && _display.count)'))
+        src = SOURCES['LBMemosTimeline.m']
+        render = method(src, 'render')
+        update = method(src, 'updateCacheProgress')
+        progress = braced(update, update.index('if (configured && total)'))
         lazy = braced(progress, progress.index('if (!_cacheProgressLabel)'))
         self.assertEqual(progress.count('[UILabel new]'), 1)
         self.assertIn('_cacheProgressLabel = [UILabel new]', lazy)
+        self.assertIn('_cacheProgressBar = [LBTransferProgressView new]', lazy)
         self.assertIn('if (![_cacheProgressLabel.text isEqualToString:text])', progress)
         layout = method(SOURCES['LBMemosTimeline.m'], 'layoutCacheProgress')
         self.assertIn('_table.tableHeaderView = _cacheProgressHeader', layout)
         self.assertIn('!_cacheProgressNeedsLayout', layout)
-        for text in ['progress[@"completed"]', 'progress[@"total"]', 'progress[@"failed"]',
+        for text in ['progress[@"initialCompleted"]', '%lu%%',
                      'progress[@"error"]', '下拉重试']:
             self.assertIn(text, progress)
+        self.assertIn('progress[@"initialTotal"]', update)
         # The unchanged fallback must retain the real retry/load handler.
         for text in ['if (self->_error) [self refresh]; else [self fetch:YES]',
                      'b.enabled = !_loading', 'else _table.tableFooterView = nil']:

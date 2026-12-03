@@ -1,3 +1,5 @@
+#import "LBLayout.h"
+#import "LBTransferProgressView.h"
 #import "LBDraftCloud.h"
 #import "LB.h"
 #import "LBAuth.h"
@@ -15,6 +17,7 @@ typedef NS_ENUM(NSInteger, LBSettingsPage) {
   LBSettingsPageMonitoring,
   LBSettingsPageGateway,
   LBSettingsPageConnections,
+  LBSettingsPageAbout,
 };
 
 @interface LBSettingsDetailViewController : UIViewController <UITextFieldDelegate, UIDocumentPickerDelegate>
@@ -64,13 +67,6 @@ void LBPresentSettingsFromBarButton(UIViewController *from, UIBarButtonItem *sou
   }
   if (UIAccessibilityIsReduceMotionEnabled()) {
     navigation.preferredTransition = [UIViewControllerTransition crossDissolveTransition];
-  } else if (settings.sourceBarButtonItem) {
-    __weak LBSettingsViewController *weakSettings = settings;
-    navigation.preferredTransition = [UIViewControllerTransition zoomWithOptions:nil
-        sourceBarButtonItemProvider:^UIBarButtonItem *(UIZoomTransitionSourceViewProviderContext *context) {
-      LBSettingsViewController *current = weakSettings;
-      return LBVisibleSettingsAnchor(current.sourceController, current.sourceBarButtonItem);
-    }];
   }
   [top presentViewController:navigation animated:YES completion:^{
     if (UIAccessibilityIsVoiceOverRunning() && navigation.presentingViewController && !navigation.isBeingDismissed) {
@@ -372,6 +368,10 @@ static NSString *LBSettingsTrim(NSString *text) {
   }
 
   __weak typeof(self) weakSelf = self;
+  UIView *about = LBSettingsGroup(nil, @[
+    LBSettingsRow(@"关于 longBlog", nil, @"info.circle", LBTheme.accent, YES,
+      ^{ [weakSelf openPage:LBSettingsPageAbout]; }),
+  ]);
   if (!LBSettingsOwnerActive()) {
     if (![LBAuthSession.shared.gatewayOrigin isEqualToString:LBDefaultOwnerGatewayOrigin]) {
       [_content addArrangedSubview:LBSettingsGroup(nil, @[
@@ -379,6 +379,7 @@ static NSString *LBSettingsTrim(NSString *text) {
           ^{ [weakSelf openPage:LBSettingsPageGateway]; }),
       ])];
     }
+    [_content addArrangedSubview:about];
     return;
   }
 
@@ -404,13 +405,14 @@ static NSString *LBSettingsTrim(NSString *text) {
     LBSettingsRow(@"管理网关", nil, @"network", LBTheme.accent, YES,
       ^{ [weakSelf openPage:LBSettingsPageGateway]; }),
   ])];
+  [_content addArrangedSubview:about];
   UIButton *signOut = LBSettingsRow(@"退出本机", nil, @"rectangle.portrait.and.arrow.right",
       UIColor.systemRedColor, NO, ^{ [weakSelf signOutPressed]; });
   [_content addArrangedSubview:LBSettingsGroup(nil, @[ signOut ])];
 }
 
 - (void)openPage:(LBSettingsPage)page {
-  if (!LBSettingsOwnerActive() && page != LBSettingsPageGateway) return;
+  if (!LBSettingsOwnerActive() && page != LBSettingsPageGateway && page != LBSettingsPageAbout) return;
   [self.navigationController pushViewController:[[LBSettingsDetailViewController alloc] initWithPage:page] animated:YES];
 }
 
@@ -476,6 +478,7 @@ static NSString *LBSettingsTrim(NSString *text) {
   UITextField *_site, *_hosts, *_gateway, *_aiBase, *_aiModel, *_aiKey;
   UIButton *_action;
   UILabel *_cloudTitle, *_cloudDetail, *_cloudDate, *_cloudFolder;
+  LBTransferProgressView *_cloudProgress;
   UIButton *_cloudFolderButton;
   UISwitch *_cloudSwitch;
   NSUInteger _requestGeneration;
@@ -498,7 +501,48 @@ static NSString *LBSettingsTrim(NSString *text) {
   _feedback.accessibilityTraits |= UIAccessibilityTraitUpdatesFrequently;
   __weak typeof(self) weakSelf = self;
 
+  LBInstallLeftSwipeBack(self.view, ^BOOL{
+    typeof(self) self = weakSelf;
+    UINavigationController *navigation = self.navigationController;
+    return self && navigation.topViewController == self && navigation.viewControllers.count > 1 &&
+        !navigation.transitionCoordinator && !navigation.presentedViewController && !self.presentedViewController;
+  }, ^{
+    typeof(self) self = weakSelf;
+    if (self && self->_dirty) [self backPressed];
+    else [self.navigationController popViewControllerAnimated:LBShouldAnimate(YES)];
+  });
+
   switch (_page) {
+    case LBSettingsPageAbout: {
+      self.title = @"关于";
+      NSBundle *bundle = NSBundle.mainBundle;
+      UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon1024"]];
+      icon.translatesAutoresizingMaskIntoConstraints = NO;
+      icon.contentMode = UIViewContentModeScaleAspectFit;
+      icon.layer.cornerRadius = 20; icon.layer.cornerCurve = kCACornerCurveContinuous; icon.clipsToBounds = YES;
+      [icon.widthAnchor constraintEqualToConstant:86].active = YES;
+      [icon.heightAnchor constraintEqualToConstant:86].active = YES;
+      NSString *version = [NSString stringWithFormat:@"版本 %@ (%@)", [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"—",
+                           [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"—"];
+      UILabel *name = LBSettingsLabel(@"longBlog", [LBTheme rounded:26 weight:UIFontWeightBold], LBTheme.ink);
+      UILabel *metadata = LBSettingsLabel(version, [LBTheme rounded:15 weight:UIFontWeightRegular], LBTheme.muted);
+      UILabel *description = LBSettingsLabel(@"管理文章、说说与终端留言。", [LBTheme rounded:16 weight:UIFontWeightRegular], LBTheme.muted);
+      description.textAlignment = NSTextAlignmentCenter;
+      UIStackView *hero = LBSettingsStack(@[icon, name, metadata, description], 10);
+      hero.alignment = UIStackViewAlignmentCenter;
+      hero.layoutMargins = UIEdgeInsetsMake(32, 10, 28, 10); hero.layoutMarginsRelativeArrangement = YES;
+      [_content addArrangedSubview:hero];
+      NSString *repository = @"https://github.com/minlonghuo-lab/longBlog-iOS";
+      [_content addArrangedSubview:LBSettingsGroup(@"链接", @[
+        LBSettingsRow(@"GitHub 仓库", nil, @"link", LBTheme.accent, YES, ^{
+          [UIApplication.sharedApplication openURL:[NSURL URLWithString:repository] options:@{} completionHandler:nil];
+        }),
+        LBSettingsRow(@"报告问题", nil, @"exclamationmark.bubble", LBTheme.accent, YES, ^{
+          [UIApplication.sharedApplication openURL:[NSURL URLWithString:[repository stringByAppendingString:@"/issues"]] options:@{} completionHandler:nil];
+        })
+      ])];
+      break;
+    }
     case LBSettingsPageAppearance: {
       self.title = @"外观";
       UISegmentedControl *control = [[UISegmentedControl alloc] initWithItems:@[ @"浅色", @"深色", @"跟随系统" ]];
@@ -619,6 +663,9 @@ static NSString *LBSettingsTrim(NSString *text) {
   [_content addArrangedSubview:LBSettingsPanel(LBSettingsStack(@[folderLabel, _cloudFolder, _cloudFolderButton], 8), 16, NO)];
   [_content addArrangedSubview:LBSettingsPanel(LBSettingsStack(@[row, scope], 6), 16, NO)];
 
+  _cloudProgress = [LBTransferProgressView new];
+  _cloudProgress.hidden = YES;
+  [_content addArrangedSubview:_cloudProgress];
   _action = LBSettingsButton(@"立即同步", @"arrow.clockwise", YES, ^{ [LBDraftCloud.shared requestSync]; });
   [_content addArrangedSubview:_action];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshDraftCloud:)
@@ -653,7 +700,12 @@ static NSString *LBSettingsTrim(NSString *text) {
 - (void)refreshDraftCloud:(NSNotification *)notification {
   LBDraftCloud *cloud = LBDraftCloud.shared;
   _cloudTitle.text = cloud.statusTitle;
+  _cloudProgress.hidden = !cloud.syncing;
+  [_cloudProgress setCompleted:cloud.inspectedDrafts total:cloud.totalDrafts];
   _cloudDetail.text = cloud.folderName ? cloud.statusDetail : @"iPhone 和 Mac 请选同一个文件夹。";
+  if (cloud.syncing && cloud.totalDrafts) {
+    _cloudDetail.text = [_cloudDetail.text stringByAppendingFormat:@" · 已核对 %lu/%lu", (unsigned long)cloud.inspectedDrafts, (unsigned long)cloud.totalDrafts];
+  }
   _cloudDate.hidden = cloud.lastSync == nil;
   if (cloud.lastSync) {
     NSString *date = [NSDateFormatter localizedStringFromDate:cloud.lastSync dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle];
@@ -681,7 +733,7 @@ static NSString *LBSettingsTrim(NSString *text) {
 
 - (void)authSessionDidChange:(NSNotification *)notification {
   if (LBSettingsOwnerActive() || self.navigationController.topViewController != self) return;
-  if (_page == LBSettingsPageGateway && (!_openedAsOwner || _changingGateway)) return;
+  if (_page == LBSettingsPageAbout || (_page == LBSettingsPageGateway && (!_openedAsOwner || _changingGateway))) return;
   _requestGeneration++;
   [self setDirty:NO];
   [self.view endEditing:YES];

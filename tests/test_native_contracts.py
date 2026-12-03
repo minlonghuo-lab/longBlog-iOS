@@ -70,9 +70,11 @@ class NativeContracts(unittest.TestCase):
     def test_archive_cannot_compose(self):
         s = read('LBChat.m')
         self.assertIn('if (!_session.archived) [self buildComposer]', s)
-        self.assertIn('fetchArchivedMessages:_session.sessionId', s)
+        self.assertIn('archived:owner->_session.archived', s)
+        self.assertIn('if (archived) [LBAPI.shared fetchArchivedMessages:', read('LBInboxCache.m'))
         self.assertIn('if (_session.archived || _connectionRevision != LBAPI.shared.connectionRevision', s)
-        self.assertIn('if (!self->_session.archived) [LBSync.shared markRead:', s)
+        self.assertIn('else if (maxVisitor > 0)', s)
+        self.assertIn('if (_visible) [LBSync.shared markRead:', s)
 
     def test_pagination_is_validated_before_commit(self):
         s = read('LBAPI.m')
@@ -109,11 +111,13 @@ class NativeContracts(unittest.TestCase):
     def test_private_contact_optional_and_cleared_on_connection_change(self):
         self.assertIn('path:@"/owner/session-contact"', read('LBAPI.m'))
         s = read('LBChat.m')
-        self.assertIn('访客填写邮箱 · 仅站长可见', s)
-        self.assertIn('if (!email.length) { [self clearContact]; return; }', s)
-        self.assertIn('if (revision != LBAPI.shared.connectionRevision)', s)
-        self.assertIn('copy.accessibilityLabel = @"复制访客邮箱"', s)
-        self.assertIn('NSLineBreakByCharWrapping', s)
+        self.assertIn('systemImageNamed:@"envelope"', s)
+        self.assertIn('访客未填写邮箱', s)
+        self.assertIn('revision != LBAPI.shared.connectionRevision', s)
+        self.assertIn('if (self->_connectionRevision == LBAPI.shared.connectionRevision) UIPasteboard', s)
+        self.assertIn('[self clearContact]', s)
+        self.assertNotIn('拷贝会话编号', s)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -11,6 +11,8 @@
 + (void)loadSubjectBindingForBase:(NSString *)base subject:(NSString *)subject done:(void (^)(NSNumber *uid))done;
 + (void)saveSubjectBindingForBase:(NSString *)base subject:(NSString *)subject userID:(NSNumber *)uid done:(void (^)(NSError *error))done;
 + (void)revokeSubjectBindingForBase:(NSString *)base subject:(NSString *)subject;
+- (BOOL)initialPullComplete;
+- (void)markInitialPullComplete:(void (^)(NSError *error))done;
 - (instancetype)initWithBase:(NSString *)canonicalBase userID:(NSNumber *)userID;
 // Retire this instance immediately without deleting persistent data. Instances
 // for the same namespace share one serial IO queue across reset/replacement.

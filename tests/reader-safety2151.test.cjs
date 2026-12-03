@@ -38,3 +38,28 @@ test('local article capability and same-origin playback remain available without
   assert.equal(doc.querySelectorAll('[autoplay],source').length,0);
   dom.window.close();
 });
+test('article and navigation are usable before the bundled diagram engine settles', async ()=> {
+  const dom = render('Local first.\n\n```mermaid\nflowchart LR\nA-->B\n```', {
+    deferMermaidEngine: true, initialTopGeneration: 'current', initialTopCancelled: true
+  });
+  const {window} = dom;
+  try {
+    assert.match(window.document.getElementById('content').textContent, /Local first\./);
+    assert.equal(window.document.getElementById('status').textContent, '');
+    assert.equal(typeof window.LBReaderFinishMermaid, 'function');
+    window.LBReaderFinishMermaid('obsolete');
+    assert.equal(typeof window.LBReaderFinishMermaid, 'function');
+    window.mermaid = {
+      initialize() {},
+      async render() { return {svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M0 0h20"/></svg>'}; }
+    };
+    window.LBReaderFinishMermaid('current');
+    await window.LBReaderDiagramsComplete;
+    assert.match(window.document.querySelector('.mermaid-image').src, /^data:image\/svg\+xml/);
+  } finally { window.close(); }
+});
+test('mentioning Mermaid as prose does not request the engine', ()=> {
+  const dom = render('Mermaid is an optional article feature.', {deferMermaidEngine:true, initialTopCancelled:true});
+  assert.equal(dom.window.LBReaderFinishMermaid, undefined);
+  dom.window.close();
+});

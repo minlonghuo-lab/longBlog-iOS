@@ -69,8 +69,9 @@ class DashboardPerformanceContracts(unittest.TestCase):
             self.assertIn('label:' + field, values)
         for index in range(4):
             self.assertIn(f'[self updateStat:{index} ', values)
-        for field in ['_commitRow', '_commitMessage', '_headErrorRow', '_heartbeatRow', '_setupNotice']:
+        for field in ['_commitRow', '_commitMessage', '_headErrorRow', '_setupNotice']:
             self.assertIn(field + '.hidden =', values)
+        self.assertNotIn('说说镜像心跳', values)
         self.assertIn('if (![label.text isEqualToString:text])', method('setText'))
         line = method('updateLine')
         self.assertIn('objc_getAssociatedObject(iv, "symbol")', line)
