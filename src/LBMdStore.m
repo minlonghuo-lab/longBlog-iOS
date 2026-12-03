@@ -1,3 +1,4 @@
+#import "LBAuth.h"
 #import "LBMdStore.h"
 #import "LBDraftCloud.h"
 #import "LBMarkdown.h"
@@ -7,6 +8,7 @@
 #include <limits.h>
 
 NSString *const LBMdStoreDidChange = @"LBMdStoreDidChange";
+NSNotificationName const LBArticleOperationProgressDidChange = @"LBArticleOperationProgressDidChange";
 
 // Pure decisions are shared by production and executable host fixtures.
 static int MDArticleOrder(long long publishedA, long long createdA, const char *idA,
@@ -665,12 +667,19 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
 
 @interface LBMdStore ()
 @property (atomic, strong) id articleTask;
+@property (atomic, copy, readwrite, nullable) NSDictionary<NSString *, id> *articleOperationProgress;
+- (void)updateArticleOperationProgress:(NSDictionary<NSString *, id> * _Nullable)progress;
 @property (atomic) BOOL revertInstalling;
 @property (nonatomic, strong) NSMutableArray *syncCallbacks;
 - (void)beginArticleOperation:(NSString *)operation note:(NSString *)note done:(void (^)(NSError *))done;
 - (void)beginArticleOperation:(NSString *)operation note:(NSString *)note batch:(NSArray *)batch message:(NSString *)message done:(void (^)(NSError *))done;
 @end
 @interface LBArticleTask : NSObject
+@property (nonatomic, copy) NSString *initialScope;
+@property (nonatomic) NSUInteger initialIdentityEra;
+@property (nonatomic, strong) NSURL *checkpoint;
+@property (nonatomic) NSUInteger checkpointCompleted, checkpointTotal;
+
 @property (nonatomic, strong) LBMdStore *store;
 @property (nonatomic, strong) LBGitHub *github;
 @property (nonatomic, strong) NSURL *root;
@@ -682,6 +691,11 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
 @property (nonatomic, strong) NSArray *paths;
 @property (nonatomic, strong) NSMutableSet *protectedGroups;
 @property (nonatomic) NSUInteger index;
+@property (nonatomic) NSTimeInterval lastProgressTime;
+@property (nonatomic, copy) NSString *lastProgressPhase;
+- (NSURL *)checkpointBlob:(NSString *)sha;
+- (BOOL)saveCheckpointProgress:(NSError **)error;
+- (void)reportPhase:(NSString *)phase completed:(NSUInteger)completed total:(NSUInteger)total;
 @property (nonatomic) BOOL recoveredDifferentRequest;
 - (void)resumePending:(NSDictionary *)pending;
 - (void)applyPublish:(NSDictionary *)result;
@@ -699,6 +713,11 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
 }
 
 - (void)syncAfterSignIn { [self beginArticleOperation:@"checkSync" note:nil done:nil]; }
+- (void)updateArticleOperationProgress:(NSDictionary<NSString *, id> *)progress {
+  if ([self.articleOperationProgress isEqual:progress] || (!progress && !self.articleOperationProgress)) return;
+  self.articleOperationProgress = progress;
+  [NSNotificationCenter.defaultCenter postNotificationName:LBArticleOperationProgressDidChange object:self];
+}
 - (void)syncFromGitHub:(void (^)(NSError *))done { [self beginArticleOperation:@"sync" note:nil done:done]; }
 - (void)forceSyncFromGitHub:(void (^)(NSError *))done { [self beginArticleOperation:@"forceSync" note:nil done:done]; }
 - (void)publishArticle:(NSString *)noteId done:(void (^)(NSError *))done { [self beginArticleOperation:@"publish" note:noteId done:done]; }
@@ -721,17 +740,32 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     if (![operation isEqual:@"sync"] && ![operation isEqual:@"checkSync"] && ![operation isEqual:@"forceSync"] && ![operation isEqual:@"batch"] && ![operation isEqual:@"revert"] && !MDID(note)) { if (done) done(MDError(400, @"文章 ID 不安全")); return; }
     LBArticleTask *task = [LBArticleTask new]; task.store = self; task.operation = operation; task.note = note;
     task.batchItems = batch; task.message = message;
+    task.initialIdentityEra = LBAuthSession.shared.identityEra;
+    LBAuthSession *auth = LBAuthSession.shared;
+    if (auth.siteID.length && auth.subject.length) {
+      NSData *identity = [NSJSONSerialization dataWithJSONObject:@[auth.gatewayOrigin, auth.siteID, auth.subject, LBStore.repo.lowercaseString ?: @""] options:0 error:nil];
+      task.initialScope = MDDigest(identity);
+    }
     task.root = self.articlesFolderURL; task.github = [[LBGitHub alloc] initWithRepository:LBStore.repo];
     self.articleTask = task; self.syncCallbacks = [NSMutableArray array]; if (done) [self.syncCallbacks addObject:[done copy]];
     // The store retains the task until finish; the task retains only this weak store
     // through its callback, avoiding a recursive block/self-release lifetime hazard.
     __weak LBMdStore *weakStore = self;
+    __weak LBArticleTask *weakTask = task;
     task.done = ^(NSError *error) {
+      LBArticleTask *task = weakTask;
       LBMdStore *store = weakStore; NSArray *callbacks = [store.syncCallbacks copy];
       store.articleTask = nil; store.syncCallbacks = nil;
+      if (error && task.checkpointTotal && task.initialIdentityEra == LBAuthSession.shared.identityEra &&
+          [task.root isEqual:store.articlesFolderURL]) {
+        [store updateArticleOperationProgress:@{@"initial":@YES, @"paused":@YES, @"phase":@"首次拉取已暂停", @"completed":@(task.checkpointCompleted), @"total":@(task.checkpointTotal)}];
+      } else [store updateArticleOperationProgress:nil];
       [NSNotificationCenter.defaultCenter postNotificationName:LBMdStoreDidChange object:store];
       for (void (^callback)(NSError *) in callbacks) callback(error);
     };
+    NSString *phase = [operation isEqual:@"revert"] ? @"检查撤销基线" :
+      ([operation hasSuffix:@"Sync"] || [operation isEqual:@"sync"] ? @"检查文章版本" : @"核对并提交文章");
+    [task reportPhase:phase completed:0 total:0];
     [task start];
   });
 }
@@ -1149,6 +1183,27 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   return err == nil;
 }
 
+- (void)deleteLocalDraft:(NSString *)noteId done:(void (^)(NSError *))done {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (!MDID(noteId) || self.articleTask || self.revertInstalling)
+      return done(MDError(409, @"文章工作区正忙或草稿无效，请稍后重试"));
+    NSURL *root = self.articlesFolderURL;
+    NSDictionary *draft = [self loadArticle:noteId];
+    if (!draft || [draft[@"publish"] boolValue])
+      return done(MDError(409, @"只能直接删除本地草稿"));
+    for (NSDictionary *item in [self stagedArticlesForArticles:@[draft]]) {
+      if ([item[@"id"] isEqual:noteId]) return done(MDError(409, @"请先撤销该草稿的待提交修改"));
+    }
+    NSURL *assets = MDURL(root, [@"assets/" stringByAppendingString:noteId]);
+    if (!assets) return done(MDError(400, @"草稿附件路径不安全"));
+    NSError *error = nil;
+    if (![self deleteArticleWithId:noteId error:&error]) return done(error ?: MDError(500, @"草稿删除失败"));
+    if ([NSFileManager.defaultManager fileExistsAtPath:assets.path] &&
+        ![NSFileManager.defaultManager removeItemAtURL:assets error:&error]) return done(error);
+    done(nil);
+  });
+}
+
 - (BOOL)cloudDraftWorkspaceReady:(NSURL *)root repository:(NSString *)repo {
   return !self.articleTask && !self.revertInstalling &&
       [root isEqual:self.articlesFolderURL] && [repo isEqual:LBStore.repo.lowercaseString] &&
@@ -1472,8 +1527,19 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
 @end
 
 @implementation LBArticleTask
+- (void)reportPhase:(NSString *)phase completed:(NSUInteger)completed total:(NSUInteger)total {
+  NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+  if ([self.lastProgressPhase isEqual:phase] && completed < total && now - self.lastProgressTime < .08) return;
+  self.lastProgressTime = now;
+  self.lastProgressPhase = phase;
+  NSDictionary *progress = @{@"phase":phase, @"completed":@(MIN(completed, total)), @"total":@(total), @"initial":@(self.checkpoint != nil && total > 0)};
+  dispatch_block_t publish = ^{
+    if (self.store.articleTask == self && self.initialIdentityEra == LBAuthSession.shared.identityEra) [self.store updateArticleOperationProgress:progress];
+  };
+  if (NSThread.isMainThread) publish(); else dispatch_async(dispatch_get_main_queue(), publish);
+}
 - (BOOL)current {
-  return [self.github.repository.lowercaseString isEqual:LBStore.repo.lowercaseString] && [self.root isEqual:self.store.articlesFolderURL];
+  return self.initialIdentityEra == LBAuthSession.shared.identityEra && [self.github.repository.lowercaseString isEqual:LBStore.repo.lowercaseString] && [self.root isEqual:self.store.articlesFolderURL];
 }
 - (void)finish:(NSError *)error {
   if (NSThread.isMainThread) {
@@ -1499,6 +1565,24 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     if (self.state[@"pending"]) {
       if (![self.state[@"pending"] isKindOfClass:NSDictionary.class]) return [self finish:MDError(400, @"待确认发布记录损坏")];
       return [self resumePending:self.state[@"pending"]];
+    }
+    BOOL pull = [self.operation isEqual:@"sync"] || [self.operation isEqual:@"checkSync"];
+    if (pull && self.initialScope.length && !self.state[@"lastSyncHead"] && !self.state[@"initialPullCompleted"]) {
+      NSURL *folder = [self.root URLByAppendingPathComponent:[@".longblog-first-pull-" stringByAppendingString:self.initialScope] isDirectory:YES];
+      NSFileManager *fm = NSFileManager.defaultManager;
+      NSDictionary *attrs = [fm attributesOfItemAtPath:folder.path error:nil];
+      if ((attrs && ![attrs[NSFileType] isEqual:NSFileTypeDirectory]) ||
+          (!attrs && ![fm createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:&e]))
+        return [self finish:e ?: MDError(400, @"首次拉取记录目录不可用")];
+      self.checkpoint = folder;
+      NSURL *progressURL = MDHiddenURL(folder, @"progress.json", nil);
+      NSData *bytes = progressURL ? [NSData dataWithContentsOfURL:progressURL] : nil;
+      id saved = bytes ? [NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil] : nil;
+      if ([saved isKindOfClass:NSDictionary.class] && [saved[@"completed"] isKindOfClass:NSNumber.class] && [saved[@"total"] isKindOfClass:NSNumber.class]) {
+        self.checkpointTotal = [saved[@"total"] unsignedIntegerValue];
+        self.checkpointCompleted = MIN([saved[@"completed"] unsignedIntegerValue], self.checkpointTotal);
+        if (self.checkpointTotal) [self reportPhase:@"恢复首次拉取" completed:self.checkpointCompleted total:self.checkpointTotal];
+      }
     }
     if ([self.operation isEqual:@"batch"] && !self.batchItems.count) return [self finish:nil];
     NSString *checkedHead = self.state[@"lastSyncHead"];
@@ -1579,6 +1663,7 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   [self downloadRevertNext];
 }
 - (void)downloadRevertNext {
+  [self reportPhase:@"核对并恢复文件" completed:self.index total:self.paths.count];
   while (self.index < self.paths.count) {
     NSString *local = self.paths[self.index++]; NSDictionary *record = self.records[local];
     NSData *existing = MDRead(self.root, local);
@@ -1599,6 +1684,7 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     if (!text || ![meta[@"publish"] boolValue] || (meta[@"id"] && ![meta[@"id"] isEqual:note])) return [self finish:MDError(409, @"已确认的远端基线不是可恢复的已发布文章，未撤销")];
     if (MDSingleSource(self.root, note) && ([meta[@"singleSourceVersion"] integerValue] < 1 || self.staged[[note stringByAppendingString:@".html"]])) return [self finish:MDError(409, @"远端基线仍为旧侧件格式；未降级单源文章，请人工核对")];
   }
+  [self reportPhase:@"确认云端基线" completed:0 total:0];
   // A second read-only snapshot refuses even unrelated remote movement while
   // baseline bytes were downloading. No ref is ever written by this operation.
   [self.github articleSnapshot:^(NSDictionary *snapshot, NSError *error) {
@@ -1738,7 +1824,19 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     });
   }];
 }
+- (NSError *)validatePulledData:(NSData *)data atPath:(NSString *)local {
+  if ([local hasPrefix:@"assets/"]) return nil;
+  NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+  if (!text) return MDError(400, @"文章或侧件不是 UTF-8");
+  if ([local.pathExtension isEqual:@"md"]) {
+    id note = [LBMdStore parseFrontmatterAndBody:text][@"id"];
+    if (note && (![note isKindOfClass:NSString.class] || ![note isEqual:local.stringByDeletingPathExtension]))
+      return MDError(409, @"文章 ID 与文件名不一致");
+  }
+  return nil;
+}
 - (void)prepareSync {
+  if (!self.checkpoint) [self reportPhase:@"比较本地与云端文件" completed:0 total:0];
   NSMutableDictionary *map = [NSMutableDictionary dictionary], *folded = [NSMutableDictionary dictionary];
   NSDictionary *files = self.snapshot[@"files"];
   NSMutableSet *ids = [NSMutableSet set];
@@ -1795,6 +1893,25 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     if (other && ![other isEqual:local]) return [self finish:MDError(409, @"本地存在大小写或 Unicode 同名文件")];
   }
   self.mapping = map; self.paths = [[map allKeys] sortedArrayUsingSelector:@selector(compare:)];
+  if (self.checkpoint) {
+    self.checkpointCompleted = 0;
+    self.checkpointTotal = self.paths.count + 1; // Last unit is installing the local workspace.
+    for (NSString *local in self.paths) {
+      NSString *remote = self.mapping[local], *sha = files[remote][@"sha"];
+      NSURL *cached = [self checkpointBlob:sha];
+      NSData *data = cached ? [NSData dataWithContentsOfURL:cached options:NSDataReadingMappedIfSafe error:nil] : nil;
+      if (data && [MDGitBlobDigest(data) isEqual:sha] && ![self validatePulledData:data atPath:local]) {
+        self.staged[local] = data;
+        self.checkpointCompleted++;
+      } else if ((![self canDownloadLocal:local] && self.records[local]) ||
+                 ([self.records[local][@"sha"] isEqual:sha] && [self.records[local][@"remote"] isEqual:remote] && [self.before[local] length])) {
+        self.checkpointCompleted++;
+      }
+    }
+    NSError *writeError = nil;
+    if (![self saveCheckpointProgress:&writeError]) return [self finish:writeError ?: MDError(400, @"无法保存首次拉取进度")];
+    [self reportPhase:@"首次拉取文章" completed:self.checkpointCompleted total:self.checkpointTotal];
+  }
   [self downloadNext];
 }
 - (BOOL)canDownloadLocal:(NSString *)local {
@@ -1814,26 +1931,44 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   // but still fill missing, never-tracked assets so offline images become usable.
   return [local hasPrefix:@"assets/"] && !self.records[local] && ![self.before[local] length] && !MDRead(self.root, local);
 }
+- (NSURL *)checkpointBlob:(NSString *)sha {
+  if (!self.checkpoint || sha.length != 40 ||
+      [sha rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet].location != NSNotFound) return nil;
+  return MDHiddenURL(self.checkpoint, sha, nil);
+}
+- (BOOL)saveCheckpointProgress:(NSError **)error {
+  NSURL *url = MDHiddenURL(self.checkpoint, @"progress.json", error);
+  NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"completed":@(self.checkpointCompleted), @"total":@(self.checkpointTotal)} options:0 error:error];
+  return url && data && [data writeToURL:url options:NSDataWritingAtomic error:error];
+}
+
 - (void)downloadNext {
+  if (![self current]) return [self finish:MDError(409, @"仓库或账号已改变，同步取消")];
+  if (!self.checkpoint) [self reportPhase:@"检查并拉取文件" completed:self.index total:self.paths.count];
   while (self.index < self.paths.count) {
+    if (!self.checkpoint && !(self.index % 16)) [self reportPhase:@"检查并拉取文件" completed:self.index total:self.paths.count];
     NSString *local = self.paths[self.index++];
     if (![self canDownloadLocal:local] && self.records[local]) continue;
     NSString *remote = self.mapping[local]; NSDictionary *entry = self.snapshot[@"files"][remote];
     NSURL *localURL = MDURL(self.root, local);
     BOOL exists = localURL && [NSFileManager.defaultManager fileExistsAtPath:localURL.path];
     if (![self.operation isEqual:@"forceSync"] && [self.records[local][@"sha"] isEqual:entry[@"sha"]] && [self.records[local][@"remote"] isEqual:remote] && exists) continue;
+    if (self.staged[local]) continue;
     [self.github getArticleDataAtPath:remote head:self.snapshot[@"head"] expectedSHA:entry[@"sha"] done:^(NSData *data, NSString *sha, NSError *e) {
       (void)sha;
       if (e) return [self finish:e];
-      if (![local hasPrefix:@"assets/"]) {
-        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (!text) return [self finish:MDError(400, @"文章或侧件不是 UTF-8")];
-        if ([local.pathExtension isEqual:@"md"]) {
-          id note = [LBMdStore parseFrontmatterAndBody:text][@"id"];
-          if (note && (![note isKindOfClass:NSString.class] || ![note isEqual:local.stringByDeletingPathExtension])) return [self finish:MDError(409, @"文章 ID 与文件名不一致")];
-        }
-        // Preserve bytes exactly on disk, including legacy references. Canonicalize only
-        // at render/publish boundaries so the downloaded .html remains lossless.
+      // Preserve bytes exactly on disk; apply canonical references only at rendering and publishing boundaries.
+      NSError *validation = [self validatePulledData:data atPath:local];
+      if (validation) return [self finish:validation];
+      if (![self current]) return [self finish:MDError(409, @"仓库或账号已改变，同步取消")];
+      if (self.checkpoint) {
+        NSError *writeError = nil;
+        NSURL *url = [self checkpointBlob:entry[@"sha"]];
+        if (!url || ![data writeToURL:url options:NSDataWritingAtomic error:&writeError])
+          return [self finish:writeError ?: MDError(400, @"无法保存首次拉取断点")];
+        self.checkpointCompleted++;
+        if (![self saveCheckpointProgress:&writeError]) return [self finish:writeError ?: MDError(400, @"无法保存首次拉取进度")];
+        [self reportPhase:@"首次拉取文章" completed:self.checkpointCompleted total:self.checkpointTotal];
       }
       self.staged[local] = data;
       dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1842,9 +1977,11 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     }];
     return;
   }
+  if (!self.checkpoint) [self reportPhase:@"检查并拉取文件" completed:self.paths.count total:self.paths.count];
   [self applySync];
 }
 - (void)applySync {
+  [self reportPhase:@"正在更新本地工作区" completed:self.checkpointCompleted total:self.checkpointTotal];
   if (![self current]) return [self finish:MDError(409, @"仓库或目录已改变，同步取消")];
   if ([self.operation isEqual:@"forceSync"]) {
     [self.protectedGroups removeAllObjects];
@@ -1930,7 +2067,12 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   if (!MDSaveState(self.root, self.state, &e)) return [self finish:e];
   if (!MDArchiveAll(self.root, &e)) return [self finish:e];
   self.state[@"lastSyncHead"] = self.snapshot[@"head"];
+  self.state[@"initialPullCompleted"] = @YES;
   if (!MDSaveState(self.root, self.state, &e)) return [self finish:e];
+  if (self.checkpoint) {
+    [self reportPhase:@"首次拉取完成" completed:self.checkpointTotal total:self.checkpointTotal];
+    [NSFileManager.defaultManager removeItemAtURL:self.checkpoint error:nil];
+  }
   [self finish:nil];
 }
 - (BOOL)checkBatchRemote:(NSString *)remote local:(NSString *)local removing:(BOOL)removing error:(NSError **)error {

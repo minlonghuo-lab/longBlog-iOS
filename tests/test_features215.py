@@ -195,7 +195,8 @@ class MemoPreviewParity(unittest.TestCase):
         self.assertIn("const article = !data.isMemo || data.memoSiteStyle === true;", READER_JS)
         self.assertIn("if (data.isMemo) return doc.createTextNode('[图片请在附件区预览]');", READER_JS)
         self.assertIn("const resourceBase = !data.isMemo ? str(data.resourceBase) : '';", READER_JS)
-        self.assertIn('@"memoSiteStyle":@([self memoPreview])', READER)
+        self.assertIn('@"memoSiteStyle":@(memoPreview)', READER)
+        self.assertIn('LBReaderBuildPayload(_post, _site, _resources, [self memoPreview]', READER)
 
     def test_memo_editor_presents_preview_sheet_like_article_editor(self):
         preview = method(MEMO_EDITOR, 'showPreview')

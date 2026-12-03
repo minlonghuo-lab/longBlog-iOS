@@ -22,7 +22,7 @@
   NSMutableArray<UILabel *> *_statValues, *_statDetails;
   NSMutableArray<UIImageView *> *_statIcons;
   NSMutableArray<UIVisualEffectView *> *_statCards;
-  UIStackView *_commitRow, *_headErrorRow, *_buildRow, *_heartbeatRow, *_certStack;
+  UIStackView *_commitRow, *_headErrorRow, *_buildRow, *_certStack;
   UIVisualEffectView *_heroCard, *_deployCard, *_certCard, *_setupNotice;
   UIView *_statsRowTop, *_statsRowBottom, *_deployHeader, *_certHeader;
   NSMutableDictionary<NSString *, UIStackView *> *_certRows;
@@ -181,7 +181,10 @@
       if ([LBSiteData.shared wantsFastDeployChecks]) [LBSiteData.shared monitorDeploy];
     }];
   }
-  if (LBGitHub.shared.configured) [LBSiteData.shared refreshDeployOnActivation];
+  if (LBGitHub.shared.configured) {
+    if (!LBSiteData.shared.publicArticleStats) [LBSiteData.shared refreshPublicArticles:nil];
+    [LBSiteData.shared refreshDeployOnActivation];
+  }
   [self requestUpdate];
 }
 - (void)resignedActive:(NSNotification *)note {
@@ -512,10 +515,9 @@
   _commitMessage.numberOfLines = 2;
   _headErrorRow = (UIStackView *)[self line:@"exclamationmark.triangle" color:UIColor.systemRedColor title:@"GitHub" detail:@""];
   _buildRow = (UIStackView *)[self line:@"shippingbox" color:LBTheme.muted title:@"线上构建" detail:@"未知"];
-  _heartbeatRow = (UIStackView *)[self line:@"arrow.triangle.2.circlepath" color:LBTheme.muted title:@"说说镜像心跳" detail:@""];
   _commitRow.hidden = YES; _commitMessage.hidden = YES;
-  _headErrorRow.hidden = YES; _heartbeatRow.hidden = YES;
-  UIStackView *deployStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _commitRow, _commitMessage, _headErrorRow, _buildRow, _heartbeatRow ]];
+  _headErrorRow.hidden = YES;
+  UIStackView *deployStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _commitRow, _commitMessage, _headErrorRow, _buildRow ]];
   deployStack.axis = UILayoutConstraintAxisVertical; deployStack.spacing = 10;
   _deployCard = [self card:deployStack tint:nil radius:24];
   _deployCard.hidden = !authed;
@@ -608,11 +610,16 @@
     [self updateDeployPulse:deployColor];
   }
   // Stats
-  NSArray *posts = d.posts, *memos = d.memos;
-  NSString *postsValue = posts ? [NSString stringWithFormat:@"%lu", (unsigned long)posts.count] : (LBGitHub.shared.configured ? @"…" : @"—");
+  NSDictionary *publicArticles = d.publicArticleStats;
+  NSArray *memos = d.memos;
+  NSNumber *publicCount = publicArticles[@"count"];
+  NSString *postsValue = publicCount ? publicCount.stringValue : @"—";
   NSString *postsDetail = @"需登录站长账号";
-  if (posts.count) postsDetail = [NSString stringWithFormat:@"最近：%@", LBRelativeTime([[posts valueForKeyPath:@"@max.publishedAt"] longLongValue])];
-  else if (d.errors[@"posts"]) postsDetail = d.errors[@"posts"].localizedDescription;
+  if (publicCount) {
+    long long latest = [publicArticles[@"latest"] longLongValue];
+    postsDetail = latest ? [NSString stringWithFormat:@"最近：%@", LBRelativeTime(latest)]
+                         : (publicCount.integerValue ? @"已公开发布" : @"暂无公开文章");
+  } else if (d.errors[@"publicArticles"]) postsDetail = d.errors[@"publicArticles"].localizedDescription;
   else if (LBGitHub.shared.configured) postsDetail = @"加载中";
   NSString *memosValue = memos ? [NSString stringWithFormat:@"%lu", (unsigned long)memos.count] : @"…";
   NSString *memosDetail = d.errors[@"memos"] ? d.errors[@"memos"].localizedDescription : @"公开说说";
@@ -662,13 +669,6 @@
   NSDate *deployChecked = [d deployCheckedAt];
   if (deployChecked) buildDetail = [buildDetail stringByAppendingFormat:@" · 核验%@", LBRelativeTime((long long)(deployChecked.timeIntervalSince1970 * 1000))];
   [self updateLine:_buildRow icon:@"shippingbox" color:deployColor detail:buildDetail];
-  _heartbeatRow.hidden = !d.memosVersion[@"checkedAt"];
-  if (d.memosVersion[@"checkedAt"]) {
-    long long ck = [d.memosVersion[@"checkedAt"] longLongValue];
-    BOOL stale = NSDate.date.timeIntervalSince1970 * 1000 - ck > 10 * 60 * 1000;
-    [self updateLine:_heartbeatRow icon:@"arrow.triangle.2.circlepath" color:stale ? UIColor.systemOrangeColor : UIColor.systemGreenColor
-              detail:stale ? [@"已停滞 · " stringByAppendingString:LBRelativeTime(ck)] : LBRelativeTime(ck)];
-  }
 
   // Certificates
   [self reconcileCertificateHosts];

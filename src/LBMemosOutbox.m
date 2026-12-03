@@ -2,6 +2,7 @@
 #import "LBMemos.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <Network/Network.h>
+NSNotificationName const LBNetworkConnectionRestored = @"LBNetworkConnectionRestored";
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSString *const LBMemoOutboxDidChangeNotification = @"LBMemoOutboxDidChangeNotification";
@@ -376,6 +377,7 @@ static BOOL LBOutboxIsUnknownCreateOutcome(NSError *error) {
       if (!owner) return;
       BOOL restored = (!owner->_networkAvailable && online);
       owner->_networkAvailable = online;
+      if (restored) [NSNotificationCenter.defaultCenter postNotificationName:LBNetworkConnectionRestored object:nil];
       if (online && (restored || [owner hasWaitingOrQueuedJobs])) {
         [owner resumePendingIfNeeded];
       }

@@ -1,5 +1,7 @@
 #import "LBLayout.h"
 #import "LBChatTransition.h"
+#import "LBAuth.h"
+#import "LBInboxCache.h"
 #import "LBNavigationController.h"
 
 #pragma mark - Bubble cell
@@ -324,7 +326,8 @@ static UIView *LBChatTitleRow(UILabel *label) {
   NSUInteger _connectionRevision;
   NSMutableArray<LBMessage *> *_messages;
   NSInteger _cursor;
-  BOOL _loading, _sending, _visible, _pendingTableUpdate;
+  BOOL _loading, _sending, _visible, _pendingTableUpdate, _didReadCache;
+  NSInteger _pendingReadSequence;
   NSArray<LBMessage *> *_displayMessages;
   UITableView *_table;
   UISwipeGestureRecognizer *_returnSwipe;
@@ -332,8 +335,8 @@ static UIView *LBChatTitleRow(UILabel *label) {
   UITextView *_input;
   UILabel *_placeholder, *_counter;
   NSDictionary *_contact;
-  UIView *_contactHeader;
-  CGFloat _contactHeaderWidth;
+  NSError *_contactError;
+  BOOL _contactLoading, _contactRequested;
   UIButton *_send;
   NSLayoutConstraint *_inputH;
   NSTimer *_poll;
@@ -406,16 +409,13 @@ static UIView *LBChatTitleRow(UILabel *label) {
   [self updateReturnGesture:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateReturnGesture:)
       name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
-  UIBarButtonItem *copy = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"number"] menu:
-      [UIMenu menuWithChildren:@[ [UIAction actionWithTitle:@"拷贝会话编号" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
-                                                    handler:^(UIAction *a) {
-                                                      UIPasteboard.generalPasteboard.string = self->_session.shortId;
-                                                      [[UISelectionFeedbackGenerator new] selectionChanged];
-                                                    }] ]]];
-  copy.accessibilityLabel = @"会话菜单";
-  self.navigationItem.rightBarButtonItem = copy;
+  UIBarButtonItem *email = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"envelope"]
+      style:UIBarButtonItemStylePlain target:self action:@selector(showContact)];
+  email.accessibilityLabel = @"查看访客邮箱";
+  self.navigationItem.rightBarButtonItem = email;
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ownerAuthenticationChanged:)
+      name:LBAuthSessionDidChangeNotification object:nil];
   [self load:YES];
-  [self loadContact];
 }
 - (void)updateReturnGesture:(NSNotification *)notification {
   _returnSwipe.enabled = !self.usesSessionTitleMotion || UIAccessibilityIsReduceMotionEnabled();
@@ -444,85 +444,42 @@ static UIView *LBChatTitleRow(UILabel *label) {
     else [self.navigationController popViewControllerAnimated:LBShouldAnimate(YES)];
   }
 }
-- (void)loadContact {
+- (void)showContact {
+  if (_contactLoading || _connectionRevision != LBAPI.shared.connectionRevision) return;
+  if (_contactRequested && !_contactError) { [self presentContact]; return; }
+  _contactLoading = YES;
   NSUInteger revision = _connectionRevision;
+  __weak typeof(self) weakSelf = self;
   [LBAPI.shared fetchSessionContact:_session.sessionId done:^(NSDictionary *contact, NSError *error) {
-    if (revision != LBAPI.shared.connectionRevision) { [self clearContact]; return; }
-    if (error) { [self clearContact]; return; } // Contact metadata never hides saved messages.
+    typeof(self) self = weakSelf;
+    if (!self || revision != LBAPI.shared.connectionRevision) return;
+    self->_contactLoading = NO;
+    self->_contactRequested = YES;
     self->_contact = contact;
-    NSString *email = [contact[@"email"] isKindOfClass:NSString.class] ? contact[@"email"] : nil;
-    if (!email.length) { [self clearContact]; return; }
-    [self buildContactHeader:email];
+    self->_contactError = error;
+    [self presentContact];
   }];
+}
+- (void)presentContact {
+  if (!_visible || self.presentedViewController || _connectionRevision != LBAPI.shared.connectionRevision) return;
+  NSString *email = [_contact[@"email"] isKindOfClass:NSString.class] ? _contact[@"email"] : nil;
+  NSString *message = _contactError ? @"暂时无法读取邮箱，请稍后重试。" : (email.length ? email : @"访客未填写邮箱。");
+  if (email.length) {
+    BOOL enabled = [_contact[@"status"] isEqual:@"enabled"];
+    message = [message stringByAppendingFormat:@"\n%@", enabled ? @"回复邮件通知已启用" : @"回复邮件通知已关闭"];
+  }
+  UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"访客邮箱" message:message preferredStyle:UIAlertControllerStyleAlert];
+  if (email.length) [alert addAction:[UIAlertAction actionWithTitle:@"复制邮箱" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+    if (self->_connectionRevision == LBAPI.shared.connectionRevision) UIPasteboard.generalPasteboard.string = email;
+  }]];
+  [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+  [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)clearContact {
   _contact = nil;
-  _contactHeader = nil;
-  if (_visible) _table.tableHeaderView = nil;
-}
-- (void)buildContactHeader:(NSString *)email {
-  UIView *header = [UIView new];
-  UIVisualEffectView *glass = [LBTheme glassWithTint:[LBTheme.surface colorWithAlphaComponent:0.20] interactive:NO];
-  glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:18]];
-  [header addSubview:glass];
-  UILabel *title = [UILabel new];
-  title.text = @"访客填写邮箱 · 仅站长可见";
-  title.font = [LBTheme rounded:12 weight:UIFontWeightSemibold];
-  title.textColor = LBTheme.muted;
-  UILabel *address = [UILabel new];
-  address.text = email;
-  address.font = [LBTheme mono:14 weight:UIFontWeightMedium];
-  address.textColor = LBTheme.ink;
-  address.numberOfLines = 0;
-  address.lineBreakMode = NSLineBreakByCharWrapping;
-  UILabel *status = [UILabel new];
-  BOOL enabled = [_contact[@"status"] isEqual:@"enabled"];
-  NSString *state = enabled ? @"回复邮件通知已启用" : @"已填写邮箱 · 回复邮件通知已关闭";
-  NSString *delivery = _contact[@"delivery"];
-  if ([delivery isEqual:@"failed"] || [delivery isEqual:@"bounced"]) state = [state stringByAppendingString:@" · 最近投递失败"];
-  status.text = state;
-  status.font = [LBTheme wenkai:12 weight:UIFontWeightRegular]; status.textColor = LBTheme.muted; status.numberOfLines = 0;
-  UIButtonConfiguration *config = [UIButtonConfiguration glassButtonConfiguration];
-  config.image = [UIImage systemImageNamed:@"doc.on.doc"];
-  __weak typeof(self) weakSelf = self;
-  UIButton *copy = [LBHitButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
-    typeof(self) self = weakSelf;
-    if (self && self->_connectionRevision == LBAPI.shared.connectionRevision) {
-      UIPasteboard.generalPasteboard.string = email;
-      [[UISelectionFeedbackGenerator new] selectionChanged];
-    }
-  }]];
-  copy.accessibilityLabel = @"复制访客邮箱";
-  UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[ title, address, status ]];
-  text.axis = UILayoutConstraintAxisVertical; text.spacing = 4;
-  UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[ text, copy ]];
-  row.axis = UILayoutConstraintAxisHorizontal; row.alignment = UIStackViewAlignmentCenter; row.spacing = 10;
-  row.translatesAutoresizingMaskIntoConstraints = NO;
-  [copy.widthAnchor constraintEqualToConstant:36].active = YES;
-  [copy.heightAnchor constraintEqualToConstant:36].active = YES;
-  [glass.contentView addSubview:row];
-  [NSLayoutConstraint activateConstraints:@[
-    [glass.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:14],
-    [glass.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-14],
-    [glass.topAnchor constraintEqualToAnchor:header.topAnchor constant:8],
-    [glass.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-8],
-    [row.leadingAnchor constraintEqualToAnchor:glass.contentView.leadingAnchor constant:14],
-    [row.trailingAnchor constraintEqualToAnchor:glass.contentView.trailingAnchor constant:-12],
-    [row.topAnchor constraintEqualToAnchor:glass.contentView.topAnchor constant:12],
-    [row.bottomAnchor constraintEqualToAnchor:glass.contentView.bottomAnchor constant:-12],
-  ]];
-  _contactHeader = header; _contactHeaderWidth = 0;
-  if (_visible) [self sizeContactHeader];
-}
-- (void)sizeContactHeader {
-  if (!_visible || !_contactHeader || _table.bounds.size.width <= 0) return;
-  CGFloat width = _table.bounds.size.width;
-  if (fabs(_contactHeaderWidth - width) < 0.5) return;
-  _contactHeaderWidth = width;
-  CGFloat height = [_contactHeader systemLayoutSizeFittingSize:CGSizeMake(width, 0)
-      withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height;
-  _contactHeader.frame = CGRectMake(0, 0, width, MAX(80, height));
-  _table.tableHeaderView = _contactHeader;
+  _contactError = nil;
+  _contactRequested = NO;
+  _contactLoading = NO;
 }
 - (void)buildComposer {
   _composer = [LBTheme glassWithTint:[LBTheme.surface colorWithAlphaComponent:0.25] interactive:NO];
@@ -604,7 +561,6 @@ static UIView *LBChatTitleRow(UILabel *label) {
 }
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
-  [self sizeContactHeader];
   BOOL resized = !CGSizeEqualToSize(_lastTableSize, _table.bounds.size)
       || fabs(_lastTopInset - _table.adjustedContentInset.top) > 0.5;
   _lastTableSize = _table.bounds.size;
@@ -633,8 +589,10 @@ static UIView *LBChatTitleRow(UILabel *label) {
   [super viewDidAppear:animated];
   _visible = YES;
   if (_pendingTableUpdate) [self reloadScrolling:NO];
-  if (!_contactHeader) _table.tableHeaderView = nil;
-  [self sizeContactHeader];
+  if (_pendingReadSequence > 0 && !_session.archived && LBAPI.shared.configured && _connectionRevision == LBAPI.shared.connectionRevision) {
+    [LBSync.shared markRead:_session.sessionId upTo:_pendingReadSequence];
+  }
+  _pendingReadSequence = 0;
   if (!_session.archived) LBSync.shared.activeSession = _session.sessionId;
   [_poll invalidate];
   if (_connectionRevision != LBAPI.shared.connectionRevision) { [self load:NO]; return; }
@@ -656,63 +614,103 @@ static UIView *LBChatTitleRow(UILabel *label) {
   [_poll invalidate];
 }
 
+- (void)ownerAuthenticationChanged:(NSNotification *)notification {
+  if (_connectionRevision != LBAPI.shared.connectionRevision || !LBAPI.shared.configured) [self load:NO];
+}
+
+- (void)applyMessages:(NSArray<LBMessage *> *)list cursor:(NSInteger)cursor animated:(BOOL)animated {
+  _cursor = cursor;
+  if (!list.count) return;
+  NSMutableDictionary *known = [NSMutableDictionary dictionaryWithCapacity:_messages.count];
+  for (LBMessage *old in _messages) if (old.mid) known[old.mid] = old;
+  NSInteger maxVisitor = 0;
+  for (LBMessage *message in list) {
+    if (message.fromVisitor) maxVisitor = MAX(maxVisitor, message.sequence);
+    LBMessage *old = known[message.mid];
+    if (!old) [_messages addObject:message];
+    else { old.sequence = message.sequence; old.createdAt = message.createdAt; old.pending = NO; old.failed = NO; }
+  }
+  [_messages sortUsingComparator:^NSComparisonResult(LBMessage *a, LBMessage *b) {
+    NSInteger x = a.sequence ?: NSIntegerMax, y = b.sequence ?: NSIntegerMax;
+    return x < y ? NSOrderedAscending : x > y ? NSOrderedDescending : NSOrderedSame;
+  }];
+  if (_session.archived) {
+    NSInteger expected = 1;
+    for (LBMessage *message in _messages) {
+      if (message.sequence != expected) { self.navigationItem.prompt = @"部分旧消息在升级前已清理，仅展示仍可恢复的历史"; break; }
+      expected = message.sequence + 1;
+    }
+  } else if (maxVisitor > 0) {
+    if (_visible) [LBSync.shared markRead:_session.sessionId upTo:maxVisitor];
+    else _pendingReadSequence = MAX(_pendingReadSequence, maxVisitor);
+  }
+  if (!_visible && !_displayMessages.count) {
+    _displayMessages = _messages.copy;
+    [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
+  }
+  [self reloadScrolling:animated];
+}
+
 - (void)load:(BOOL)first {
-  if (_loading || (UIApplication.sharedApplication.applicationState != UIApplicationStateActive && !first)) return;
-  if (_connectionRevision != LBAPI.shared.connectionRevision) {
+  if (_connectionRevision != LBAPI.shared.connectionRevision || !LBAPI.shared.configured) {
     [self clearContact];
-    [_messages removeAllObjects]; [self reloadScrolling:NO]; [_poll invalidate];
+    _pendingReadSequence = 0;
+    [_messages removeAllObjects]; _displayMessages = @[];
+    [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
+    [_poll invalidate];
     self.navigationItem.subtitle = @"连接已变更，请返回会话列表";
     _input.editable = NO; _send.enabled = NO;
     return;
   }
+  if (_loading || (UIApplication.sharedApplication.applicationState != UIApplicationStateActive && !first)) return;
   if (!_session.archived && _session.expiresAt <= (long long)(NSDate.date.timeIntervalSince1970 * 1000)) {
     _session.archived = YES;
+    _didReadCache = NO; _cursor = 0; _pendingReadSequence = 0;
+    [_messages removeAllObjects]; [self reloadScrolling:NO];
     self.navigationItem.subtitle = @"过期归档 · 只读，不可继续回复";
     _input.editable = NO; _send.enabled = NO; _placeholder.text = @"归档会话只读";
     [_poll invalidate];
     if ([LBSync.shared.activeSession isEqualToString:_session.sessionId]) LBSync.shared.activeSession = nil;
   }
   _loading = YES;
-  void (^completion)(NSArray<LBMessage *> *, NSInteger, NSError *) = ^(NSArray<LBMessage *> *list, NSInteger cursor, NSError *e) {
-    self->_loading = NO;
-    if (self->_connectionRevision != LBAPI.shared.connectionRevision) { [self load:NO]; return; }
-    if (e) {
-      self.navigationItem.prompt = e.code == 410 && self->_session.archived ? @"归档不存在或已被删除" : e.localizedDescription;
-      if (e.code == 410) { self.navigationItem.subtitle = @"会话已过期，只读"; [self->_poll invalidate]; self->_input.editable = NO; self->_send.enabled = NO; }
-      if (!self->_messages.count) {
-        __weak typeof(self) weakSelf = self;
-        self->_table.backgroundView = LBNotice(@"exclamationmark.bubble", @"读取失败", self.navigationItem.prompt, @"重试", ^{ [weakSelf load:YES]; });
+  LBInboxCache *cache = LBInboxCache.shared;
+  __weak typeof(self) weakSelf = self;
+  dispatch_block_t refresh = ^{
+    typeof(self) owner = weakSelf;
+    if (!owner) return;
+    [cache refreshMessagesForSession:owner->_session.sessionId archived:owner->_session.archived after:owner->_cursor
+        done:^(NSArray<LBMessage *> *list, NSInteger cursor, NSError *error) {
+      typeof(self) owner = weakSelf;
+      if (!owner) return;
+      owner->_loading = NO;
+      if (owner->_connectionRevision != LBAPI.shared.connectionRevision || !LBAPI.shared.configured) { [owner load:NO]; return; }
+      if (error) {
+        BOOL removed = error.code == 404 || error.code == 410;
+        owner.navigationItem.prompt = removed && owner->_session.archived ? @"归档不存在或已被删除" : error.localizedDescription;
+        if (removed) {
+          [owner->_messages removeAllObjects]; [owner reloadScrolling:NO];
+          owner.navigationItem.subtitle = @"会话已过期，只读";
+          [owner->_poll invalidate]; owner->_input.editable = NO; owner->_send.enabled = NO;
+        }
+        if (!owner->_messages.count) owner->_table.backgroundView = LBNotice(@"exclamationmark.bubble", @"读取失败", owner.navigationItem.prompt, @"重试", ^{ [weakSelf load:YES]; });
+        return;
       }
-      return;
-    }
-    if (self->_connectionRevision != LBAPI.shared.connectionRevision) { [self load:NO]; return; }
-    self.navigationItem.prompt = nil;
-    self->_table.backgroundView = nil;
-    if (!list.count) return;
-    NSSet *have = [NSSet setWithArray:[self->_messages valueForKey:@"mid"]];
-    NSInteger maxUser = 0;
-    for (LBMessage *m in list) {
-      if (m.fromVisitor) maxUser = MAX(maxUser, m.sequence);
-      if (![have containsObject:m.mid]) [self->_messages addObject:m];
-      else for (LBMessage *old in self->_messages) if ([old.mid isEqualToString:m.mid]) { old.sequence = m.sequence; old.createdAt = m.createdAt; old.pending = NO; old.failed = NO; }
-    }
-    [self->_messages sortUsingComparator:^NSComparisonResult(LBMessage *a, LBMessage *b) {
-      NSInteger x = a.sequence ?: NSIntegerMax, y = b.sequence ?: NSIntegerMax;
-      return x < y ? NSOrderedAscending : x > y ? NSOrderedDescending : NSOrderedSame;
+      if (list.count || !owner->_session.archived) owner.navigationItem.prompt = nil;
+      owner->_table.backgroundView = nil;
+      [owner applyMessages:list cursor:cursor animated:!first];
     }];
-    self->_cursor = cursor;
-    if (self->_session.archived) {
-      NSInteger expected = 1;
-      for (LBMessage *message in self->_messages) {
-        if (message.sequence != expected) { self.navigationItem.prompt = @"部分旧消息在升级前已清理，仅展示仍可恢复的历史"; break; }
-        expected = message.sequence + 1;
-      }
-    }
-    if (!self->_session.archived) [LBSync.shared markRead:self->_session.sessionId upTo:maxUser];
-    [self reloadScrolling:!first];
   };
-  if (_session.archived) [LBAPI.shared fetchArchivedMessages:_session.sessionId after:_cursor done:completion];
-  else [LBAPI.shared fetchMessages:_session.sessionId after:_cursor done:completion];
+  if (_didReadCache) { refresh(); return; }
+  _didReadCache = YES;
+  [cache cachedMessagesForSession:_session.sessionId archived:_session.archived done:^(NSArray<LBMessage *> *list, NSInteger cursor, NSError *error) {
+    typeof(self) owner = weakSelf;
+    if (!owner) return;
+    if (owner->_connectionRevision != LBAPI.shared.connectionRevision || !LBAPI.shared.configured) {
+      owner->_loading = NO; [owner load:NO]; return;
+    }
+    [owner applyMessages:list cursor:cursor animated:NO];
+    refresh();
+  }];
 }
 - (void)reloadScrolling:(BOOL)animated {
   _pendingTableUpdate = YES;

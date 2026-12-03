@@ -77,8 +77,8 @@ class Config18Contracts(unittest.TestCase):
 
     def test_left_swipe_can_return_from_both_config_levels_without_discarding_draft(self):
         load = method('- (void)viewDidLoad')
-        self.assertIn('UISwipeGestureRecognizerDirectionLeft', load)
-        self.assertLess(load.index('[_table addGestureRecognizer:_returnSwipe]'),
+        self.assertIn('^{ [weakSelf returnFromConfig]; }', load)
+        self.assertLess(load.index('LBInstallLeftSwipeBack(self.view'),
                         load.index('if (_selectedSection) { [self rebuild]; return; }'))
         leave = method('- (BOOL)returnFromConfig')
         self.assertIn('[self canReturnFromConfig]', leave)
@@ -94,11 +94,12 @@ class Config18Contracts(unittest.TestCase):
         for guard in ('navigation.topViewController == self', '!navigation.transitionCoordinator',
                       '!navigation.presentedViewController', '!self.presentedViewController'):
             self.assertIn(guard, can_leave)
-        receives = method('- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:')
-        self.assertIn('UIControl.class', receives)
-        self.assertIn('@protocol(UITextInput)', receives)
-        simultaneous = method('- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer\n')
-        self.assertIn('otherGestureRecognizer == _table.panGestureRecognizer', simultaneous)
+        navigation = (ROOT / 'src' / 'LBNavigationController.m').read_text()
+        helper = navigation.split('@implementation LBLeftBackGesture', 1)[1]
+        self.assertIn('UIControl.class', helper)
+        self.assertIn('@protocol(UITextInput)', helper)
+        self.assertIn('other == scroll.panGestureRecognizer', helper)
+        self.assertIn('velocity.x < -40', helper)
         self.assertNotIn('interactivePopGestureRecognizer.enabled', CONFIG)
 
     def test_background_refresh_cannot_detach_open_value_editor(self):

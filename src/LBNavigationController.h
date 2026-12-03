@@ -27,3 +27,7 @@ typedef id<UIViewControllerAnimatedTransitioning> _Nullable (^LBNavigationAnimat
 @end
 
 NS_ASSUME_NONNULL_END
+
+
+// Installs a horizontal back gesture without taking over vertical scrolling or text editing.
+void LBInstallLeftSwipeBack(UIView *view, BOOL (^canReturn)(void), dispatch_block_t returnAction);

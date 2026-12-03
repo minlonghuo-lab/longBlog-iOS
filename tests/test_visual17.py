@@ -37,7 +37,8 @@ class Visual17Contracts(unittest.TestCase):
     def test_theme_is_native_resolved_and_no_shared_asset_change_needed(self):
         # 2.15: memo preview reuses the website article stylesheet (memoSiteStyle),
         # so no native colour bridge or transparent override remains.
-        for text in ('inContentWorld:_world', 'memosPreviewCurrent', '@"memoSiteStyle":@([self memoPreview])',
+        for text in ('inContentWorld:_world', 'memosPreviewCurrent', '@"memoSiteStyle":@(memoPreview)',
+                     'LBReaderBuildPayload(_post, _site, _resources, [self memoPreview]',
                      '_web.backgroundColor = LBTheme.paper'):
             self.assertIn(text, READER)
         self.assertNotIn('applyMemoPreviewTheme', READER)

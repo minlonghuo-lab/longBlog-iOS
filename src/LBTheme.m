@@ -1,4 +1,7 @@
+#import <objc/runtime.h>
+#import <Symbols/NSSymbolEffect.h>
 #import "LB.h"
+#import "LBLayout.h"
 #import "LBAuth.h"
 #import <CoreText/CoreText.h>
 
@@ -313,4 +316,58 @@ NSString *LBRemaining(long long expiresAtMs) {
   if (d <= 0) return @"已过期";
   if (d < 3600) return [NSString stringWithFormat:@"剩 %d 分钟", (int)(d / 60) + 1];
   return [NSString stringWithFormat:@"剩 %d 小时", (int)(d / 3600)];
+}
+
+void LBSetNavigationActivitySymbol(UIImageView *icon, NSString *symbol, BOOL rotating, BOOL bounce) {
+  [icon removeAllSymbolEffects];
+  if (icon.image && LBShouldAnimate(YES)) {
+    [icon setSymbolImage:[UIImage systemImageNamed:symbol] withContentTransition:[NSSymbolReplaceContentTransition replaceDownUpTransition]];
+  } else icon.image = [UIImage systemImageNamed:symbol];
+  if (!LBShouldAnimate(YES)) return;
+  if (rotating) [icon addSymbolEffect:[NSSymbolRotateEffect rotateClockwiseEffect]
+      options:[NSSymbolEffectOptions optionsWithRepeatBehavior:[NSSymbolEffectOptionsRepeatBehavior behaviorContinuous]]];
+  else if (bounce) [icon addSymbolEffect:[NSSymbolBounceEffect effect] options:[NSSymbolEffectOptions optionsWithNonRepeating]];
+}
+
+static const void *LBDeletionKey = &LBDeletionKey;
+BOOL LBNavigationDeletionActive(UIViewController *controller) {
+  return objc_getAssociatedObject(controller, LBDeletionKey) != nil;
+}
+
+dispatch_block_t LBBeginNavigationDeletion(UIViewController *controller, dispatch_block_t refreshHeader) {
+  if (LBNavigationDeletionActive(controller)) return ^{};
+  NSObject *token = [NSObject new];
+  objc_setAssociatedObject(controller, LBDeletionKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  UIView *previous = controller.navigationItem.subtitleView;
+  UIStackView *status = nil;
+  if (refreshHeader) refreshHeader();
+  else {
+    UIImageView *icon = [UIImageView new];
+    icon.tintColor = LBTheme.accent;
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    [icon.widthAnchor constraintEqualToConstant:13].active = YES;
+    [icon.heightAnchor constraintEqualToConstant:13].active = YES;
+    UILabel *label = [UILabel new];
+    label.text = @"正在删除中";
+    label.font = [LBTheme rounded:12 weight:UIFontWeightMedium];
+    label.textColor = LBTheme.muted;
+    status = [[UIStackView alloc] initWithArrangedSubviews:@[icon, label]];
+    status.spacing = 5;
+    status.alignment = UIStackViewAlignmentCenter;
+    controller.navigationItem.subtitleView = status;
+    LBSetNavigationActivitySymbol(icon, @"arrow.triangle.2.circlepath", YES, NO);
+  }
+  NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+  __weak UIViewController *weakController = controller;
+  return ^{
+    // Very fast local deletes still receive a short, legible confirmation.
+    NSTimeInterval delay = MAX(0, .32 - (NSProcessInfo.processInfo.systemUptime - started));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      UIViewController *controller = weakController;
+      if (objc_getAssociatedObject(controller, LBDeletionKey) != token) return;
+      objc_setAssociatedObject(controller, LBDeletionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      if (refreshHeader) refreshHeader();
+      else if (controller.navigationItem.subtitleView == status) controller.navigationItem.subtitleView = previous;
+    });
+  };
 }

@@ -261,17 +261,19 @@
   [alert addAction:[UIAlertAction actionWithTitle:@"永久删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
     (void)action; if (![self canWrite] || revision != self->_revision) return;
     ++self->_revision; self->_working = YES; [self rebuild]; self.navigationItem.prompt = @"正在安全归档…";
+    dispatch_block_t finishDeletion = LBBeginNavigationDeletion(self, nil);
     [LBMemosClient.shared updateMemo:snapshot fields:@{@"rowStatus":@"ARCHIVED"} done:^(NSDictionary *archived, NSError *error) {
-      if (self->_context != LBMemosClient.shared.generation) { [self clearContext]; return; }
+      if (self->_context != LBMemosClient.shared.generation) { finishDeletion(); [self clearContext]; return; }
       if (error || ![archived[@"rowStatus"] isEqual:@"ARCHIVED"]) {
-        self->_working = NO; [self rebuild]; self.navigationItem.prompt = @"归档未确认；未发送永久删除，请刷新核对。";
+        finishDeletion(); self->_working = NO; [self rebuild]; self.navigationItem.prompt = @"归档未确认；未发送永久删除，请刷新核对。";
         if (error && self->_visible) LBMemosShowError(self, error); return;
       }
       // Pass ONLY the normalized archived response into the existing guarded
       // client. No direct DELETE of a NORMAL snapshot, and no retry loop.
-      if (![self->_memo[@"id"] isEqual:archived[@"id"]]) { self->_working = NO; return; }
+      if (![self->_memo[@"id"] isEqual:archived[@"id"]]) { finishDeletion(); self->_working = NO; return; }
       self->_memo = archived; [self rebuild]; self.navigationItem.prompt = @"已归档，正在永久删除…";
       [LBMemosClient.shared deleteArchived:archived done:^(NSError *deleteError) {
+        finishDeletion();
         if (self->_context != LBMemosClient.shared.generation) { [self clearContext]; return; }
         self->_working = NO; [self rebuild];
         if (deleteError) {
@@ -291,7 +293,9 @@
   [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
   [a addAction:[UIAlertAction actionWithTitle:@"永久删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
     (void)action; if (![self canWrite] || revision != self->_revision || ![self->_memo[@"rowStatus"] isEqual:@"ARCHIVED"]) return; ++self->_revision; self->_working = YES; [self rebuild];
+    dispatch_block_t finishDeletion = LBBeginNavigationDeletion(self, nil);
     [LBMemosClient.shared deleteArchived:self->_memo done:^(NSError *error) {
+      finishDeletion();
       if (self->_context != LBMemosClient.shared.generation) { [self clearContext]; return; }
       self->_working = NO; [self rebuild];
       if (error) { self.navigationItem.prompt = error.localizedDescription; if (self->_visible) LBMemosShowError(self, error); }

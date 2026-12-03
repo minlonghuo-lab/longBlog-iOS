@@ -231,6 +231,8 @@ static BOOL WriteCloudDraft(NSURL *url, NSString *noteID, NSDictionary *files, N
 
 @interface LBDraftCloud ()
 @property (nonatomic, readwrite) BOOL syncing;
+@property (nonatomic, readwrite) NSUInteger inspectedDrafts;
+@property (nonatomic, readwrite) NSUInteger totalDrafts;
 @property (nonatomic, copy, readwrite) NSString *statusTitle;
 @property (nonatomic, copy, readwrite) NSString *statusDetail;
 @property (nonatomic, strong, readwrite, nullable) NSDate *lastSync;
@@ -403,6 +405,15 @@ static BOOL WriteCloudDraft(NSURL *url, NSString *noteID, NSDictionary *files, N
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), _scheduled);
 }
 
+- (void)reportDraftsInspected:(NSUInteger)inspected total:(NSUInteger)total binding:(NSString *)binding {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (!self.syncing || !self.enabled || !self->_allowed() || ![binding isEqual:self.folderSelection[@"id"]]) return;
+    self.inspectedDrafts = inspected;
+    self.totalDrafts = total;
+    [NSNotificationCenter.defaultCenter postNotificationName:LBDraftCloudDidChange object:self];
+  });
+}
+
 - (void)show:(NSString *)title detail:(NSString *)detail {
   self.statusTitle = title;
   self.statusDetail = detail;
@@ -440,6 +451,8 @@ static BOOL WriteCloudDraft(NSURL *url, NSString *noteID, NSDictionary *files, N
   if (completion) [_completions addObject:[completion copy]];
   if (self.syncing) { _dirty = YES; return; }
   self.syncing = YES;
+  self.inspectedDrafts = 0;
+  self.totalDrafts = 0;
   [self show:@"正在检查同步" detail:@"可继续编辑，本机保存无需等待 iCloud。"];
   NSURL *workspace = self.store.articlesFolderURL;
   NSString *repository = LBStore.repo.lowercaseString;
@@ -615,9 +628,17 @@ static BOOL WriteCloudDraft(NSURL *url, NSString *noteID, NSDictionary *files, N
   NSMutableSet *names = [NSMutableSet setWithArray:notesByFile.allKeys];
   [names addObjectsFromArray:cloud.allKeys];
   BOOL pending = NO, blocked = NO, imported = NO;
+  NSUInteger inspected = 0;
+  NSTimeInterval lastReport = 0;
   for (NSString *name in names) {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!inspected || now - lastReport > .12) {
+      [self reportDraftsInspected:inspected total:names.count binding:binding];
+      lastReport = now;
+    }
     @autoreleasepool {
       if (![self mayUseWorkspace:root repository:repo binding:binding editID:nil]) { pending = YES; break; }
+      inspected++;
       NSURL *remoteURL = cloud[name];
       NSDictionary *remote = nil;
       if (remoteURL) {
@@ -691,6 +712,7 @@ static BOOL WriteCloudDraft(NSURL *url, NSString *noteID, NSDictionary *files, N
       if (remoteURL && CloudFileUploading(remoteURL)) pending = YES;
     }
   }
+  if (inspected) [self reportDraftsInspected:inspected total:names.count binding:binding];
   allBaselines[repo] = baseline;
   BOOL stored = ![binding isEqual:self.folderSelection[@"id"]] || [allBaselines isEqual:state[@"baselines"]] ||
       [@{@"binding":binding, @"baselines":allBaselines} writeToURL:stateURL error:nil];

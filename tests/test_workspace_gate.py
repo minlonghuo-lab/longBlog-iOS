@@ -30,6 +30,11 @@ class WorkspaceGateTests(unittest.TestCase):
         theme = (SRC / 'LBTheme.m').read_text()
         self.assertIn('!auth.signedIn || auth.reauthenticationRequired) return UIUserInterfaceStyleUnspecified', theme)
         self.assertIn('LBPresentSettingsFromBarButton(source, weakItem)', APP)
+        settings = (SRC / 'LBSettings.m').read_text()
+        shell = settings.split('void LBPresentSettingsFromBarButton(', 1)[1].split('static BOOL LBSettingsOwnerActive', 1)[0]
+        self.assertIn('UIModalPresentationPageSheet', shell)
+        self.assertIn('prefersGrabberVisible = YES', shell)
+        self.assertNotIn('zoomWithOptions:', shell)
         self.assertIn('![modalRoot isKindOfClass:LBSettingsViewController.class]', APP)
         self.assertIn('[presented dismissViewControllerAnimated:NO completion:nil]', APP)
         self.assertIn('[navigation setViewControllers:@[ root ] animated:NO]', APP)
@@ -48,7 +53,7 @@ class WorkspaceGateTests(unittest.TestCase):
         config = (SRC / 'LBConfig.m').read_text()
         self.assertIn('_returnSwipe.direction = UISwipeGestureRecognizerDirectionLeft', chat)
         self.assertIn('[self.navigationController popViewControllerAnimated:LBShouldAnimate(YES)]', chat)
-        self.assertIn('swipe.direction = UISwipeGestureRecognizerDirectionLeft', config)
+        self.assertIn('LBInstallLeftSwipeBack(self.view', config)
         self.assertIn('n.returnAction = ^{ [weakEditor requestReturn]; }', config)
         self.assertIn('放弃本项修改？', config)
 

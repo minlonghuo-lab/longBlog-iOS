@@ -53,7 +53,9 @@ static BOOL LBCRows(id rows, NSNumber *uid, NSString *state) {
 // Atomic: main retires an instance while namespace IO may be executing.
 @property (atomic) BOOL invalidated;
 @end
-@implementation LBMemosDiskCache
+@implementation LBMemosDiskCache {
+  BOOL _initialPullComplete;
+}
 + (dispatch_queue_t)queueForNamespace:(NSString *)namespace {
   static NSMutableDictionary<NSString *, dispatch_queue_t> *queues;
   static dispatch_once_t once;
@@ -145,6 +147,24 @@ static BOOL LBCRows(id rows, NSNumber *uid, NSString *state) {
     _metadata = [_root URLByAppendingPathComponent:@"snapshot.json"];
   } return self;
 }
+- (NSURL *)initialPullReceipt {
+  return [self.root URLByAppendingPathComponent:@"initial-pull-complete"];
+}
+- (BOOL)initialPullComplete { return _initialPullComplete; }
+- (void)markInitialPullComplete:(void (^)(NSError *))done {
+  dispatch_async(self.io, ^{
+    NSError *error = [self prepare];
+    NSURL *receipt = [self initialPullReceipt];
+    if (!error && (![[NSData data] writeToURL:receipt options:NSDataWritingAtomic error:&error] || !LBCProtect(receipt))) {
+      error = error ?: LBCErr(@"无法保存首次同步记录");
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSError *finalError = [self lifecycleError] ?: error;
+      if (!finalError) self->_initialPullComplete = YES;
+      done(finalError);
+    });
+  });
+}
 - (NSError *)prepare {
   if (self.invalidated) return [self lifecycleError];
   NSFileManager *fm = NSFileManager.defaultManager;
@@ -186,7 +206,8 @@ static BOOL LBCRows(id rows, NSNumber *uid, NSString *state) {
       NSURL *invalid = [self.files URLByAppendingPathComponent:[key stringByAppendingString:@".invalid"]];
       if (![NSFileManager.defaultManager fileExistsAtPath:invalid.path] && [a[NSFileType] isEqual:NSFileTypeRegular] && [a[NSFileSize] isEqual:r[@"size"]] && [a[NSFileSize] unsignedLongLongValue] <= LBCFileCap) [available addObject:key];
     }
-    dispatch_async(dispatch_get_main_queue(), ^{ NSError *finalError = [self lifecycleError] ?: error; if (!finalError) { self.snapshots = snapshot; self.available = available; } done(finalError); });
+    BOOL initialComplete = [[NSFileManager.defaultManager attributesOfItemAtPath:[self initialPullReceipt].path error:nil][NSFileType] isEqual:NSFileTypeRegular];
+    dispatch_async(dispatch_get_main_queue(), ^{ NSError *finalError = [self lifecycleError] ?: error; if (!finalError) { self->_initialPullComplete = initialComplete; self.snapshots = snapshot; self.available = available; } done(finalError); });
   });
 }
 - (void)commit:(NSDictionary *)states prune:(BOOL)prune done:(void (^)(NSError *))done {

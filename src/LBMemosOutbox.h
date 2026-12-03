@@ -2,6 +2,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+extern NSNotificationName const LBNetworkConnectionRestored;
+
 extern NSString *const LBMemoOutboxDidChangeNotification;
 extern NSString *const LBMemoOutboxProgressNotification;
 
