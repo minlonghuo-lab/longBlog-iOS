@@ -1,9 +1,11 @@
 #import "LBLayout.h"
 #import "LBAuth.h"
 #import "LBArchive.h"
+#import "LBChatTransition.h"
 
 #pragma mark - Card cell
 @interface LBSessionCell : UITableViewCell
+@property (nonatomic, readonly) UILabel *sessionTitleLabel;
 - (void)apply:(LBSession *)s unread:(BOOL)unread;
 @end
 
@@ -79,6 +81,8 @@
   }
   return self;
 }
+- (UILabel *)sessionTitleLabel { return _title; }
+
 - (void)apply:(LBSession *)s unread:(BOOL)unread {
   [_avatar setSession:s.sessionId];
   _title.text = [@"#" stringByAppendingString:s.shortId];
@@ -243,7 +247,10 @@
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
   UIViewController *from = [self.transitionCoordinator viewControllerForKey:UITransitionContextFromViewControllerKey];
-  if ([from isKindOfClass:LBArchiveViewController.class] || [from isKindOfClass:LBChatViewController.class]) _returnToInitialPage = YES;
+  if ([from isKindOfClass:LBArchiveViewController.class]) _returnToInitialPage = YES;
+  if ([from isKindOfClass:LBChatViewController.class]) {
+    _returnToInitialPage = !((LBChatViewController *)from).usesSessionTitleMotion;
+  }
 }
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
@@ -414,9 +421,33 @@
   [c apply:s unread:[LBSync.shared isUnread:s]];
   return c;
 }
+- (UILabel *)visibleSessionTitleForID:(NSString *)sessionID {
+  CGRect viewport = UIEdgeInsetsInsetRect(_table.bounds, _table.adjustedContentInset);
+  for (NSIndexPath *path in _table.indexPathsForVisibleRows) {
+    if (path.row >= (NSInteger)_displaySessions.count ||
+        ![_displaySessions[path.row].sessionId isEqualToString:sessionID]) continue;
+    LBSessionCell *cell = (LBSessionCell *)[_table cellForRowAtIndexPath:path];
+    UILabel *title = cell.sessionTitleLabel;
+    CGRect frame = [title convertRect:title.bounds toView:_table];
+    if (title.window && !CGRectIsEmpty(frame) && CGRectContainsRect(viewport, frame)) return title;
+  }
+  return nil;
+}
+
+- (void)openVisibleConversation:(LBSession *)session {
+  UINavigationController *navigation = self.navigationController;
+  if (navigation.topViewController != self) return;
+  LBChatViewController *chat = [[LBChatViewController alloc] initWithSession:session];
+  NSString *sessionID = [session.sessionId copy];
+  __weak typeof(self) weakSelf = self;
+  [chat installSessionTitleMotionFromList:self titleSource:^UILabel *{
+    return [weakSelf visibleSessionTitleForID:sessionID];
+  }];
+  [navigation pushViewController:chat animated:YES];
+}
+
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
-  LBSession *s = _displaySessions[ip.row];
-  [self.navigationController pushViewController:[[LBChatViewController alloc] initWithSession:s] animated:YES];
+  if (ip.row < (NSInteger)_displaySessions.count) [self openVisibleConversation:_displaySessions[ip.row]];
 }
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)t trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
   LBSession *s = _displaySessions[ip.row];
@@ -454,7 +485,7 @@
       }]];
     }
     [actions addObject:[UIAction actionWithTitle:@"进入会话" image:[UIImage systemImageNamed:@"bubble.left.and.text.bubble.right"] identifier:nil handler:^(UIAction *a) {
-      [self.navigationController pushViewController:[[LBChatViewController alloc] initWithSession:s] animated:YES];
+      [self openVisibleConversation:s];
     }]];
     [actions addObject:[UIAction actionWithTitle:@"拷贝会话编号" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
       UIPasteboard.generalPasteboard.string = s.shortId;

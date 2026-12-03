@@ -1,4 +1,6 @@
 #import "LBLayout.h"
+#import "LBChatTransition.h"
+#import "LBNavigationController.h"
 
 #pragma mark - Bubble cell
 
@@ -125,6 +127,196 @@
 
 #pragma mark - Chat
 @interface LBChatViewController () <UITableViewDataSource, UITableViewDelegate, UITextViewDelegate, UIGestureRecognizerDelegate>
+@property (nonatomic, readwrite) BOOL usesSessionTitleMotion;
+@property (nonatomic, strong) UILabel *sessionMotionTitle;
+@end
+
+@interface LBChatTitleTransition : NSObject <UIViewControllerAnimatedTransitioning, LBNavigationSwipeAdjusting>
+- (instancetype)initWithChat:(LBChatViewController *)chat source:(LBChatTitleSource)source opening:(BOOL)opening;
+@end
+
+static CGRect LBChatTitleRect(UILabel *label, UIView *host, BOOL displayed) {
+  if (!label.window || label.window != host.window || CGRectIsEmpty(label.bounds)) return CGRectNull;
+  CGRect text = [label textRectForBounds:label.bounds limitedToNumberOfLines:1];
+  CALayer *visibleTitle = displayed ? label.layer.presentationLayer : nil;
+  CALayer *visibleHost = displayed ? host.layer.presentationLayer : nil;
+  if (visibleTitle && visibleHost) return [visibleTitle convertRect:text toLayer:visibleHost];
+  return [label convertRect:text toView:host];
+}
+
+static void LBPositionChatTitle(UILabel *label, CGRect frame) {
+  label.transform = CGAffineTransformMake(frame.size.width / label.bounds.size.width, 0, 0,
+      frame.size.height / label.bounds.size.height, CGRectGetMidX(frame) - label.center.x,
+      CGRectGetMidY(frame) - label.center.y);
+}
+
+static UIView *LBChatTitleRow(UILabel *label) {
+  for (UIView *view = label; view; view = view.superview) {
+    if ([view isKindOfClass:UITableViewCell.class]) return view;
+  }
+  return nil;
+}
+
+@implementation LBChatTitleTransition {
+  __weak LBChatViewController *_chat;
+  LBChatTitleSource _source;
+  BOOL _opening, _reduceMotion;
+  UIViewPropertyAnimator *_motion, *_swipeSettle;
+  __weak UIView *_swipePage;
+  CGAffineTransform _restingTransform;
+  CGFloat _swipeOffset;
+}
+
+- (instancetype)initWithChat:(LBChatViewController *)chat source:(LBChatTitleSource)source opening:(BOOL)opening {
+  if ((self = [super init])) {
+    _chat = chat;
+    _source = [source copy];
+    _opening = opening;
+    _reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+  }
+  return self;
+}
+
+- (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)context {
+  return _reduceMotion ? 0.15 : 0.48;
+}
+
+- (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
+  [[self interruptibleAnimatorForTransition:context] startAnimation];
+}
+
+- (id<UIViewImplicitlyAnimating>)interruptibleAnimatorForTransition:(id<UIViewControllerContextTransitioning>)context {
+  if (_motion) return _motion;
+  UIView *container = context.containerView;
+  UIView *from = [context viewForKey:UITransitionContextFromViewKey];
+  UIView *to = [context viewForKey:UITransitionContextToViewKey];
+  UIViewController *destination = [context viewControllerForKey:UITransitionContextToViewControllerKey];
+  UIView *chatPage = _opening ? to : from;
+  CGRect frame = [context finalFrameForViewController:destination];
+  if (!CGRectIsEmpty(frame)) to.frame = frame;
+  if (_opening || from.superview != container) [container addSubview:to];
+  else [container insertSubview:to belowSubview:from];
+  [container layoutIfNeeded];
+  [to layoutIfNeeded];
+
+  UINavigationController *navigation = _chat.navigationController ?: destination.navigationController;
+  [navigation.navigationBar layoutIfNeeded];
+  UIView *host = navigation.view ?: container;
+  UILabel *rowTitle = _source(), *chatTitle = _chat.sessionMotionTitle;
+  CGRect rowRect = LBChatTitleRect(rowTitle, host, _opening);
+  CGRect chatRect = LBChatTitleRect(chatTitle, host, !_opening);
+  BOOL shareTitle = !_reduceMotion && !CGRectIsEmpty(rowRect) && (_opening || !CGRectIsEmpty(chatRect)) &&
+      [rowTitle.text isEqualToString:chatTitle.text];
+  CGFloat rowAlpha = rowTitle.alpha, titleAlpha = chatTitle.alpha, pageAlpha = chatPage.alpha;
+  CGAffineTransform pageTransform = chatPage.transform;
+  CGRect start = _opening ? rowRect : chatRect;
+  CGRect end = _opening ? chatRect : rowRect;
+  UILabel *movingTitle = nil;
+  if (shareTitle) {
+    movingTitle = [[UILabel alloc] initWithFrame:(CGRect){CGPointZero, start.size}];
+    UILabel *startTitle = _opening ? rowTitle : chatTitle;
+    movingTitle.text = startTitle.text;
+    movingTitle.font = startTitle.font;
+    movingTitle.textColor = startTitle.textColor;
+    movingTitle.textAlignment = NSTextAlignmentCenter;
+    movingTitle.accessibilityElementsHidden = YES;
+    movingTitle.center = CGPointMake(CGRectGetMidX(start), CGRectGetMidY(start));
+    rowTitle.alpha = 0;
+    chatTitle.alpha = 0;
+    [host addSubview:movingTitle];
+  }
+
+  if (_opening) chatPage.alpha = 0;
+  UICubicTimingParameters *timing = [[UICubicTimingParameters alloc]
+      initWithControlPoint1:CGPointMake(0.32, 0.72) controlPoint2:CGPointMake(0, 1)];
+  _motion = [[UIViewPropertyAnimator alloc] initWithDuration:[self transitionDuration:context] timingParameters:timing];
+  _motion.scrubsLinearly = YES;
+  BOOL opening = _opening;
+  [_motion addAnimations:^{
+    chatPage.alpha = opening ? pageAlpha : 0;
+  } delayFactor:opening && shareTitle ? 0.48 : 0];
+  if (movingTitle && !CGRectIsEmpty(end)) {
+    [_motion addAnimations:^{ LBPositionChatTitle(movingTitle, end); }];
+  } else if (movingTitle) {
+    // UIKit mounts custom navigation titles on the first layout pass after push.
+    [self animateOpeningTitle:movingTitle toward:chatTitle inView:host attempts:4];
+  }
+  if (context.isInteractive && !_reduceMotion) {
+    _swipePage = chatPage;
+    _restingTransform = pageTransform;
+  }
+
+  __weak typeof(self) weakSelf = self;
+  LBChatTitleSource source = _source;
+  [_motion addCompletion:^(UIViewAnimatingPosition position) {
+    BOOL cancelled = context.transitionWasCancelled;
+    [weakSelf finish];
+    [UIView performWithoutAnimation:^{
+      [movingTitle removeFromSuperview];
+      if (shareTitle) {
+        rowTitle.alpha = rowAlpha;
+        chatTitle.alpha = titleAlpha;
+      }
+      if (cancelled) [to removeFromSuperview];
+      if (!opening && !cancelled) [from removeFromSuperview];
+      chatPage.alpha = pageAlpha;
+      chatPage.transform = pageTransform;
+    }];
+    [context completeTransition:!cancelled];
+    if (!cancelled && UIAccessibilityIsVoiceOverRunning()) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (navigation.topViewController != destination || !destination.viewIfLoaded.window) return;
+        UIView *focus = opening ? chatTitle : LBChatTitleRow(source());
+        if (focus.window) UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, focus);
+      });
+    }
+  }];
+  return _motion;
+}
+
+- (void)animateOpeningTitle:(UILabel *)movingTitle toward:(UILabel *)chatTitle inView:(UIView *)host
+                   attempts:(NSUInteger)attempts {
+  __weak typeof(self) weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    typeof(self) self = weakSelf;
+    if (!self || !self->_motion || !movingTitle.superview) return;
+    CGRect target = LBChatTitleRect(chatTitle, host, NO);
+    if (!CGRectIsEmpty(target)) {
+      [self->_motion addAnimations:^{ LBPositionChatTitle(movingTitle, target); }];
+    } else if (attempts > 1) {
+      [self animateOpeningTitle:movingTitle toward:chatTitle inView:host attempts:attempts - 1];
+    } else {
+      [self->_motion addAnimations:^{ movingTitle.alpha = 0; }];
+    }
+  });
+}
+
+- (void)moveWithSwipeOffset:(CGPoint)offset progress:(CGFloat)progress {
+  _swipeOffset = offset.x;
+  _swipePage.transform = CGAffineTransformTranslate(_restingTransform, offset.x, 0);
+}
+
+- (void)settleSwipeCommitting:(BOOL)commit progress:(CGFloat)progress velocity:(CGFloat)velocity {
+  UIView *page = _swipePage;
+  if (!page) return;
+  CGFloat direction = _swipeOffset < 0 ? -1 : 1;
+  CGFloat target = commit ? direction * CGRectGetWidth(page.bounds) : 0;
+  CGFloat distance = target - _swipeOffset;
+  CGFloat relativeVelocity = fabs(distance) > 1 ? MAX(-3, MIN(3, velocity / distance)) : 0;
+  UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86
+      initialVelocity:CGVectorMake(relativeVelocity, 0)];
+  NSTimeInterval duration = MAX(0.10, 0.48 * (commit ? 1 - progress : progress));
+  CGAffineTransform settling = CGAffineTransformTranslate(_restingTransform, target, 0);
+  _swipeSettle = [[UIViewPropertyAnimator alloc] initWithDuration:duration timingParameters:timing];
+  [_swipeSettle addAnimations:^{ page.transform = settling; }];
+  [_swipeSettle startAnimation];
+}
+
+- (void)finish {
+  if (_swipeSettle.state == UIViewAnimatingStateActive) [_swipeSettle stopAnimation:YES];
+  _swipeSettle = nil;
+  _motion = nil;
+}
 @end
 
 @implementation LBChatViewController {
@@ -165,11 +357,33 @@
 }
 - (NSString *)sessionId { return _session.sessionId; }
 
+- (void)installSessionTitleMotionFromList:(UIViewController *)list titleSource:(LBChatTitleSource)source {
+  if (![list.navigationController isKindOfClass:LBNavigationController.class]) return;
+  self.usesSessionTitleMotion = YES;
+  LBNavigationController *navigation = (LBNavigationController *)list.navigationController;
+  __weak typeof(self) weakSelf = self;
+  [navigation registerNavigationMotionForDetail:self fromList:list allowsReverseSwipe:YES
+      animatorProvider:^id<UIViewControllerAnimatedTransitioning>(BOOL opening) {
+    LBChatViewController *chat = weakSelf;
+    return chat ? [[LBChatTitleTransition alloc] initWithChat:chat source:source opening:opening] : nil;
+  }];
+}
+
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
   self.title = [@"#" stringByAppendingString:_session.shortId];
   self.navigationItem.subtitle = _session.archived ? @"过期归档 · 只读，不可继续回复" : [NSString stringWithFormat:@"访客会话 · %@", LBRemaining(_session.expiresAt)];
+  if (self.usesSessionTitleMotion) {
+    UILabel *title = [UILabel new];
+    title.text = self.title;
+    title.font = [LBTheme wenkai:17 weight:UIFontWeightSemibold];
+    title.textColor = LBTheme.ink;
+    title.accessibilityTraits |= UIAccessibilityTraitHeader;
+    UIStackView *titleView = [[UIStackView alloc] initWithArrangedSubviews:@[ title ]];
+    self.sessionMotionTitle = title;
+    self.navigationItem.titleView = titleView;
+  }
   _table = [UITableView new];
   _table.translatesAutoresizingMaskIntoConstraints = NO;
   _table.backgroundColor = UIColor.clearColor;
@@ -189,6 +403,9 @@
   _returnSwipe.direction = UISwipeGestureRecognizerDirectionLeft;
   _returnSwipe.delegate = self;
   [_table addGestureRecognizer:_returnSwipe];
+  [self updateReturnGesture:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateReturnGesture:)
+      name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
   UIBarButtonItem *copy = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"number"] menu:
       [UIMenu menuWithChildren:@[ [UIAction actionWithTitle:@"拷贝会话编号" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
                                                     handler:^(UIAction *a) {
@@ -200,6 +417,10 @@
   [self load:YES];
   [self loadContact];
 }
+- (void)updateReturnGesture:(NSNotification *)notification {
+  _returnSwipe.enabled = !self.usesSessionTitleMotion || UIAccessibilityIsReduceMotionEnabled();
+}
+
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
   UINavigationController *navigation = self.navigationController;
   return gestureRecognizer != _returnSwipe ||
@@ -219,7 +440,8 @@
 }
 - (void)swipedBack:(UISwipeGestureRecognizer *)recognizer {
   if (recognizer.state == UIGestureRecognizerStateRecognized) {
-    [self.navigationController popViewControllerAnimated:LBShouldAnimate(YES)];
+    if (self.usesSessionTitleMotion) [self.navigationController popViewControllerAnimated:YES];
+    else [self.navigationController popViewControllerAnimated:LBShouldAnimate(YES)];
   }
 }
 - (void)loadContact {
@@ -429,7 +651,10 @@
   _poll = nil;
 }
 
-- (void)dealloc { [_poll invalidate]; }
+- (void)dealloc {
+  [NSNotificationCenter.defaultCenter removeObserver:self];
+  [_poll invalidate];
+}
 
 - (void)load:(BOOL)first {
   if (_loading || (UIApplication.sharedApplication.applicationState != UIApplicationStateActive && !first)) return;

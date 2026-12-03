@@ -268,6 +268,7 @@ UITableView *LBGlassTable(UIViewController *vc, id<UITableViewDataSource, UITabl
 UIView *LBNotice(NSString *icon, NSString *title, NSString *body, NSString *_Nullable button, void (^_Nullable action)(void));
 /// Presents the account and personal settings sheet.
 void LBPresentSettings(UIViewController *from);
+void LBPresentSettingsFromBarButton(UIViewController *from, UIBarButtonItem *_Nullable sourceItem);
 UIBarButtonItem *LBAccountBarButton(UIViewController *controller);
 
 NS_ASSUME_NONNULL_END

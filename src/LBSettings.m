@@ -23,9 +23,26 @@ typedef NS_ENUM(NSInteger, LBSettingsPage) {
 @end
 
 @interface LBSettingsViewController () <UIAdaptivePresentationControllerDelegate>
+@property (nonatomic, weak) UIViewController *sourceController;
+@property (nonatomic, weak) UIBarButtonItem *sourceBarButtonItem;
+- (void)close;
 @end
 
+static UIBarButtonItem *LBVisibleSettingsAnchor(UIViewController *source, UIBarButtonItem *item) {
+  if (!item || !source.viewIfLoaded.window) return nil;
+  UINavigationController *navigation = source.navigationController;
+  if (navigation && (navigation.topViewController != source || navigation.navigationBarHidden)) return nil;
+  UITabBarController *tabs = source.tabBarController;
+  UIViewController *selected = tabs.selectedTab.viewController ?: tabs.selectedViewController;
+  if (tabs && selected != (navigation ?: source)) return nil;
+  return [source.navigationItem.rightBarButtonItems containsObject:item] ? item : nil;
+}
+
 void LBPresentSettings(UIViewController *from) {
+  LBPresentSettingsFromBarButton(from, nil);
+}
+
+void LBPresentSettingsFromBarButton(UIViewController *from, UIBarButtonItem *sourceItem) {
   UIViewController *top = from.tabBarController ?: from;
   if (!top.viewIfLoaded.window) return;
   while (YES) {
@@ -41,7 +58,25 @@ void LBPresentSettings(UIViewController *from) {
   navigation.presentationController.delegate = settings;
   navigation.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
   navigation.sheetPresentationController.prefersGrabberVisible = YES;
-  [top presentViewController:navigation animated:YES completion:nil];
+  if (top == (from.tabBarController ?: from) && LBVisibleSettingsAnchor(from, sourceItem)) {
+    settings.sourceController = from;
+    settings.sourceBarButtonItem = sourceItem;
+  }
+  if (UIAccessibilityIsReduceMotionEnabled()) {
+    navigation.preferredTransition = [UIViewControllerTransition crossDissolveTransition];
+  } else if (settings.sourceBarButtonItem) {
+    __weak LBSettingsViewController *weakSettings = settings;
+    navigation.preferredTransition = [UIViewControllerTransition zoomWithOptions:nil
+        sourceBarButtonItemProvider:^UIBarButtonItem *(UIZoomTransitionSourceViewProviderContext *context) {
+      LBSettingsViewController *current = weakSettings;
+      return LBVisibleSettingsAnchor(current.sourceController, current.sourceBarButtonItem);
+    }];
+  }
+  [top presentViewController:navigation animated:YES completion:^{
+    if (UIAccessibilityIsVoiceOverRunning() && navigation.presentingViewController && !navigation.isBeingDismissed) {
+      UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, settings.navigationItem.rightBarButtonItem);
+    }
+  }];
 }
 
 static BOOL LBSettingsOwnerActive(void) {
@@ -269,7 +304,20 @@ static NSString *LBSettingsTrim(NSString *text) {
 }
 
 - (void)close {
-  [self dismissViewControllerAnimated:YES completion:nil];
+  [self dismissViewControllerAnimated:YES completion:^{ [self restorePresentationFocus]; }];
+}
+
+- (void)restorePresentationFocus {
+  UIBarButtonItem *anchor = LBVisibleSettingsAnchor(self.sourceController, self.sourceBarButtonItem);
+  self.sourceController = nil;
+  self.sourceBarButtonItem = nil;
+  if (anchor && UIAccessibilityIsVoiceOverRunning()) {
+    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, anchor);
+  }
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+  [self restorePresentationFocus];
 }
 
 - (void)presentationControllerDidAttemptToDismiss:(UIPresentationController *)presentationController {
@@ -751,8 +799,12 @@ static NSString *LBSettingsTrim(NSString *text) {
     typeof(self) self = weakSelf;
     if (!self) return;
     [self setDirty:NO];
-    if (dismissSheet) [self dismissViewControllerAnimated:YES completion:nil];
-    else [self.navigationController popViewControllerAnimated:YES];
+    if (dismissSheet) {
+      LBSettingsViewController *settings = (LBSettingsViewController *)self.navigationController.viewControllers.firstObject;
+      [settings close];
+    } else {
+      [self.navigationController popViewControllerAnimated:YES];
+    }
   }]];
   [self presentViewController:prompt animated:YES completion:nil];
 }

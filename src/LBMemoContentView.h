@@ -1,4 +1,5 @@
 #import "LBMemos.h"
+#import "LBImageLightbox.h"
 NS_ASSUME_NONNULL_BEGIN
 // Owns only local, nonpersistent rendering state; credentials never enter WebKit.
 @interface LBMemoContentView : UIView
@@ -7,7 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^playMedia)(NSDictionary *resource); // Legacy fallback only.
 @property (nonatomic, copy, nullable) void (^installMedia)(UIView *host, NSDictionary *resource);
 @property (nonatomic, copy, nullable) void (^resetMedia)(void);
-@property (nonatomic, copy, nullable) void (^openDiagram)(NSString *dataURL, NSUInteger generation);
+@property (nonatomic, copy, nullable) void (^openDiagram)(NSString *dataURL, NSUInteger generation, LBLightboxAnchorProvider source);
 @property (nonatomic, copy, nullable) void (^resetDiagram)(void);
 - (void)displayMemo:(NSDictionary *)memo generation:(NSUInteger)generation;
 + (void)prewarmMemoImages:(NSDictionary *)memo generation:(NSUInteger)generation;

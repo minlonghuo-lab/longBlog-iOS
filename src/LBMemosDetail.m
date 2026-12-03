@@ -51,16 +51,13 @@
     } else {
       viewer = [[LBReaderImageController alloc] initWithLocalFile:file];
     }
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:viewer];
-    nav.modalPresentationStyle = UIModalPresentationFullScreen;
-    LBInstallMemoImageZoom(nav, gallery, thumbnail);
-    [self presentViewController:nav animated:YES completion:nil];
+    LBPresentMemoLightbox(self, viewer, thumbnail);
   };
-  _content.openDiagram = ^(NSString *dataURL, NSUInteger generation) {
+  _content.openDiagram = ^(NSString *dataURL, NSUInteger generation, LBLightboxAnchorProvider source) {
     typeof(self) self = weakSelf;
     if (!self || !self->_visible || generation != self->_context || generation != LBMemosClient.shared.generation || self.presentedViewController) return;
     LBDiagramPreviewController *preview = [LBDiagramPreviewController previewWithDataURL:dataURL memoGeneration:@(generation)];
-    if (preview) [self presentViewController:preview animated:YES completion:nil];
+    [preview presentFrom:self anchor:source];
   };
   _content.resetDiagram = ^{
     typeof(self) self = weakSelf;

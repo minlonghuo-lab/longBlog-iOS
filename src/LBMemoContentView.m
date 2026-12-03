@@ -623,7 +623,17 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
   if ([type isEqual:@"diagram"]) {
     if (body.count != 4 || !_ready || !_visible || ![body[@"value"] isKindOfClass:NSString.class] ||
         [body[@"value"] length] > 8000000 || ![body[@"value"] hasPrefix:@"data:image/svg+xml;charset=utf-8,"]) return;
-    if (self.openDiagram) self.openDiagram(body[@"value"], _generation);
+    NSString *dataURL = body[@"value"];
+    NSUInteger revision = _revision;
+    __weak typeof(self) weakSelf = self;
+    LBResolveWebLightboxAnchor(_web, _world, ^(LBLightboxAnchor *anchor) {
+      typeof(self) current = weakSelf;
+      if (!current || !current->_visible || ![current currentRevision:revision] || !current.openDiagram) return;
+      current.openDiagram(dataURL, current->_generation, ^LBLightboxAnchor *{
+        typeof(self) owner = weakSelf;
+        return [owner currentRevision:revision] ? anchor : nil;
+      });
+    });
     return;
   }
   if ([type isEqual:@"height"] && [body[@"value"] isKindOfClass:NSNumber.class]) {

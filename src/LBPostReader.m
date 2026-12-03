@@ -3,6 +3,7 @@
 #import "LBReaderBodyPath.h"
 #import "LBMdStore.h"
 #import "LBDiagramPreview.h"
+#import "LBImageLightbox.h"
 #import "LBMemos.h"
 #import "LBMemosCache.h"
 #import "LBPostEditor.h"
@@ -130,7 +131,10 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
 @end
 
 #pragma mark - Bounded native image preview
-@interface LBReaderImageController () <UIScrollViewDelegate, NSURLSessionDataDelegate, UIGestureRecognizerDelegate>
+@interface LBReaderImageController () <UIScrollViewDelegate, NSURLSessionDataDelegate>
+@property (nonatomic, strong, nullable) UIImage *previewImage;
+@property (nonatomic, strong, nullable) NSNumber *previewMemoGeneration;
+- (UIScrollView *)lightboxViewport;
 @end
 @implementation LBReaderImageController {
   NSURL *_url;
@@ -147,7 +151,6 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   BOOL _accepted;
   NSUInteger _imageGeneration;
   CGSize _fitViewport;
-  UIPanGestureRecognizer *_panDismiss;
 }
 - (instancetype)initWithURL:(NSURL *)url { if ((self = [super init])) _url = url; return self; }
 - (instancetype)initWithLocalFile:(NSURL *)file { if ((self = [super init])) { _localFile = file; } return self; }
@@ -161,10 +164,14 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
 }
 - (void)viewDidLoad {
   [super viewDidLoad];
-  self.view.backgroundColor = _embeddedInGallery ? UIColor.clearColor : UIColor.blackColor;
+  self.view.backgroundColor = UIColor.clearColor;
+  if (self.previewMemoGeneration) {
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(previewAccountChanged:) name:LBMemosDidChange object:nil];
+  }
   if (!_embeddedInGallery) {
     self.title = @"图片预览";
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
+    self.navigationItem.leftBarButtonItem.accessibilityLabel = @"关闭图片预览";
   }
   _scroll = [UIScrollView new]; _scroll.delegate = self; _scroll.translatesAutoresizingMaskIntoConstraints = NO;
   _scroll.minimumZoomScale = 1; _scroll.maximumZoomScale = 5; _scroll.bouncesZoom = YES;
@@ -176,13 +183,12 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
     [_scroll.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
     [_scroll.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor]]];
   _image = [UIImageView new]; _image.contentMode = UIViewContentModeScaleAspectFit;
-  _image.accessibilityLabel = @"文章图片；双指缩放，双击放大，下滑退出"; _image.isAccessibilityElement = YES;
+  _image.accessibilityLabel = @"图片；双指缩放，双击放大，下滑退出"; _image.isAccessibilityElement = YES;
+  _image.image = self.previewImage;
+  self.previewImage = nil;
   [_scroll addSubview:_image];
   UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(zoom:)];
   doubleTap.numberOfTapsRequired = 2; [_scroll addGestureRecognizer:doubleTap];
-  _panDismiss = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanDismiss:)];
-  _panDismiss.delegate = self;
-  [self.view addGestureRecognizer:_panDismiss];
   _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
   _spinner.color = UIColor.whiteColor; _spinner.translatesAutoresizingMaskIntoConstraints = NO;
   [self.view addSubview:_spinner];
@@ -332,51 +338,26 @@ static BOOL LBReaderSameOrigin(NSURL *a, NSURL *b) {
   _image.center = CGPointMake(MAX(b.width, s.width) / 2, MAX(b.height, s.height) / 2);
 }
 - (void)zoom:(UITapGestureRecognizer *)tap {
-  if (_scroll.zoomScale > 1.1) { [_scroll setZoomScale:1 animated:YES]; return; }
+  BOOL animate = !UIAccessibilityIsReduceMotionEnabled();
+  if (_scroll.zoomScale > 1.1) { [_scroll setZoomScale:1 animated:animate]; return; }
   CGPoint p = [tap locationInView:_image]; CGSize b = _scroll.bounds.size;
-  [_scroll zoomToRect:CGRectMake(p.x-b.width/6, p.y-b.height/6, b.width/3, b.height/3) animated:YES];
+  [_scroll zoomToRect:CGRectMake(p.x-b.width/6, p.y-b.height/6, b.width/3, b.height/3) animated:animate];
 }
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
-  if (gestureRecognizer == _panDismiss) {
-    if (_scroll.zoomScale > 1.05 && _scroll.contentOffset.y > 5) return NO;
-    CGPoint v = [_panDismiss velocityInView:self.view];
-    return v.y > 0 && fabs(v.y) > fabs(v.x) * (_embeddedInGallery ? 1.25 : 1.0);
-  }
-  return YES;
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-  if (g == _panDismiss) return !_embeddedInGallery;
-  return NO;
-}
-- (void)handlePanDismiss:(UIPanGestureRecognizer *)pan {
-  CGPoint t = [pan translationInView:self.view];
-  if (t.y < 0) t.y = 0;
-  UIView *backdrop = _embeddedInGallery ? (self.parentViewController.view ?: self.view) : self.view;
-  if (pan.state == UIGestureRecognizerStateChanged) {
-    CGFloat progress = MIN(1.0, t.y / 240.0);
-    CGFloat scale = 1.0 - progress * 0.25;
-    backdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:MAX(0.1, 1.0 - progress * 0.75)];
-    if (!UIAccessibilityIsReduceMotionEnabled())
-      _scroll.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, t.y), scale, scale);
-  } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-    CGPoint v = [pan velocityInView:self.view];
-    if (pan.state == UIGestureRecognizerStateEnded && (t.y > 60 || v.y > 450)) {
-      [self close];
-    } else {
-      [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:0 animations:^{
-        backdrop.backgroundColor = UIColor.blackColor;
-        self->_scroll.transform = CGAffineTransformIdentity;
-      } completion:nil];
-    }
-  }
-}
+- (UIScrollView *)lightboxViewport { return _scroll; }
+- (BOOL)accessibilityPerformEscape { [self close]; return YES; }
 - (void)stopImageLoad {
   _imageGeneration++;
   [_session invalidateAndCancel]; _session = nil; _bytes = nil; _accepted = NO;
 }
-- (void)close { [self stopImageLoad]; [(self.navigationController ?: self) dismissViewControllerAnimated:YES completion:nil]; }
+- (void)close { [(self.navigationController ?: self) dismissViewControllerAnimated:YES completion:nil]; }
+- (void)previewAccountChanged:(NSNotification *)notification {
+  if (self.previewMemoGeneration.unsignedIntegerValue == LBMemosClient.shared.generation) return;
+  [self stopImageLoad];
+  _image.image = nil;
+  [(self.navigationController ?: self) dismissViewControllerAnimated:NO completion:nil];
+}
 - (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; [self stopImageLoad]; }
-- (void)dealloc { [_session invalidateAndCancel]; }
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; [_session invalidateAndCancel]; }
 @end
 
 #pragma mark - Swipeable multi-image gallery
@@ -386,38 +367,45 @@ void LBRegisterMemoThumbnail(LBMemoThumbnailGroup *group, NSUInteger index, UIIm
   objc_setAssociatedObject(thumbnail, &LBMemoThumbnailGroupKey, group, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static BOOL LBMemoThumbnailIsVisible(UIView *view) {
-  UIWindow *window = view.window;
-  if (!window || CGRectIsEmpty(view.bounds)) return NO;
-  CGRect visible = [view convertRect:view.bounds toView:window];
-  for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
-    if (ancestor.hidden || ancestor.alpha <= 0.01) return NO;
-    if (ancestor.clipsToBounds || ancestor == window) {
-      visible = CGRectIntersection(visible, [ancestor convertRect:ancestor.bounds toView:window]);
-      if (CGRectIsEmpty(visible)) return NO;
-    }
-  }
-  return YES;
+@interface LBImageGalleryController () <UIPageViewControllerDataSource, UIPageViewControllerDelegate>
+@property (nonatomic, strong, nullable) UIImage *previewImage;
+- (UIScrollView *)lightboxViewport;
+@end
+
+static void LBPresentReaderLightbox(UIViewController *from, UIViewController *viewer, LBLightboxAnchorProvider source) {
+  if (!from.viewIfLoaded.window || from.presentedViewController || !viewer) return;
+  BOOL gallery = [viewer isKindOfClass:LBImageGalleryController.class];
+  UIImage *placeholder = source ? source().previewImage : nil;
+  if (gallery) ((LBImageGalleryController *)viewer).previewImage = placeholder;
+  else ((LBReaderImageController *)viewer).previewImage = placeholder;
+  UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:viewer];
+  navigation.view.backgroundColor = UIColor.clearColor;
+  __weak UIViewController *weakViewer = viewer;
+  __weak UINavigationController *weakNavigation = navigation;
+  LBInstallImageLightbox(navigation, source, ^UIScrollView *{
+    return gallery ? [(LBImageGalleryController *)weakViewer lightboxViewport] : [(LBReaderImageController *)weakViewer lightboxViewport];
+  }, ^NSArray<UIView *> *{
+    UINavigationBar *bar = weakNavigation.navigationBar;
+    return bar ? @[bar] : @[];
+  }, UIColor.blackColor);
+  [from presentViewController:navigation animated:YES completion:nil];
 }
 
-void LBInstallMemoImageZoom(UIViewController *presented, LBImageGalleryController *gallery, UIView *tappedThumbnail) {
-  if (UIAccessibilityIsReduceMotionEnabled()) {
-    presented.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
-    return;
-  }
+void LBPresentMemoLightbox(UIViewController *from, UIViewController *viewer, UIView *tappedThumbnail) {
   LBMemoThumbnailGroup *group = objc_getAssociatedObject(tappedThumbnail, &LBMemoThumbnailGroupKey);
-  if (!group || !LBMemoThumbnailIsVisible(tappedThumbnail)) return;
+  LBImageGalleryController *gallery = [viewer isKindOfClass:LBImageGalleryController.class] ? (LBImageGalleryController *)viewer : nil;
+  BOOL isGallery = gallery != nil;
+  if (!isGallery) ((LBReaderImageController *)viewer).previewMemoGeneration = @(LBMemosClient.shared.generation);
   __weak LBImageGalleryController *weakGallery = gallery;
-  presented.preferredTransition = [UIViewControllerTransition zoomWithOptions:nil sourceViewProvider:^UIView *(UIZoomTransitionSourceViewProviderContext *ctx) {
-    // Read at transition time, not tap time. A standalone preview contains only index zero.
-    UIImageView *target = [group objectForKey:@(weakGallery.currentIndex)];
-    if (UIAccessibilityIsReduceMotionEnabled() || !LBMemoThumbnailIsVisible(target) ||
-        objc_getAssociatedObject(target, &LBMemoThumbnailGroupKey) != group) return nil;
-    return target;
-  }];
+  __weak UIView *weakThumbnail = tappedThumbnail;
+  LBPresentReaderLightbox(from, viewer, ^LBLightboxAnchor *{
+    UIImageView *target = isGallery ? [group objectForKey:@(weakGallery.currentIndex)] : (UIImageView *)weakThumbnail;
+    if (![target isKindOfClass:UIImageView.class] || (group && objc_getAssociatedObject(target, &LBMemoThumbnailGroupKey) != group)) return nil;
+    LBLightboxAnchor *anchor = [LBLightboxAnchor anchorWithView:target rect:CGRectNull];
+    anchor.previewImage = target.image;
+    return anchor;
+  });
 }
-@interface LBImageGalleryController () <UIPageViewControllerDataSource, UIPageViewControllerDelegate>
-@end
 @implementation LBImageGalleryController {
   NSArray<NSDictionary *> *_memoResources;
   NSArray<NSURL *> *_localFiles;
@@ -460,10 +448,11 @@ void LBInstallMemoImageZoom(UIViewController *presented, LBImageGalleryControlle
 }
 - (void)viewDidLoad {
   [super viewDidLoad];
-  self.view.backgroundColor = UIColor.blackColor;
+  self.view.backgroundColor = UIColor.clearColor;
   self.dataSource = self;
   self.delegate = self;
   self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(closeGallery)];
+  self.navigationItem.leftBarButtonItem.accessibilityLabel = @"关闭图片预览";
   UINavigationBarAppearance *bar = [UINavigationBarAppearance new];
   [bar configureWithTransparentBackground];
   bar.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
@@ -473,6 +462,8 @@ void LBInstallMemoImageZoom(UIViewController *presented, LBImageGalleryControlle
   self.navigationController.navigationBar.tintColor = UIColor.whiteColor;
   LBReaderImageController *initial = [self pageAtIndex:_currentIndex];
   if (initial) {
+    initial.previewImage = self.previewImage;
+    self.previewImage = nil;
     [self setViewControllers:@[ initial ] direction:UIPageViewControllerNavigationDirectionForward animated:NO completion:nil];
   }
   [self updateTitleAndPrefetch];
@@ -502,6 +493,10 @@ void LBInstallMemoImageZoom(UIViewController *presented, LBImageGalleryControlle
     }
   }
 }
+- (UIScrollView *)lightboxViewport {
+  return [(LBReaderImageController *)self.viewControllers.firstObject lightboxViewport];
+}
+- (BOOL)accessibilityPerformEscape { [self closeGallery]; return YES; }
 - (void)closeGallery {
   [self dismissViewControllerAnimated:YES completion:nil];
 }
@@ -1003,6 +998,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   BOOL _initialTopPending, _initialTopDOMSettled;
   NSUInteger _initialTopCompletionGeneration;
   NSUInteger _loadGeneration;
+  NSUInteger _lightboxRequest;
 }
 + (void)prewarmReader {
   static dispatch_once_t appearOnce;
@@ -1466,6 +1462,25 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   return self.isViewLoaded && self.view.window && nav.topViewController == self &&
       !nav.transitionCoordinator && !self.presentedViewController && !self.isBeingDismissed && !self.isMovingFromParentViewController;
 }
+- (void)presentLightboxViewer:(UIViewController *)viewer {
+  if (!viewer) return;
+  NSUInteger generation = _loadGeneration, request = ++_lightboxRequest;
+  __weak typeof(self) weakSelf = self;
+  LBResolveWebLightboxAnchor(_web, _world, ^(LBLightboxAnchor *anchor) {
+    typeof(self) owner = weakSelf;
+    if (!owner || owner->_lightboxRequest != request || owner->_loadGeneration != generation ||
+        ![owner memosPreviewCurrent] || ![owner canActOnReader]) return;
+    LBLightboxAnchorProvider source = ^LBLightboxAnchor *{
+      typeof(self) current = weakSelf;
+      return current && current->_loadGeneration == generation ? anchor : nil;
+    };
+    if ([viewer isKindOfClass:LBDiagramPreviewController.class]) {
+      [(LBDiagramPreviewController *)viewer presentFrom:owner anchor:source];
+    } else {
+      LBPresentReaderLightbox(owner, viewer, source);
+    }
+  });
+}
 - (BOOL)isEntry:(NSURL *)url { return url.isFileURL && [url.URLByStandardizingPath.path isEqualToString:_entry.URLByStandardizingPath.path]; }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
   if (![self memosPreviewCurrent]) return;
@@ -1482,7 +1497,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     if (!_ready || !_rendered || value.length > 8000000 || ![self canActOnReader]) return;
     NSNumber *generation = [self memoPreview] ? @(LBMemosClient.shared.generation) : nil;
     LBDiagramPreviewController *preview = [LBDiagramPreviewController previewWithDataURL:value memoGeneration:generation];
-    if (preview) [self presentViewController:preview animated:YES completion:nil];
+    [self presentLightboxViewer:preview];
     return;
   }
   if (value.length > 262144) return;
@@ -1519,11 +1534,11 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     if (!file) return;
     UTType *fileType = [UTType typeWithFilenameExtension:file.pathExtension];
     if ([type isEqualToString:@"image"] && [fileType conformsToType:UTTypeImage]) {
-      UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:[[LBReaderImageController alloc] initWithLocalFile:file]];
-      navigation.modalPresentationStyle = UIModalPresentationFullScreen;
-      [self presentViewController:navigation animated:YES completion:nil];
+      [self presentLightboxViewer:[[LBReaderImageController alloc] initWithLocalFile:file]];
     } else if ([type isEqualToString:@"attachment"]) {
-      if ([fileType conformsToType:UTTypeAudio] || [fileType conformsToType:UTTypeMovie]) {
+      if ([fileType conformsToType:UTTypeImage] && ![fileType conformsToType:UTTypeSVG]) {
+        LBPresentReaderLightbox(self, [[LBReaderImageController alloc] initWithLocalFile:file], nil);
+      } else if ([fileType conformsToType:UTTypeAudio] || [fileType conformsToType:UTTypeMovie]) {
         AVPlayerViewController *player = [AVPlayerViewController new]; player.player = [AVPlayer playerWithURL:file];
         [self presentViewController:player animated:YES completion:^{ [player.player play]; }];
       } else {
@@ -1537,9 +1552,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   if (!LBReaderHTTPS(url)) return;
   if ([type isEqualToString:@"image"] && LBReaderSameOrigin(url, _site)) {
     if (self.presentedViewController) return;
-    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:[[LBReaderImageController alloc] initWithURL:url]];
-    navigation.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:navigation animated:YES completion:nil];
+    [self presentLightboxViewer:[[LBReaderImageController alloc] initWithURL:url]];
   } else if ([type isEqualToString:@"attachment"]) {
     UTType *fileType = [UTType typeWithFilenameExtension:url.pathExtension];
     if ([fileType conformsToType:UTTypeAudio] || [fileType conformsToType:UTTypeMovie]) {

@@ -18,7 +18,7 @@ class Diagram18Tests(unittest.TestCase):
                      '[_scroll.topAnchor constraintEqualToAnchor:bar.bottomAnchor',
                      '_scroll.minimumZoomScale = 1', '_scroll.maximumZoomScale = 5',
                      'doubleTap.numberOfTapsRequired = 2', 'accessibilityPerformEscape',
-                     'prefersGrabberVisible = YES', '@selector(resetZoom)'):
+                     'LBInstallImageLightbox(self, source,', '@selector(resetZoom)'):
             self.assertIn(text, VIEWER)
         self.assertNotIn('naturalWidth', VIEWER)
 
