@@ -209,7 +209,7 @@
     animationControllerForOperation:(UINavigationControllerOperation)operation
     fromViewController:(UIViewController *)from toViewController:(UIViewController *)to {
   if (![nav isKindOfClass:LBNavigationController.class]) return nil;
-  LBCardZoom *animator = [(LBNavigationController *)nav cardZoomForOperation:operation from:from to:to];
+  id<UIViewControllerAnimatedTransitioning> animator = [(LBNavigationController *)nav cardZoomForOperation:operation from:from to:to];
   if (animator && operation == UINavigationControllerOperationPop) _cardReturningNavigationController = nav;
   return animator;
 }
@@ -253,13 +253,15 @@ static BOOL LBWorkspaceUnlocked(void) {
 
 UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
   __weak UIViewController *weakController = controller;
+  __block __weak UIBarButtonItem *weakItem = nil;
   UIImage *avatar = [UIImage systemImageNamed:@"person.crop.circle.fill"
                             withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]];
   UIAction *action = [UIAction actionWithTitle:@"" image:avatar identifier:nil handler:^(UIAction *sender) {
     UIViewController *source = weakController;
-    if (source) LBPresentSettings(source.tabBarController ?: source);
+    if (source) LBPresentSettingsFromBarButton(source, weakItem);
   }];
   UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithPrimaryAction:action];
+  weakItem = item;
   item.accessibilityLabel = @"个人账户";
   item.accessibilityIdentifier = @"longblog.account";
   return item;

@@ -37,8 +37,8 @@ class Features24Contracts(unittest.TestCase):
 
     def test_fluid_gestures_and_haptics(self):
         reader = read('LBPostReader.m')
-        self.assertIn('_panDismiss = [[UIPanGestureRecognizer alloc]', reader)
-        self.assertIn('handlePanDismiss:', reader)
+        self.assertIn('LBInstallImageLightbox', reader)
+        self.assertIn('handlePan:', read('LBImageLightbox.m'))
         self.assertIn('下滑退出', reader)
         app = read('LBApp.m')
         self.assertIn('UISelectionFeedbackGenerator', app)

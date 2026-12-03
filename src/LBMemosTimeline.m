@@ -644,10 +644,7 @@
     if (self.presentedViewController) return;
     [[UIImpactFeedbackGenerator feedbackGeneratorWithStyle:UIImpactFeedbackStyleLight forView:self.view] impactOccurred];
     LBImageGalleryController *gallery = [[LBImageGalleryController alloc] initWithLocalFiles:localFiles initialIndex:idx];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:gallery];
-    nav.modalPresentationStyle = UIModalPresentationFullScreen;
-    LBInstallMemoImageZoom(nav, gallery, tap.view);
-    [self presentViewController:nav animated:YES completion:nil];
+    LBPresentMemoLightbox(self, gallery, tap.view);
     return;
   }
   NSArray<NSDictionary *> *allImages = objc_getAssociatedObject(tap.view, "allImages");
@@ -657,10 +654,7 @@
     if (self.presentedViewController || !_visible || generation != LBMemosClient.shared.generation) return;
     [[UIImpactFeedbackGenerator feedbackGeneratorWithStyle:UIImpactFeedbackStyleLight forView:self.view] impactOccurred];
     LBImageGalleryController *gallery = [[LBImageGalleryController alloc] initWithMemoResources:allImages initialIndex:imageIndex generation:generation];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:gallery];
-    nav.modalPresentationStyle = UIModalPresentationFullScreen;
-    LBInstallMemoImageZoom(nav, gallery, tap.view);
-    [self presentViewController:nav animated:YES completion:nil];
+    LBPresentMemoLightbox(self, gallery, tap.view);
     return;
   }
   NSDictionary *resource = objc_getAssociatedObject(tap.view, "resource");
@@ -676,7 +670,11 @@
     if (downloaded) {
       dispatch_async(dispatch_get_main_queue(), ^{
         typeof(self) owner = weakOwner;
-        if (owner && owner->_visible && generation == LBMemosClient.shared.generation) [owner openImagePreview:downloaded sourceView:weakSource];
+        if (owner && owner->_visible && generation == LBMemosClient.shared.generation) {
+          UIView *source = weakSource;
+          if (![objc_getAssociatedObject(source, "resource") isEqual:resource]) source = nil;
+          [owner openImagePreview:downloaded sourceView:source];
+        }
       });
     }
   }];
@@ -688,10 +686,7 @@
   if (self.presentedViewController || !file.isFileURL) return;
   [[UIImpactFeedbackGenerator feedbackGeneratorWithStyle:UIImpactFeedbackStyleLight forView:self.view] impactOccurred];
   LBReaderImageController *img = [[LBReaderImageController alloc] initWithLocalFile:file];
-  UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:img];
-  nav.modalPresentationStyle = UIModalPresentationFullScreen;
-  LBInstallMemoImageZoom(nav, nil, sourceView);
-  [self presentViewController:nav animated:YES completion:nil];
+  LBPresentMemoLightbox(self, img, sourceView);
 }
 
 - (UIView *)buildThumbnailItem:(NSDictionary *)resource allImages:(NSArray<NSDictionary *> *)allImages group:(LBMemoThumbnailGroup *)group index:(NSUInteger)index width:(CGFloat)w height:(CGFloat)h {

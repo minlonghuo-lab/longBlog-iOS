@@ -165,6 +165,13 @@ function initialTop(doc, send, generation, cancelled, target) {
   }};
 }
 function render(data, doc, send) {
+  let previewImage;
+  const setPreviewImage = image => { previewImage = image; };
+  root.LBReaderPreviewRect = () => {
+    if (!previewImage?.isConnected) return null;
+    const r = previewImage.getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height, root.innerWidth];
+  };
   if (!data || typeof data !== 'object' || str(data.html).length > 4194304 || str(data.markdown).length > (data.bodyFormat === 'html' ? 4194304 : 200000)) throw Error('文章过大或数据无效');
   const base = safeURL(data.site, data.site, false);
   if (!base) throw Error('站点需要有效的 HTTPS 地址');
@@ -441,7 +448,7 @@ function render(data, doc, send) {
   content.onclick = event => {
     if (!event.isTrusted) return;
     const image = event.target.closest('img');
-    if (image) { event.preventDefault(); send({type:'image',value:image.src}); return; }
+    if (image) { event.preventDefault(); setPreviewImage(image); send({type:'image',value:image.src}); return; }
     const a = event.target.closest('a'); if (!a) return;
     if (a.dataset.post) { event.preventDefault(); send({type:'post',value:a.dataset.post}); }
     else if (a.getAttribute('href')?.startsWith('#article-')) { event.preventDefault(); doc.getElementById(a.getAttribute('href').slice(1))?.scrollIntoView({block:'start',behavior:'smooth'}); }
@@ -457,7 +464,7 @@ function render(data, doc, send) {
       }
     }
   };
-  content.onkeydown = event => { if (event.isTrusted && event.key === 'Enter' && event.target.localName === 'img') { event.preventDefault(); send({type:'image',value:event.target.src}); } };
+  content.onkeydown = event => { if (event.isTrusted && event.key === 'Enter' && event.target.localName === 'img') { event.preventDefault(); setPreviewImage(event.target); send({type:'image',value:event.target.src}); } };
   const ratio = data.isEditorPreview === true ? Math.min(1, Math.max(0, Number(data.previewRatio) || 0)) : 0;
   const scroller = () => doc.scrollingElement || doc.documentElement;
   // Caret block sits about a third down the viewport, like in the editor.
@@ -471,7 +478,7 @@ function render(data, doc, send) {
   root.LBReaderDiagramsComplete = Promise.resolve();
   if (root.LBMermaid) {
     try {
-      const diagrams = root.LBMermaid.install(content,doc,send);
+      const diagrams = root.LBMermaid.install(content,doc,send,setPreviewImage);
       root.LBReaderDiagramsComplete = diagrams && diagrams.complete ? diagrams.complete : Promise.resolve();
       root.LBReaderDiagramsComplete.then(top.settle).catch(()=>{});
     } catch (_) {

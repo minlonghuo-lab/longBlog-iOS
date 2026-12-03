@@ -11,22 +11,27 @@ def read(name):
 class SwipeDismissContracts(unittest.TestCase):
     def test_reader_image_controller_pan_dismiss(self):
         reader = read('LBPostReader.m')
-        self.assertIn('_panDismiss = [[UIPanGestureRecognizer alloc]', reader)
-        self.assertIn('handlePanDismiss:', reader)
         self.assertIn('initWithLocalFile:', reader)
-        self.assertIn('t.y > 60 || v.y > 450', reader)
+        self.assertIn('LBInstallImageLightbox(navigation, source,', reader)
+        lightbox = read('LBImageLightbox.m')
+        self.assertIn('shouldRemovePresentersView { return NO; }', lightbox)
+        self.assertIn('handlePan:', lightbox)
+        self.assertIn('distance + velocity.y * .18', lightbox)
+        self.assertIn('initWithDampingRatio:', lightbox)
 
     def test_memos_detail_uses_swipeable_image_controller(self):
         detail = read('LBMemosDetail.m')
         self.assertIn('LBReaderImageController', detail)
         self.assertIn('initWithLocalFile:file', detail)
         self.assertIn('isImg', detail)
+        self.assertIn('LBPresentMemoLightbox(self, viewer, thumbnail)', detail)
 
     def test_timeline_thumbnails_open_swipeable_image_controller(self):
         timeline = read('LBMemosTimeline.m')
         self.assertIn('thumbnailTapped:', timeline)
         self.assertIn('openImagePreview:', timeline)
         self.assertIn('LBReaderImageController', timeline)
+        self.assertIn('LBPresentMemoLightbox(self, gallery, tap.view)', timeline)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

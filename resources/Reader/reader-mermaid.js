@@ -62,7 +62,7 @@ function config(doc) {
     themeVariables:{darkMode:doc.documentElement.dataset.theme==='dark',background:token('--surface','#fcfaf6'),primaryColor:token('--code','#eee9df'),primaryTextColor:token('--foreground',token('--ink','#302b25')),primaryBorderColor:token('--border',token('--line','#ded7ca')),lineColor:token('--muted-foreground',token('--muted','#756d61')),textColor:token('--foreground',token('--ink','#302b25')),secondaryColor:token('--surface','#fcfaf6'),tertiaryColor:token('--background',token('--paper','#f7f4ee')),edgeLabelBackground:token('--surface','#fcfaf6'),clusterBkg:token('--background',token('--paper','#f7f4ee')),clusterBorder:token('--border',token('--line','#ded7ca')),fontSize:'16px'},
     flowchart:{htmlLabels:false,curve:'linear',useMaxWidth:false,nodeSpacing:28,rankSpacing:36,padding:16}};
 }
-function install(content,doc,send) {
+function install(content,doc,send,setPreviewImage) {
   const entries=Array.from(new Set(Array.from(content.querySelectorAll('pre code.language-mermaid, pre code.language-text-x-mermaid, pre.mermaid, div.mermaid'),e=>e.closest('pre')||e)));
   let total=0; const jobs=[];
   entries.forEach((el,index)=>{
@@ -98,6 +98,7 @@ function install(content,doc,send) {
           e.preventDefault();e.stopPropagation();
           // Never read image.src or author DOM: only this sanitized renderer
           // result may cross the existing isolated-world nonce wrapper.
+          if(typeof setPreviewImage==='function')setPreviewImage(image);
           if(typeof send==='function'&&result.url.length<=8000000)send({type:'diagram',value:result.url});
         };
         image.onclick=preview;

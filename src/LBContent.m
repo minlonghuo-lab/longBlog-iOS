@@ -158,6 +158,23 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 @interface LBPostsViewController () <UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UISearchResultsUpdating, UISearchControllerDelegate>
 @end
 
+static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
+  NSMutableArray<NSString *> *identifiers = [NSMutableArray arrayWithCapacity:items.count];
+  NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:items.count];
+  for (NSDictionary *article in items) {
+    NSString *identifier = article[@"id"];
+    if (![identifier isKindOfClass:NSString.class] || !identifier.length || [seen containsObject:identifier]) return nil;
+    [identifiers addObject:identifier];
+    [seen addObject:identifier];
+  }
+  return identifiers;
+}
+
+static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
+  CALayer *layer = row.layer.presentationLayer ?: row.layer;
+  return [row.superview convertRect:layer.frame toView:viewport];
+}
+
 @implementation LBPostsViewController {
   UITableView *_table;
   UIView *_notice;
@@ -190,13 +207,16 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   UIBarButtonItem *_reviewItem;
   UIBarButtonItem *_revertItem;
   UISearchController *_searchController;
+  UIViewPropertyAnimator *_searchRowAnimator;
+  UIViewPropertyAnimator *_searchDepartureAnimator;
+  NSHashTable<UITableViewCell *> *_searchMovingRows;
+  NSDictionary<NSString *, UIView *> *_searchDepartingRows;
   NSArray *_rowSignatures; // per visible row: item + badge state, for in-place updates
   NSMutableDictionary<NSString *, NSNumber *> *_rowHeights;
   NSString *_lastMenuFilterMode;
   BOOL _lastMenuConfigured;
   BOOL _swipeActive;       // a row's swipe actions are open or closing
   BOOL _pendingReload;     // data arrived during a swipe; apply once it ends
-  BOOL _openingDetail;     // prevents overlapping push/pop zoom transitions
 }
 - (void)viewDidLoad {
   [super viewDidLoad];
@@ -566,8 +586,8 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
+  [self clearSearchRowMotion];
   _visible = YES;
-  _openingDetail = NO;
   if (_articlesDirty || !_articles) {
     [self loadArticles];
     [self updateArticleFeedback];
@@ -578,6 +598,14 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 - (void)viewWillDisappear:(BOOL)animated {
   [super viewWillDisappear:animated];
   _visible = NO;
+}
+- (void)viewDidDisappear:(BOOL)animated {
+  [super viewDidDisappear:animated];
+  [self clearSearchRowMotion];
+}
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+  [self clearSearchRowMotion];
+  [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (void)pull:(UIRefreshControl *)rc {
@@ -671,6 +699,156 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   [self presentViewController:nav animated:YES completion:nil];
 }
 
+- (void)clearSearchRowMotion {
+  if (_searchRowAnimator.state == UIViewAnimatingStateActive) [_searchRowAnimator stopAnimation:YES];
+  if (_searchDepartureAnimator.state == UIViewAnimatingStateActive) [_searchDepartureAnimator stopAnimation:YES];
+  _searchRowAnimator = nil;
+  _searchDepartureAnimator = nil;
+  for (UITableViewCell *cell in _searchMovingRows) {
+    cell.transform = CGAffineTransformIdentity;
+    cell.alpha = 1;
+  }
+  _searchMovingRows = nil;
+  for (UIView *row in _searchDepartingRows.allValues) [row removeFromSuperview];
+  _searchDepartingRows = nil;
+}
+
+- (void)freezeSearchRowMotionForNavigation {
+  if (!_searchRowAnimator) return;
+  NSArray<UITableViewCell *> *moving = _searchMovingRows.allObjects;
+  NSMutableArray<NSValue *> *transforms = [NSMutableArray arrayWithCapacity:moving.count];
+  for (UITableViewCell *cell in moving) {
+    CATransform3D transform = (cell.layer.presentationLayer ?: cell.layer).transform;
+    [transforms addObject:[NSValue valueWithCGAffineTransform:CATransform3DGetAffineTransform(transform)]];
+  }
+  [self clearSearchRowMotion];
+  _searchMovingRows = [NSHashTable weakObjectsHashTable];
+  [moving enumerateObjectsUsingBlock:^(UITableViewCell *cell, NSUInteger index, BOOL *stop) {
+    cell.transform = transforms[index].CGAffineTransformValue;
+    [self->_searchMovingRows addObject:cell];
+  }];
+}
+
+- (BOOL)applySearchRows:(NSArray<NSDictionary *> *)nextItems signatures:(NSArray *)signatures {
+  NSArray<NSString *> *oldIDs = LBArticleRowIDs(_items);
+  NSArray<NSString *> *nextIDs = LBArticleRowIDs(nextItems);
+  if (!oldIDs || !nextIDs || [oldIDs isEqualToArray:nextIDs] || _table.hasUncommittedUpdates) return NO;
+
+  BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+  NSSet<NSString *> *nextIDSet = [NSSet setWithArray:nextIDs];
+  NSMutableDictionary<NSString *, NSValue *> *oldFrames = [NSMutableDictionary dictionary];
+  NSMutableDictionary<NSString *, NSNumber *> *oldAlpha = [NSMutableDictionary dictionary];
+  NSMutableDictionary<NSString *, UIView *> *departingRows = [_searchDepartingRows mutableCopy] ?: [NSMutableDictionary dictionary];
+  // Capture the frame the user is seeing, including motion from the previous keystroke.
+  [_table layoutIfNeeded];
+  for (NSString *identifier in departingRows) {
+    UIView *row = departingRows[identifier];
+    oldFrames[identifier] = [NSValue valueWithCGRect:LBArticleRowDisplayRect(row, self.view)];
+    oldAlpha[identifier] = @((row.layer.presentationLayer ?: row.layer).opacity);
+  }
+  for (NSIndexPath *path in _table.indexPathsForVisibleRows) {
+    UITableViewCell *cell = [_table cellForRowAtIndexPath:path];
+    if (!cell || (NSUInteger)path.row >= oldIDs.count) continue;
+    NSString *identifier = oldIDs[path.row];
+    oldFrames[identifier] = [NSValue valueWithCGRect:LBArticleRowDisplayRect(cell, self.view)];
+    oldAlpha[identifier] = @((cell.layer.presentationLayer ?: cell.layer).opacity);
+    if (reduceMotion || ![nextIDSet containsObject:identifier]) {
+      UIView *snapshot = [cell snapshotViewAfterScreenUpdates:NO];
+      if (snapshot) departingRows[identifier] = snapshot;
+    }
+  }
+  [self clearSearchRowMotion];
+
+  NSOrderedCollectionDifference<NSString *> *diff = [nextIDs differenceFromArray:oldIDs
+      withOptions:NSOrderedCollectionDifferenceCalculationInferMoves];
+  NSMutableArray<NSIndexPath *> *deletions = [NSMutableArray array];
+  NSMutableArray<NSIndexPath *> *insertions = [NSMutableArray array];
+  NSMutableDictionary<NSString *, id> *oldSignatures = [NSMutableDictionary dictionaryWithCapacity:oldIDs.count];
+  for (NSUInteger i = 0; i < MIN(oldIDs.count, _rowSignatures.count); i++) oldSignatures[oldIDs[i]] = _rowSignatures[i];
+  NSMutableArray<NSIndexPath *> *changed = [NSMutableArray array];
+  [nextIDs enumerateObjectsUsingBlock:^(NSString *identifier, NSUInteger index, BOOL *stop) {
+    id previous = oldSignatures[identifier];
+    if (previous && ![previous isEqual:signatures[index]]) [changed addObject:[NSIndexPath indexPathForRow:(NSInteger)index inSection:0]];
+  }];
+
+  [UIView performWithoutAnimation:^{
+    [self->_table performBatchUpdates:^{
+      // UIKit keeps the existing cells for retained IDs. Only their position changes below.
+      self->_items = nextItems;
+      self->_rowSignatures = signatures;
+      for (NSOrderedCollectionChange<NSString *> *change in diff.removals) {
+        NSIndexPath *source = [NSIndexPath indexPathForRow:(NSInteger)change.index inSection:0];
+        if (change.associatedIndex == NSNotFound) [deletions addObject:source];
+        else [self->_table moveRowAtIndexPath:source toIndexPath:[NSIndexPath indexPathForRow:(NSInteger)change.associatedIndex inSection:0]];
+      }
+      for (NSOrderedCollectionChange<NSString *> *change in diff.insertions) {
+        if (change.associatedIndex == NSNotFound) [insertions addObject:[NSIndexPath indexPathForRow:(NSInteger)change.index inSection:0]];
+      }
+      [self->_table deleteRowsAtIndexPaths:deletions withRowAnimation:UITableViewRowAnimationNone];
+      [self->_table insertRowsAtIndexPaths:insertions withRowAnimation:UITableViewRowAnimationNone];
+    } completion:nil];
+    if (changed.count) [self->_table reconfigureRowsAtIndexPaths:changed];
+    [self->_table layoutIfNeeded];
+  }];
+
+  NSHashTable<UITableViewCell *> *movingRows = [NSHashTable weakObjectsHashTable];
+  NSHashTable<UITableViewCell *> *appearingRows = [NSHashTable weakObjectsHashTable];
+  for (NSIndexPath *path in _table.indexPathsForVisibleRows) {
+    UITableViewCell *cell = [_table cellForRowAtIndexPath:path];
+    if (!cell || (NSUInteger)path.row >= nextIDs.count) continue;
+    NSString *identifier = nextIDs[path.row];
+    NSValue *oldFrame = oldFrames[identifier];
+    CGRect frame = [cell convertRect:cell.bounds toView:self.view];
+    CGFloat delta = oldFrame ? CGRectGetMinY(oldFrame.CGRectValue) - CGRectGetMinY(frame) : 0;
+    BOOL moved = fabs(delta) > 0.5;
+    if (oldFrame && !reduceMotion && moved) {
+      cell.transform = CGAffineTransformMakeTranslation(0, delta);
+      [movingRows addObject:cell];
+    }
+    cell.alpha = (!oldFrame || (reduceMotion && moved)) ? 0 : [oldAlpha[identifier] doubleValue];
+    if (cell.alpha < 1) [appearingRows addObject:cell];
+    if (!reduceMotion || !moved) [departingRows removeObjectForKey:identifier];
+  }
+  for (NSString *identifier in departingRows) {
+    UIView *row = departingRows[identifier];
+    row.frame = [_table convertRect:oldFrames[identifier].CGRectValue fromView:self.view];
+    row.alpha = [oldAlpha[identifier] doubleValue];
+    row.userInteractionEnabled = NO;
+    row.accessibilityElementsHidden = YES;
+    [_table addSubview:row];
+  }
+  _searchMovingRows = [NSHashTable weakObjectsHashTable];
+  for (UITableViewCell *cell in movingRows) [_searchMovingRows addObject:cell];
+  for (UITableViewCell *cell in appearingRows) [_searchMovingRows addObject:cell];
+  _searchDepartingRows = [departingRows copy];
+  if (movingRows.count || appearingRows.count) {
+    _searchRowAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:reduceMotion ? 0.15 : 0.22
+        curve:UIViewAnimationCurveEaseInOut animations:^{
+      for (UITableViewCell *cell in movingRows) cell.transform = CGAffineTransformIdentity;
+    }];
+    [_searchRowAnimator addAnimations:^{
+      for (UITableViewCell *cell in appearingRows) cell.alpha = 1;
+    } delayFactor:reduceMotion ? 0 : 0.45];
+  }
+  if (departingRows.count) {
+    _searchDepartureAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:reduceMotion ? 0.15 : 0.22 / 3.0
+        curve:UIViewAnimationCurveEaseInOut animations:^{
+      for (UIView *row in departingRows.allValues) row.alpha = 0;
+    }];
+  }
+  UIViewPropertyAnimator *settlingAnimator = _searchRowAnimator ?: _searchDepartureAnimator;
+  __weak typeof(self) weakSelf = self;
+  __weak UIViewPropertyAnimator *weakAnimator = settlingAnimator;
+  [settlingAnimator addCompletion:^(UIViewAnimatingPosition position) {
+    typeof(self) self = weakSelf;
+    if (self && (self->_searchRowAnimator ?: self->_searchDepartureAnimator) == weakAnimator) [self clearSearchRowMotion];
+  }];
+  [_searchRowAnimator startAnimation];
+  [_searchDepartureAnimator startAnimation];
+  if (_items.count) [LBPostReaderViewController prewarmArticles:_items];
+  return YES;
+}
+
 - (void)reload {
   if (!_stagedArticles) _stagedArticles = @[]; // computed off-main by loadArticles
   _stagedDict = [NSMutableDictionary dictionary];
@@ -691,7 +869,8 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
   }
   [self updateRightBarButtons:YES];
   [self updateArticleFeedback];
-  if (_searchDismissing || (!_visible && _renderKey)) return;
+  if (_searchDismissing) return;
+  if (!_visible && _renderKey) { _pendingReload = YES; return; }
   // Reloading under an open/closing swipe tears the row apart (stale action
   // strip, half-height card). The bar buttons above already updated; rows
   // follow as soon as the swipe has ended.
@@ -721,16 +900,20 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
       @"staged": configured ? (_stagedArticles ?: @[]) : @[],
       @"folder": configured ? (LBMdStore.shared.folderDisplayName ?: @"") : @"" };
   if ([_renderKey isEqual:key]) return;
+  NSString *previousQuery = _renderKey[@"query"];
+  BOOL searchChanged = configured && [_renderKey[@"configured"] boolValue] && ![previousQuery isEqual:key[@"query"]];
   _renderKey = key;
   NSArray *oldItems = _items;
   NSArray *oldSignatures = _rowSignatures;
-  _items = (configured && _query.length) ? [all filteredArrayUsingPredicate:
+  NSArray<NSDictionary *> *nextItems = (configured && _query.length) ? [all filteredArrayUsingPredicate:
       [NSPredicate predicateWithFormat:@"title CONTAINS[cd] %@ OR summary CONTAINS[cd] %@", _query, _query]] : all;
-  NSMutableArray *signatures = [NSMutableArray arrayWithCapacity:_items.count];
-  for (NSDictionary *p in _items) {
+  NSMutableArray *signatures = [NSMutableArray arrayWithCapacity:nextItems.count];
+  for (NSDictionary *p in nextItems) {
     NSString *noteId = p[@"id"] ?: @"";
     [signatures addObject:@[ p, _transitioningArticles[noteId] ?: _stagedDict[noteId] ?: @"" ]];
   }
+  if (searchChanged && all.count && !_notice && _table.window && [self applySearchRows:nextItems signatures:signatures]) return;
+  _items = nextItems;
   _rowSignatures = signatures;
   // Same rows in the same order (e.g. a publish/unpublish badge change):
   // update only the changed cards in place. The glass views stay alive and
@@ -745,6 +928,7 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
     }
     return;
   }
+  [self clearSearchRowMotion];
   [_notice removeFromSuperview];
   _notice = nil;
   if (!all.count) {
@@ -811,6 +995,14 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
   LBCardCell *c = [t dequeueReusableCellWithIdentifier:@"card" forIndexPath:ip];
+  if ([_searchMovingRows containsObject:c]) {
+    // A scroll or a reconfigure can reuse this cell before its search animation ends.
+    [c.layer removeAnimationForKey:@"transform"];
+    [c.layer removeAnimationForKey:@"opacity"];
+    [_searchMovingRows removeObject:c];
+  }
+  c.transform = CGAffineTransformIdentity;
+  c.alpha = 1;
   [c resetCardContent]; // reconfigure hands back the live cell without prepareForReuse
   if (ip.row >= (NSInteger)_items.count) { [c finishConfiguration]; return c; }
   NSDictionary *p = _items[ip.row];
@@ -1058,44 +1250,29 @@ static NSString *LBArticleTimestamp(long long milliseconds) {
 - (BOOL)canNavigateToDetail {
   UINavigationController *nav = self.navigationController;
   if (!nav || nav.topViewController != self || nav.transitionCoordinator != nil) return NO;
-  if (self.presentedViewController != nil || _openingDetail || _swipeActive) return NO;
+  if (self.presentedViewController != nil || _swipeActive) return NO;
   return YES;
 }
 
 - (void)openPost:(NSDictionary *)p {
   if (![self canNavigateToDetail]) return;
-  _openingDetail = YES;
+  [self freezeSearchRowMotionForNavigation];
   NSString *postId = [p[@"id"] isKindOfClass:NSString.class] ? p[@"id"] : nil;
   LBPostReaderViewController *reader = [[LBPostReaderViewController alloc] initWithPost:p];
-  if (!UIAccessibilityIsReduceMotionEnabled() && postId.length) {
-    __weak typeof(self) weakSelf = self;
-    LBInstallCardZoom(reader, self, ^LBCardCell *{
-      typeof(self) owner = weakSelf;
-      if (!owner) return nil;
-      NSInteger idx = [owner->_items indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
-        (void)i; (void)stop;
-        return [row[@"id"] isEqual:postId];
-      }];
-      if (idx == NSNotFound) return nil;
-      LBCardCell *cell = (LBCardCell *)[owner->_table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:idx inSection:0]];
-      if (![cell isKindOfClass:LBCardCell.class]) return nil;
-      return cell;
-    });
-  }
-  [self.navigationController pushViewController:reader animated:YES];
-  __weak typeof(self) weakOwner = self;
-  id<UIViewControllerTransitionCoordinator> coord = self.navigationController.transitionCoordinator;
-  if (coord) {
-    [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
-      typeof(self) strongOwner = weakOwner;
-      if (strongOwner) strongOwner->_openingDetail = NO;
+  __weak typeof(self) weakSelf = self;
+  LBInstallCardZoom(reader, self, ^LBCardCell *{
+    typeof(self) owner = weakSelf;
+    if (!owner || !postId.length) return nil;
+    NSUInteger idx = [owner->_items indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger i, BOOL *stop) {
+      (void)i; (void)stop;
+      return [row[@"id"] isEqual:postId];
     }];
-  } else {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      typeof(self) strongOwner = weakOwner;
-      if (strongOwner) strongOwner->_openingDetail = NO;
-    });
-  }
+    if (idx == NSNotFound) return nil;
+    LBCardCell *cell = (LBCardCell *)[owner->_table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:idx inSection:0]];
+    if (![cell isKindOfClass:LBCardCell.class]) return nil;
+    return cell;
+  });
+  [self.navigationController pushViewController:reader animated:YES];
 }
 
 - (BOOL)tableView:(UITableView *)t shouldHighlightRowAtIndexPath:(NSIndexPath *)ip {

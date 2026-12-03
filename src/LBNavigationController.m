@@ -4,6 +4,8 @@
 @interface LBCardNavigationTarget : NSObject
 @property (nonatomic, weak) UIViewController *list;
 @property (nonatomic, copy) LBCardZoomSource source;
+@property (nonatomic, copy) LBNavigationAnimatorProvider provider;
+@property (nonatomic) BOOL allowsReverseSwipe;
 @end
 
 @implementation LBCardNavigationTarget
@@ -16,8 +18,22 @@
   NSMapTable<UIViewController *, LBCardNavigationTarget *> *_cardTargets;
   UIPanGestureRecognizer *_cardReturnPan;
   UIPercentDrivenInteractiveTransition *_cardReturnInteraction;
-  LBCardZoom *_cardReturnAnimator;
+  id<UIViewControllerAnimatedTransitioning> _cardReturnAnimator;
+  CGFloat _returnDirection;
+  BOOL _continuousReturn;
   BOOL _cardReturnGesturesActive, _edgePopEnabled, _contentPopEnabled;
+}
+
+- (void)registerNavigationMotionForDetail:(UIViewController *)detail
+                                 fromList:(UIViewController *)list
+                       allowsReverseSwipe:(BOOL)reverse
+                         animatorProvider:(LBNavigationAnimatorProvider)provider {
+  if (!_cardTargets) _cardTargets = [NSMapTable weakToStrongObjectsMapTable];
+  LBCardNavigationTarget *target = [LBCardNavigationTarget new];
+  target.list = list;
+  target.provider = provider;
+  target.allowsReverseSwipe = reverse;
+  [_cardTargets setObject:target forKey:detail];
 }
 
 - (void)registerCardZoomForDetail:(UIViewController *)detail
@@ -69,32 +85,54 @@
   CGFloat edgeDistance = rtl ? CGRectGetWidth(view.bounds) - location.x : location.x;
   CGFloat dx = rtl ? -velocity.x : velocity.x;
   CGFloat dy = fabs(velocity.y);
+  if (target.allowsReverseSwipe && dx < 0) return -dx > 80 && -dx > dy * 1.35;
   return edgeDistance <= 44 ? dx > 0 && dx + 20 >= dy : dx > 80 && dx > dy * 1.35;
 }
 
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+  if (gesture != _cardReturnPan || ![_cardTargets objectForKey:self.topViewController].provider) return YES;
+  for (UIView *view = touch.view; view && view != self.view; view = view.superview) {
+    if ([view isKindOfClass:UIControl.class] || [view isKindOfClass:UITextView.class]) return NO;
+  }
+  return YES;
+}
+
 - (void)handleCardReturn:(UIPanGestureRecognizer *)pan {
+  UIView *view = self.view;
   if (pan.state == UIGestureRecognizerStateBegan) {
+    LBCardNavigationTarget *target = [_cardTargets objectForKey:self.topViewController];
+    _continuousReturn = target.provider != nil;
+    BOOL rtl = view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    _returnDirection = rtl ? -1 : 1;
+    if (target.allowsReverseSwipe && [pan velocityInView:view].x * _returnDirection < 0) _returnDirection *= -1;
     _cardReturnInteraction = [UIPercentDrivenInteractiveTransition new];
     _cardReturnInteraction.completionCurve = UIViewAnimationCurveEaseOut;
     if (![self popViewControllerAnimated:YES]) _cardReturnInteraction = nil;
     return;
   }
   if (!_cardReturnInteraction) return;
-  UIView *view = self.view;
-  CGFloat direction = view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? -1 : 1;
+  CGFloat direction = _returnDirection;
   CGPoint translation = [pan translationInView:view];
   CGFloat dx = MAX(0, translation.x * direction);
   CGFloat velocity = [pan velocityInView:view].x * direction;
   CGFloat width = MAX(1, CGRectGetWidth(view.bounds));
-  CGFloat progress = MIN(0.78, dx / width * 0.90);
+  CGFloat progress = _continuousReturn ? MIN(0.98, dx / width) : MIN(0.78, dx / width * 0.90);
+  id<LBNavigationSwipeAdjusting> adjustment = [_cardReturnAnimator conformsToProtocol:@protocol(LBNavigationSwipeAdjusting)]
+      ? (id<LBNavigationSwipeAdjusting>)_cardReturnAnimator : nil;
+  LBCardZoom *memoZoom = !_continuousReturn ? (LBCardZoom *)_cardReturnAnimator : nil;
   if (pan.state == UIGestureRecognizerStateChanged) {
     [_cardReturnInteraction updateInteractiveTransition:progress];
-    [_cardReturnAnimator moveWithSwipeOffset:CGPointMake(MIN(dx, width * 0.84) * 0.68 * direction,
-                                                        translation.y * 0.38)];
+    [adjustment moveWithSwipeOffset:CGPointMake(dx * direction, translation.y) progress:progress];
+    [memoZoom moveWithSwipeOffset:CGPointMake(MIN(dx, width * 0.84) * 0.68 * direction, translation.y * 0.38)];
   } else {
     BOOL finish = pan.state == UIGestureRecognizerStateEnded &&
-        (progress >= 0.40 || (progress >= 0.10 && velocity > 650));
-    [_cardReturnAnimator settleSwipeCommitting:finish progress:progress];
+        (_continuousReturn ? progress + MAX(-0.18, MIN(0.33, velocity * 0.19 / width)) > 0.47
+                           : (progress >= 0.40 || (progress >= 0.10 && velocity > 650)));
+    if (_continuousReturn) {
+      _cardReturnInteraction.completionSpeed = MAX(0.85, MIN(1.8, 0.85 + fabs(velocity) / width * 0.2));
+      [adjustment settleSwipeCommitting:finish progress:progress velocity:velocity * direction];
+    }
+    [memoZoom settleSwipeCommitting:finish progress:progress];
     if (finish) [_cardReturnInteraction finishInteractiveTransition];
     else [_cardReturnInteraction cancelInteractiveTransition];
     _cardReturnInteraction = nil;
@@ -102,14 +140,16 @@
   }
 }
 
-- (LBCardZoom *)cardZoomForOperation:(UINavigationControllerOperation)operation
+- (id<UIViewControllerAnimatedTransitioning>)cardZoomForOperation:(UINavigationControllerOperation)operation
                                from:(UIViewController *)from
                                  to:(UIViewController *)to {
-  if (operation == UINavigationControllerOperationNone || UIAccessibilityIsReduceMotionEnabled()) return nil;
+  if (operation == UINavigationControllerOperationNone) return nil;
   BOOL opening = operation == UINavigationControllerOperationPush;
   LBCardNavigationTarget *target = [_cardTargets objectForKey:opening ? to : from];
   if (!target || target.list != (opening ? from : to)) return nil;
-  LBCardZoom *animator = [[LBCardZoom alloc] initWithSource:target.source opening:opening];
+  id<UIViewControllerAnimatedTransitioning> animator = target.provider ? target.provider(opening) : nil;
+  if (!animator && target.source && !UIAccessibilityIsReduceMotionEnabled())
+    animator = [[LBCardZoom alloc] initWithSource:target.source opening:opening];
   if (!opening && _cardReturnInteraction) _cardReturnAnimator = animator;
   return animator;
 }

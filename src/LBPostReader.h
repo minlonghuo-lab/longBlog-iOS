@@ -30,5 +30,5 @@ NS_ASSUME_NONNULL_BEGIN
 /// One weak index per rendered attachment group. Rebuilding a card/row never retargets an old gallery.
 typedef NSMapTable<NSNumber *, UIImageView *> LBMemoThumbnailGroup;
 FOUNDATION_EXPORT void LBRegisterMemoThumbnail(LBMemoThumbnailGroup *group, NSUInteger index, UIImageView *thumbnail);
-FOUNDATION_EXPORT void LBInstallMemoImageZoom(UIViewController *presented, LBImageGalleryController * _Nullable gallery, UIView * _Nullable tappedThumbnail);
+FOUNDATION_EXPORT void LBPresentMemoLightbox(UIViewController *from, UIViewController *viewer, UIView * _Nullable tappedThumbnail);
 NS_ASSUME_NONNULL_END

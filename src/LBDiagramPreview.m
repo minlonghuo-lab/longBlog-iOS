@@ -74,6 +74,9 @@ static NSString *LBDiagramCheckedURL(NSString *url, CGSize *size) {
   CGSize _diagramSize, _lastBounds;
   UIScrollView *_scroll;
   WKWebView *_image;
+  UIImage *_placeholder;
+  UIImageView *_placeholderView;
+  UIStackView *_controls;
   UILabel *_status;
   BOOL _closed;
 }
@@ -83,15 +86,25 @@ static NSString *LBDiagramCheckedURL(NSString *url, CGSize *size) {
   if (!checked || (generation && generation.unsignedIntegerValue != LBMemosClient.shared.generation)) return nil;
   LBDiagramPreviewController *preview = [self new];
   preview->_dataURL = [checked copy]; preview->_diagramSize = size; preview->_memoGeneration = generation;
-  preview.modalPresentationStyle = UIModalPresentationPageSheet;
   return preview;
 }
+- (void)presentFrom:(UIViewController *)from anchor:(LBLightboxAnchorProvider)source {
+  if (!from.viewIfLoaded.window || from.presentedViewController ||
+      (_memoGeneration && _memoGeneration.unsignedIntegerValue != LBMemosClient.shared.generation)) return;
+  _placeholder = source ? source().previewImage : nil;
+  __weak typeof(self) weakSelf = self;
+  LBInstallImageLightbox(self, source, ^UIScrollView *{
+    typeof(self) owner = weakSelf;
+    return owner ? owner->_scroll : nil;
+  }, ^NSArray<UIView *> *{
+    typeof(self) owner = weakSelf;
+    return owner && owner->_controls ? @[ owner->_controls, owner->_status ] : @[];
+  }, LBTheme.paper);
+  [from presentViewController:self animated:YES completion:nil];
+}
 - (void)viewDidLoad {
-  [super viewDidLoad]; self.view.backgroundColor = LBTheme.paper;
+  [super viewDidLoad]; self.view.backgroundColor = UIColor.clearColor;
   if (_memoGeneration) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(accountChanged:) name:LBMemosDidChange object:nil];
-  if (_memoGeneration && _memoGeneration.unsignedIntegerValue != LBMemosClient.shared.generation) { [self close]; return; }
-  self.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent largeDetent]];
-  self.sheetPresentationController.prefersGrabberVisible = YES;
   self.view.accessibilityViewIsModal = YES;
   UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
   [close setTitle:@"关闭" forState:UIControlStateNormal]; [close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
@@ -104,6 +117,7 @@ static NSString *LBDiagramCheckedURL(NSString *url, CGSize *size) {
   fit.tintColor = LBTheme.accent; fit.accessibilityLabel = @"还原图表，适合屏幕";
   [fit addTarget:self action:@selector(resetZoom) forControlEvents:UIControlEventTouchUpInside];
   UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[title, fit, close]];
+  _controls = bar;
   bar.spacing = 8; bar.alignment = UIStackViewAlignmentCenter;
   _scroll = [UIScrollView new]; _scroll.delegate = self; _scroll.minimumZoomScale = 1; _scroll.maximumZoomScale = 5;
   _scroll.bouncesZoom = YES; _scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
@@ -117,6 +131,14 @@ static NSString *LBDiagramCheckedURL(NSString *url, CGSize *size) {
   _image.scrollView.scrollEnabled = NO; _image.userInteractionEnabled = NO;
   _image.accessibilityLabel = @"Mermaid 图表";
   [_scroll addSubview:_image];
+  if (_placeholder) {
+    _placeholderView = [[UIImageView alloc] initWithImage:_placeholder];
+    _placeholderView.contentMode = UIViewContentModeScaleAspectFit;
+    _placeholderView.frame = _image.bounds;
+    _placeholderView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [_image addSubview:_placeholderView];
+    _placeholder = nil;
+  }
   UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(doubleTap:)]; doubleTap.numberOfTapsRequired = 2; [_scroll addGestureRecognizer:doubleTap];
   _status = [UILabel new]; _status.text = @"双指缩放 · 双击放大 · 下滑关闭";
   _status.font = [LBTheme textStyle:UIFontTextStyleFootnote]; _status.adjustsFontForContentSizeCategory = YES;
@@ -160,11 +182,28 @@ static NSString *LBDiagramCheckedURL(NSString *url, CGSize *size) {
   (void)note; if (_memoGeneration && _memoGeneration.unsignedIntegerValue != LBMemosClient.shared.generation) [self close];
 }
 - (void)close {
-  if (_closed) return; _closed = YES; _dataURL = nil;
-  [_image stopLoading]; _image.navigationDelegate = nil; [_image removeFromSuperview]; _image = nil;
-  [self dismissViewControllerAnimated:YES completion:nil];
+  if (_closed) return;
+  _closed = YES;
+  BOOL current = !_memoGeneration || _memoGeneration.unsignedIntegerValue == LBMemosClient.shared.generation;
+  if (!current) [self clearPreview];
+  [self dismissViewControllerAnimated:current completion:nil];
 }
-- (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; if (!self.presentingViewController) [self close]; }
+- (void)viewDidDisappear:(BOOL)animated {
+  [super viewDidDisappear:animated];
+  if (!self.isBeingDismissed && self.presentingViewController) return;
+  _closed = YES;
+  [self clearPreview];
+}
+- (void)clearPreview {
+  _dataURL = nil;
+  [_image stopLoading];
+  _image.navigationDelegate = nil;
+  [_image removeFromSuperview];
+}
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+  [_placeholderView removeFromSuperview];
+  _placeholderView = nil;
+}
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
   (void)webView;
   BOOL initial = action.navigationType == WKNavigationTypeOther && action.targetFrame.mainFrame && [action.request.URL.absoluteString isEqual:@"about:blank"];

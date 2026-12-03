@@ -2,6 +2,9 @@
 #import "LBNavigationController.h"
 #import "LB.h"
 
+static NSTimeInterval const LBCardOpenDuration = 0.56;
+static NSTimeInterval const LBCardReturnDuration = 0.54;
+
 void LBInstallCardZoom(UIViewController *detail, UIViewController *list, LBCardZoomSource source) {
   if ([list.navigationController isKindOfClass:LBNavigationController.class]) {
     [(LBNavigationController *)list.navigationController registerCardZoomForDetail:detail fromList:list source:source];
@@ -40,7 +43,7 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
 }
 
 - (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)transitionContext {
-  return _opening ? 0.40 : 0.38;
+  return _opening ? LBCardOpenDuration : LBCardReturnDuration;
 }
 
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
@@ -101,7 +104,8 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
     _swipeCarrier.accessibilityElementsHidden = YES;
     UIView *shell = [[UIView alloc] initWithFrame:start];
     shell.clipsToBounds = YES;
-    shell.layer.cornerCurve = kCACornerCurveContinuous;
+    shell.layer.cornerCurve = card.layer.cornerCurve;
+    shell.layer.maskedCorners = card.layer.maskedCorners;
     shell.layer.cornerRadius = _opening ? cardRadius : 0;
     shell.layer.borderColor = cell.zoomBorderColor.CGColor;
     shell.layer.borderWidth = _opening ? 0.5 : 0;
@@ -147,16 +151,22 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
 
     _motion = [[UIViewPropertyAnimator alloc] initWithDuration:duration curve:UIViewAnimationCurveEaseInOut animations:^{
       shell.frame = end;
-      shell.layer.cornerRadius = self->_opening ? 0 : cardRadius;
+      if (self->_opening) shell.layer.cornerRadius = 0;
       shell.layer.borderWidth = self->_opening ? 0 : 0.5;
       pageStage.center = self->_opening ? expandedCenter : foldedCenter;
       pageStage.transform = self->_opening ? CGAffineTransformIdentity : foldedScale;
       summaryShot.frame = self->_opening ? expandedSummary : foldedSummary;
       // Both views share the shell but keep separate fades, so two titles
       // never compete at the moment the body gives way to the summary.
-      if (!interactive) {
+      if (!self->_opening || !interactive) {
         [UIView animateKeyframesWithDuration:duration delay:0
             options:UIViewKeyframeAnimationOptionCalculationModeLinear animations:^{
+          if (!self->_opening) {
+            [UIView addKeyframeWithRelativeStartTime:0 relativeDuration:0.56 animations:^{
+              shell.layer.cornerRadius = cardRadius;
+            }];
+          }
+          if (interactive) return;
           [UIView addKeyframeWithRelativeStartTime:self->_opening ? 0.31 : 0.54
               relativeDuration:0.20 animations:^{
             if (self->_opening) summaryShot.alpha = 0;
@@ -206,9 +216,10 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
 }
 
 - (void)settleSwipeCommitting:(BOOL)commit progress:(CGFloat)progress {
-  NSTimeInterval duration = MAX(0.10, 0.38 * (commit ? 1 - progress : progress));
+  NSTimeInterval duration = MAX(0.12, LBCardReturnDuration * (commit ? 1 - progress : progress));
   [UIView animateWithDuration:duration delay:0
-      options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+      usingSpringWithDamping:0.92 initialSpringVelocity:0
+      options:UIViewAnimationOptionBeginFromCurrentState
       animations:^{ self->_swipeCarrier.transform = CGAffineTransformIdentity; } completion:nil];
 
   // Keep the live gesture legible for as long as the finger is down. Only

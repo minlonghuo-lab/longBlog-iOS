@@ -29,7 +29,7 @@ class WorkspaceGateTests(unittest.TestCase):
         self.assertNotIn('openSite', DASHBOARD)
         theme = (SRC / 'LBTheme.m').read_text()
         self.assertIn('!auth.signedIn || auth.reauthenticationRequired) return UIUserInterfaceStyleUnspecified', theme)
-        self.assertIn('LBPresentSettings(source.tabBarController ?: source)', APP)
+        self.assertIn('LBPresentSettingsFromBarButton(source, weakItem)', APP)
         self.assertIn('![modalRoot isKindOfClass:LBSettingsViewController.class]', APP)
         self.assertIn('[presented dismissViewControllerAnimated:NO completion:nil]', APP)
         self.assertIn('[navigation setViewControllers:@[ root ] animated:NO]', APP)
