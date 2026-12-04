@@ -41,28 +41,36 @@ def list_regex():
 class NotesToolbar(unittest.TestCase):
     def test_capsule_glass_toolbar_with_notes_order(self):
         self.assertIn('_toolbar.cornerConfiguration = [UICornerConfiguration capsuleConfiguration]', EDITOR)
-        self.assertIn('UIStackViewDistributionEqualSpacing', EDITOR)
+        self.assertIn('UIStackViewDistributionFillEqually', EDITOR)
         setup = method(EDITOR, 'setupToolbarButtons')
-        order = [setup.index(s) for s in ('@"textformat"', '@"paragraphsign"', '@"tablecells"', '@"paperclip"', '@"sparkles"', '@"eye"', '@"keyboard.chevron.compact.down"')]
-        self.assertEqual(order, sorted(order), 'Aa, paragraph styles, table, attachment first')
+        order = [setup.index(s) for s in ('@"textformat"', '@"list.bullet"', '@"rectangle.split.1x2"', '@"paragraphsign"', '@"tablecells"', '@"paperclip"', '@"sparkles"', '@"eye"', '@"keyboard.chevron.compact.down"')]
+        self.assertEqual(order, sorted(order))
         self.assertIn('menu:[self paragraphStyleMenu]', setup)
-        self.assertNotIn('UIScrollView', setup)  # no hidden overflow strip anymore
+        self.assertNotIn('UIScrollView', setup)
 
-    def test_aa_swaps_keyboard_for_format_panel_and_back(self):
-        toggle = method(EDITOR, 'toggleFormatPanel')
-        self.assertIn('_textView.inputView = _formatPanel', toggle)
-        self.assertIn('_textView.inputView = nil', toggle)
-        self.assertIn('reloadInputViews', toggle)
-        self.assertIn('UIInputViewStyleKeyboard', method(EDITOR, 'buildFormatPanel'))
-        ended = method(EDITOR, 'textViewDidEndEditing')
-        self.assertIn('_textView.inputView = nil', ended)
+    def test_format_shortcuts_open_native_menus_without_reloading_the_keyboard(self):
+        setup = method(EDITOR, 'setupToolbarButtons')
+        for name in ('inlineFormatMenu', 'listFormatMenu', 'blockFormatMenu'):
+            self.assertIn(f'menu:[self {name}]', setup)
+        menu_button = method(EDITOR, 'toolMenuButton')
+        self.assertIn('showsMenuAsPrimaryAction = YES', menu_button)
+        self.assertIn('UIMenuElementSizeLarge', menu_button)
+        self.assertNotIn('reloadInputViews', EDITOR)
 
-    def test_format_panel_contains_inline_lists_and_blocks(self):
-        panel = method(EDITOR, 'buildFormatPanel')
-        for text in ('@"bold"', '@"italic"',
-                     '@"strikethrough"', '@"list.bullet"', '@"list.number"', '@"checklist"',
-                     '@"decrease.indent"', '@"increase.indent"', '@"提示卡片"', '@"公式"', '@"折叠"', '@"分割线"'):
-            self.assertIn(text, panel)
+    def test_format_menus_keep_separate_inline_list_and_block_actions(self):
+        inline = method(EDITOR, 'inlineFormatMenu')
+        for symbol in ('bold', 'italic', 'strikethrough', 'chevron.left.forwardslash.chevron.right'):
+            self.assertIn(f'@"{symbol}"', inline)
+        self.assertNotIn('insertLink', inline)
+        attachment = method(EDITOR, 'attachmentMenu')
+        self.assertIn('insertLink', attachment)
+        self.assertNotIn('…', attachment)
+        lists = method(EDITOR, 'listFormatMenu')
+        for symbol in ('list.bullet', 'list.number', 'checklist', 'text.quote', 'decrease.indent', 'increase.indent'):
+            self.assertIn(f'@"{symbol}"', lists)
+        blocks = method(EDITOR, 'blockFormatMenu')
+        for action in ('calloutMenu', 'formulaMenu', '@"折叠"', '@"分割线"'):
+            self.assertIn(action, blocks)
 
     def test_line_edits_are_single_undoable_replacements(self):
         transform = method(EDITOR, 'transformSelectedLines')

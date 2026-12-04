@@ -94,7 +94,7 @@
   self.layer.shadowOpacity = .20;
   self.layer.shadowRadius = 16;
   self.accessibilityLabel = @"动画调试";
-  _kinds = [[UISegmentedControl alloc] initWithItems:@[@"列表", @"折叠", @"抽屉", @"预览", @"导航", @"工具"]];
+  _kinds = [[UISegmentedControl alloc] initWithItems:@[@"列表", @"折叠", @"抽屉", @"预览", @"导航"]];
   _kinds.selectedSegmentIndex = 0;
   [_kinds addTarget:self action:@selector(rebuild) forControlEvents:UIControlEventValueChanged];
   _replaySpeed = [[UISegmentedControl alloc] initWithItems:@[@"1×", @"0.25×"]];

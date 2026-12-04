@@ -61,6 +61,7 @@ extern NSString *const LBMemosDidChange;
 @interface LBMemosDetailController : UIViewController
 - (instancetype)initWithMemo:(NSDictionary *)memo;
 @end
+extern NSString *const LBMemoNavigationActionsIdentifier;
 
 // Dedicated connection sheet, native app token remains in Keychain.
 void LBMemosPresentConnection(UIViewController *from);

@@ -66,6 +66,14 @@ class MediaPerf216Contracts(unittest.TestCase):
         tap = between(TIMELINE, '- (void)thumbnailTapped:', '- (void)openImagePreview:')
         self.assertIn('owner->_visible && generation == LBMemosClient.shared.generation', tap)
 
+    def test_memo_cell_reconfiguration_replaces_existing_media_and_badges(self):
+        cell = between(TIMELINE, 'cellForRowAtIndexPath:(NSIndexPath *)path {',
+                       '- (void)openMemoDetail:')
+        reset = cell.index('[cell resetCardContent]')
+        self.assertLess(reset, cell.index('_outboxJobs.count'))
+        self.assertLess(reset, cell.index('[self populateThumbnails:'))
+        self.assertLess(reset, cell.index('[cell.extraStack addArrangedSubview:'))
+
     def test_chip_fit_keeps_originals_and_restores_at_final_width(self):
         fit = between(CARD, '- (void)fitChipsOnOneRow:', '- (void)setTrailingView:')
         self.assertNotIn('removeFromSuperview', fit)

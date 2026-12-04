@@ -80,7 +80,7 @@ class MediaAndUI213Tests(unittest.TestCase):
         self.assertIn('insertStrikethrough', editor)
         self.assertIn('insertDetails', editor)
         self.assertIn('transformSelectedLines', editor)
-        self.assertIn('toggleFormatPanel', editor)
+        self.assertIn('inlineFormatMenu', editor)
 
     def test_unified_media_cards_in_reader(self):
         self.assertIn('.article-video-card', READER_CSS)

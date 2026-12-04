@@ -16,14 +16,6 @@ typedef NS_ENUM(NSInteger, LBMemoOutboxState) {
   LBMemoOutboxStateUnknownOutcome = 5,
 };
 
-/// Sleek circular ring progress indicator with centered rounded-diamond motif
-/// designed for top-right placement on memo cards during background publishing.
-@interface LBRingProgressView : UIView
-@property (nonatomic) double progress; // 0.0 .. 1.0
-@property (nonatomic) LBMemoOutboxState state;
-- (void)setProgress:(double)progress animated:(BOOL)animated;
-@end
-
 @interface LBMemoOutboxAttachment : NSObject
 @property (nonatomic, copy) NSString *filename;
 @property (nonatomic, copy) NSString *type;
