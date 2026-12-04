@@ -18,19 +18,19 @@ def method(name):
 class EditorSafety(unittest.TestCase):
     def test_heading_labels_match_actual_markdown(self):
         style_table = EDITOR.split('LBPostParagraphStyles(void) {', 1)[1].split('\n}', 1)[0]
-        panel = method('buildFormatPanel')
-        styles = re.findall(r'@\[@"([^"]+)", @"([^"]*)"\]', style_table)
-        self.assertEqual(styles, [('二级标题', '## '), ('三级标题', '### '), ('四级标题', '#### '), ('正文', '')])
+        styles = re.findall(r'@\[@"([^"]+)", @"([^"]*)", @"([^"]+)"\]', style_table)
+        self.assertEqual([(title, prefix) for title, prefix, _ in styles],
+                         [('二级标题', '## '), ('三级标题', '### '), ('四级标题', '#### '), ('正文', '')])
         menu = method('paragraphStyleMenu')
         self.assertIn('LBPostParagraphStyles()', menu)
         self.assertIn('applyHeadingPrefix:prefix', menu)
-        self.assertNotIn('LBPostParagraphStyles()', panel)
+        self.assertIn('systemImageNamed:style[2]', menu)
+        self.assertNotIn('LBPostParagraphStyles()', method('inlineFormatMenu'))
 
     def test_code_button_never_inserts_inline_or_objc_by_default(self):
-        panel = method('buildFormatPanel')
-        self.assertNotIn('@"代码块"', panel)
+        self.assertNotIn('@"代码块"', method('inlineFormatMenu'))
         self.assertIn('@"代码块"', method('paragraphStyleMenu'))
-        self.assertNotIn('@"等宽"', panel)
+        self.assertNotIn('@"等宽"', method('inlineFormatMenu'))
         code = method('insertCode')
         self.assertIn('stringWithString:@"```"', code)
         self.assertIn('while ([selected containsString:fence])', code)

@@ -1033,6 +1033,9 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
 
 @interface LBPostReaderViewController () <WKNavigationDelegate, WKScriptMessageHandler, QLPreviewControllerDataSource>
 @end
+
+NSString *const LBArticleNavigationActionsIdentifier = @"longBlog.article.actions";
+
 @implementation LBPostReaderViewController {
   NSDictionary *_post;
   WKWebView *_web;
@@ -1046,6 +1049,9 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   NSString *_token;
   UIView *_notice;
   NSArray<NSDictionary *> *_articleContents;
+  UIBarButtonItem *_articleMoreItem;
+  UIBarButtonItem *_articleContentsItem;
+  BOOL _readerChromeAppeared;
   UIView *_surfaceVeil;
   UIActivityIndicatorView *_spinner;
   LBReaderPreRenderedEntry *_claimedInFlight;
@@ -1405,6 +1411,15 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   [super viewDidAppear:animated];
   // Does not re-arm: image/QuickLook/editor dismissal preserves reading position.
   [self finishInitialReaderTopIfPossible];
+  _readerChromeAppeared = YES;
+  // The warm renderer can finish before UIKit has attached the navigation item.
+  // Let its first appearance settle before changing the visible Glass group.
+  __weak typeof(self) weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf applyArticleContentsItem]; });
+}
+- (void)viewWillDisappear:(BOOL)animated {
+  [super viewWillDisappear:animated];
+  _readerChromeAppeared = NO;
 }
 - (void)finishInitialReaderTopIfPossible {
   if (!_initialTopPending || !_initialTopDOMSettled || !self.view.window) return;
@@ -1551,22 +1566,34 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
 }
 
 - (void)updateArticleNavigationActions {
-  UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
-  more.accessibilityLabel = @"文章操作";
-  if (_articleContents) {
-    UIBarButtonItem *contents = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"list.bullet.indent"]
+  if (!_articleMoreItem) {
+    _articleMoreItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
+    _articleMoreItem.accessibilityLabel = @"文章操作";
+    _articleMoreItem.identifier = LBArticleNavigationActionsIdentifier;
+    _articleContentsItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"list.bullet.indent"]
         style:UIBarButtonItemStylePlain target:self action:@selector(showArticleContents)];
-    contents.accessibilityLabel = @"文章目录";
-    self.navigationItem.rightBarButtonItems = @[more, contents];
+    _articleContentsItem.accessibilityLabel = @"文章目录";
+    _articleContentsItem.identifier = @"longBlog.article.contents";
+    self.navigationItem.rightBarButtonItems = @[_articleMoreItem];
   } else {
-    self.navigationItem.rightBarButtonItems = @[more];
+    _articleMoreItem.menu = [self postActionMenu];
   }
+}
+
+- (void)applyArticleContentsItem {
+  UINavigationController *navigation = self.navigationController;
+  if (!_articleMoreItem || !_readerChromeAppeared || navigation.topViewController != self) return;
+  NSArray<UIBarButtonItem *> *items = _articleContents.count ? @[_articleMoreItem, _articleContentsItem] : @[_articleMoreItem];
+  if ([self.navigationItem.rightBarButtonItems isEqualToArray:items]) return;
+  // Retain the ellipsis as the anchor while UIKit expands or contracts its
+  // shared Glass background for the contents item.
+  [self.navigationItem setRightBarButtonItems:items animated:!UIAccessibilityIsReduceMotionEnabled()];
 }
 
 - (void)clearArticleContents {
   if (!_articleContents) return;
   _articleContents = nil;
-  [self updateArticleNavigationActions];
+  [self applyArticleContentsItem];
 }
 
 - (void)loadArticleContentsForGeneration:(NSUInteger)generation {
@@ -1585,12 +1612,12 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
       if (level < 1 || level > 6) return;
     }
     owner->_articleContents = [headings copy];
-    [owner updateArticleNavigationActions];
+    [owner applyArticleContentsItem];
   }];
 }
 
 - (void)showArticleContents {
-  if (!_articleContents.count || self.presentedViewController) return;
+  if (!_articleContents.count || ![self canActOnReader]) return;
   NSUInteger generation = _loadGeneration;
   __weak typeof(self) weakSelf = self;
   LBArticleContentsController *contents = [[LBArticleContentsController alloc] initWithHeadings:_articleContents selection:^(NSUInteger index) {

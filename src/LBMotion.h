@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_ENUM(NSUInteger, LBMotionKind) {
   LBMotionList, LBMotionDisclosure, LBMotionSheet, LBMotionPreview,
-  LBMotionNavigation, LBMotionToolbar, LBMotionKindCount
+  LBMotionNavigation, LBMotionKindCount
 };
 
 typedef struct {
@@ -17,8 +17,6 @@ typedef struct {
 LBMotionValues LBMotionValuesForKind(LBMotionKind kind);
 UICubicTimingParameters *LBMotionEaseOut(void);
 UICubicTimingParameters *LBMotionNavigationCurve(void);
-void LBAnimateToolbarRows(NSArray<UIView *> *rows);
-void LBClearToolbarRows(NSArray<UIView *> *rows);
 void LBAnimateStatusEntry(UIView * _Nullable status);
 void LBUpdateNavigationFeedback(UIImageView *icon, UILabel *label, NSString *text, NSString *symbol,
                                 NSString *phase, BOOL rotating, BOOL bounce);

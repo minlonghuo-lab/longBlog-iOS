@@ -223,25 +223,6 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   };
 }
 
-@interface LBPostFormatInputView : UIInputView
-@property (nonatomic, copy) NSArray<UIView *> *motionRows;
-@property (nonatomic) BOOL needsEntrance;
-- (void)animateEntranceIfMounted;
-@end
-
-@implementation LBPostFormatInputView
-- (void)didMoveToWindow {
-  [super didMoveToWindow];
-  if (!self.window) { LBClearToolbarRows(self.motionRows); return; }
-  [self animateEntranceIfMounted];
-}
-- (void)animateEntranceIfMounted {
-  if (!self.window || !self.needsEntrance) return;
-  self.needsEntrance = NO;
-  LBAnimateToolbarRows(self.motionRows);
-}
-@end
-
 @interface LBPostEditor () <UITextViewDelegate, UITextFieldDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
 @end
 
@@ -271,8 +252,6 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   UILabel *_operationStatusLabel;
   UIVisualEffectView *_toolbar;
   UIStackView *_toolbarStack;
-  UIButton *_formatButton;
-  LBPostFormatInputView *_formatPanel;
 
   UIBarButtonItem *_saveItem;
   UIBarButtonItem *_cancelItem;
@@ -448,7 +427,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   _toolbarStack = [UIStackView new];
   _toolbarStack.translatesAutoresizingMaskIntoConstraints = NO;
   _toolbarStack.axis = UILayoutConstraintAxisHorizontal;
-  _toolbarStack.distribution = UIStackViewDistributionEqualSpacing;
+  _toolbarStack.distribution = UIStackViewDistributionFillEqually;
   _toolbarStack.alignment = UIStackViewAlignmentCenter;
   [_toolbar.contentView addSubview:_toolbarStack];
 
@@ -503,8 +482,8 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 
     [_toolbarStack.topAnchor constraintEqualToAnchor:_toolbar.contentView.topAnchor],
     [_toolbarStack.bottomAnchor constraintEqualToAnchor:_toolbar.contentView.bottomAnchor],
-    [_toolbarStack.leadingAnchor constraintEqualToAnchor:_toolbar.contentView.leadingAnchor constant:14],
-    [_toolbarStack.trailingAnchor constraintEqualToAnchor:_toolbar.contentView.trailingAnchor constant:-14]
+    [_toolbarStack.leadingAnchor constraintEqualToAnchor:_toolbar.contentView.leadingAnchor constant:6],
+    [_toolbarStack.trailingAnchor constraintEqualToAnchor:_toolbar.contentView.trailingAnchor constant:-6]
   ]];
 
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationWillResignActive:) name:UIApplicationWillResignActiveNotification object:nil];
@@ -873,12 +852,6 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 
 - (void)textViewDidEndEditing:(UITextView *)textView {
   if (textView == _summaryView) [self updateSummaryToggle];
-  if (textView == _textView && _textView.inputView) {
-    _textView.inputView = nil;
-    UIButtonConfiguration *cfg = _formatButton.configuration;
-    cfg.baseForegroundColor = LBTheme.ink;
-    _formatButton.configuration = cfg;
-  }
 }
 
 - (void)textViewDidChange:(UITextView *)textView {
@@ -928,7 +901,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   return NO;
 }
 
-#pragma mark - Notes-style toolbar and Aa format panel
+#pragma mark - Writing toolbar
 
 - (UIButton *)toolIconButton:(NSString *)symbolName action:(SEL)sel accessibilityLabel:(NSString *)label {
   UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
@@ -936,7 +909,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   cfg.contentInsets = NSDirectionalEdgeInsetsZero;
   cfg.image = [UIImage systemImageNamed:symbolName withConfiguration:
       [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightRegular]];
-  UIButton *b = [LBHitButton buttonWithConfiguration:cfg primaryAction:nil];
+  UIButton *b = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
   b.accessibilityLabel = label;
   b.pointerInteractionEnabled = YES;
   if (sel) {
@@ -945,7 +918,6 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   }
   b.translatesAutoresizingMaskIntoConstraints = NO;
   [b.heightAnchor constraintEqualToConstant:44].active = YES;
-  [b.widthAnchor constraintEqualToConstant:40].active = YES;
   return b;
 }
 
@@ -957,6 +929,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 
 - (UIButton *)toolMenuButton:(NSString *)symbolName menu:(UIMenu *)menu accessibilityLabel:(NSString *)label {
   UIButton *b = [self toolIconButton:symbolName action:nil accessibilityLabel:label];
+  menu.preferredElementSize = UIMenuElementSizeLarge;
   b.menu = menu;
   b.showsMenuAsPrimaryAction = YES;
   return b;
@@ -972,7 +945,8 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
       [weakSelf insertCallout:t[0] name:t[1]];
     }]];
   }
-  return [UIMenu menuWithTitle:@"提示卡片 (Callout)" children:items];
+  return [UIMenu menuWithTitle:@"提示卡片" image:[UIImage systemImageNamed:@"exclamationmark.bubble"]
+      identifier:nil options:0 children:items];
 }
 
 - (UIMenu *)formulaMenu {
@@ -983,22 +957,24 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   UIAction *fBlock = [UIAction actionWithTitle:@"独立公式块 ($$ … $$)" image:[UIImage systemImageNamed:@"function"] identifier:nil handler:^(UIAction *a) {
     [weakSelf wrapSelectionWithPrefix:@"\n$$\n" suffix:@"\n$$\n" placeholder:@"\\int_0^\\infty f(x)dx"];
   }];
-  return [UIMenu menuWithTitle:@"LaTeX 数学公式" children:@[fInline, fBlock]];
+  return [UIMenu menuWithTitle:@"公式" image:[UIImage systemImageNamed:@"function"]
+      identifier:nil options:0 children:@[fInline, fBlock]];
 }
 
 - (UIMenu *)attachmentMenu {
   __weak typeof(self) weakSelf = self;
-  UIAction *mPhoto = [UIAction actionWithTitle:@"照片…" image:[UIImage systemImageNamed:@"photo.on.rectangle"] identifier:nil handler:^(UIAction *a) { [weakSelf pickPhoto]; }];
-  UIAction *mVideo = [UIAction actionWithTitle:@"视频…" image:[UIImage systemImageNamed:@"video"] identifier:nil handler:^(UIAction *a) { [weakSelf pickVideo]; }];
-  UIAction *mAudio = [UIAction actionWithTitle:@"音频…" image:[UIImage systemImageNamed:@"waveform"] identifier:nil handler:^(UIAction *a) { [weakSelf pickAudio]; }];
-  UIAction *mFile = [UIAction actionWithTitle:@"文件…" image:[UIImage systemImageNamed:@"doc"] identifier:nil handler:^(UIAction *a) { [weakSelf pickDocument]; }];
+  UIAction *mPhoto = [UIAction actionWithTitle:@"照片" image:[UIImage systemImageNamed:@"photo.on.rectangle"] identifier:nil handler:^(UIAction *a) { [weakSelf pickPhoto]; }];
+  UIAction *mVideo = [UIAction actionWithTitle:@"视频" image:[UIImage systemImageNamed:@"video"] identifier:nil handler:^(UIAction *a) { [weakSelf pickVideo]; }];
+  UIAction *mAudio = [UIAction actionWithTitle:@"音频" image:[UIImage systemImageNamed:@"waveform"] identifier:nil handler:^(UIAction *a) { [weakSelf pickAudio]; }];
+  UIAction *mFile = [UIAction actionWithTitle:@"文件" image:[UIImage systemImageNamed:@"doc"] identifier:nil handler:^(UIAction *a) { [weakSelf pickDocument]; }];
   UIAction *mLink = [UIAction actionWithTitle:@"链接" image:[UIImage systemImageNamed:@"link"] identifier:nil handler:^(UIAction *a) { [weakSelf insertLink]; }];
   return [UIMenu menuWithTitle:@"" children:@[mPhoto, mVideo, mAudio, mFile, mLink]];
 }
 
 - (void)setupToolbarButtons {
-  _formatButton = [self toolIconButton:@"textformat" action:@selector(toggleFormatPanel) accessibilityLabel:@"格式"];
-  [_toolbarStack addArrangedSubview:_formatButton];
+  [_toolbarStack addArrangedSubview:[self toolMenuButton:@"textformat" menu:[self inlineFormatMenu] accessibilityLabel:@"格式"]];
+  [_toolbarStack addArrangedSubview:[self toolMenuButton:@"list.bullet" menu:[self listFormatMenu] accessibilityLabel:@"列表与缩进"]];
+  [_toolbarStack addArrangedSubview:[self toolMenuButton:@"rectangle.split.1x2" menu:[self blockFormatMenu] accessibilityLabel:@"内容块"]];
   [_toolbarStack addArrangedSubview:[self toolMenuButton:@"paragraphsign" menu:[self paragraphStyleMenu] accessibilityLabel:@"段落样式"]];
   [_toolbarStack addArrangedSubview:[self toolIconButton:@"tablecells" action:@selector(insertTable) accessibilityLabel:@"表格"]];
   [_toolbarStack addArrangedSubview:[self toolMenuButton:@"paperclip" menu:[self attachmentMenu] accessibilityLabel:@"附件"]];
@@ -1014,7 +990,8 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 }
 
 static NSArray<NSArray<NSString *> *> *LBPostParagraphStyles(void) {
-  return @[@[@"二级标题", @"## "], @[@"三级标题", @"### "], @[@"四级标题", @"#### "], @[@"正文", @""]];
+  return @[@[@"二级标题", @"## ", @"2.square"], @[@"三级标题", @"### ", @"3.square"],
+           @[@"四级标题", @"#### ", @"4.square"], @[@"正文", @"", @"text.alignleft"]];
 }
 
 - (UIMenu *)paragraphStyleMenu {
@@ -1022,7 +999,7 @@ static NSArray<NSArray<NSString *> *> *LBPostParagraphStyles(void) {
   NSMutableArray<UIAction *> *actions = [NSMutableArray array];
   for (NSArray<NSString *> *style in LBPostParagraphStyles()) {
     NSString *prefix = style[1];
-    [actions addObject:[UIAction actionWithTitle:style[0] image:nil identifier:nil handler:^(UIAction *action) {
+    [actions addObject:[UIAction actionWithTitle:style[0] image:[UIImage systemImageNamed:style[2]] identifier:nil handler:^(UIAction *action) {
       [weakSelf applyHeadingPrefix:prefix];
     }]];
   }
@@ -1032,122 +1009,44 @@ static NSArray<NSArray<NSString *> *> *LBPostParagraphStyles(void) {
   return [UIMenu menuWithTitle:@"" children:actions];
 }
 
-// Notes-style pill: tinted rounded fill, optional title under a symbol.
-- (UIButton *)panelButton:(NSString *)title symbol:(NSString *)symbol font:(UIFont *)font action:(void (^)(void))action {
-  UIButtonConfiguration *cfg = [UIButtonConfiguration grayButtonConfiguration];
-  cfg.baseForegroundColor = LBTheme.ink;
-  cfg.cornerStyle = UIButtonConfigurationCornerStyleMedium;
-  cfg.contentInsets = NSDirectionalEdgeInsetsMake(8, 10, 8, 10);
-  if (symbol) cfg.image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium]];
-  if (title) {
-    cfg.title = title;
-    cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *in) {
-      NSMutableDictionary *out = [in mutableCopy]; out[NSFontAttributeName] = font; return out;
-    };
-  }
-  UIButton *b = [UIButton buttonWithConfiguration:cfg primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
-    [[UISelectionFeedbackGenerator new] selectionChanged];
-    if (action) action();
-  }]];
-  b.accessibilityLabel = title ?: symbol;
-  return b;
+- (UIAction *)formatAction:(NSString *)title symbol:(NSString *)symbol perform:(dispatch_block_t)perform {
+  return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(UIAction *action) {
+    perform();
+  }];
 }
 
-- (UIStackView *)panelRow:(NSArray<UIView *> *)views equal:(BOOL)equal {
-  UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:views];
-  row.spacing = 8;
-  row.distribution = equal ? UIStackViewDistributionFillEqually : UIStackViewDistributionFill;
-  [row.heightAnchor constraintEqualToConstant:44].active = YES;
-  return row;
-}
-
-- (void)buildFormatPanel {
-  if (_formatPanel) return;
-  _formatPanel = [[LBPostFormatInputView alloc] initWithFrame:CGRectMake(0, 0, 0, 232) inputViewStyle:UIInputViewStyleKeyboard];
-  _formatPanel.allowsSelfSizing = NO;
+- (UIMenu *)inlineFormatMenu {
   __weak typeof(self) weakSelf = self;
-
-  UILabel *title = [UILabel new];
-  title.text = @"格式";
-  title.font = [LBTheme rounded:17 weight:UIFontWeightBold];
-  title.textColor = LBTheme.ink;
-  UIButtonConfiguration *closeCfg = [UIButtonConfiguration plainButtonConfiguration];
-  closeCfg.image = [UIImage systemImageNamed:@"xmark.circle.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]];
-  closeCfg.baseForegroundColor = LBTheme.muted;
-  UIButton *close = [LBHitButton buttonWithConfiguration:closeCfg primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [weakSelf toggleFormatPanel]; }]];
-  close.accessibilityLabel = @"关闭格式面板";
-  [close.widthAnchor constraintEqualToConstant:44].active = YES;
-  [close.heightAnchor constraintEqualToConstant:44].active = YES;
-  UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[title, [UIView new], close]];
-  header.alignment = UIStackViewAlignmentCenter;
-
-  UIStackView *inlineRow = [self panelRow:@[
-    [self panelButton:nil symbol:@"bold" font:nil action:^{ [weakSelf insertBold]; }],
-    [self panelButton:nil symbol:@"italic" font:nil action:^{ [weakSelf insertItalic]; }],
-    [self panelButton:nil symbol:@"strikethrough" font:nil action:^{ [weakSelf insertStrikethrough]; }],
-    [self panelButton:nil symbol:@"chevron.left.forwardslash.chevron.right" font:nil action:^{ [weakSelf wrapSelectionWithPrefix:@"`" suffix:@"`" placeholder:@"code"]; }],
-    [self panelButton:nil symbol:@"link" font:nil action:^{ [weakSelf insertLink]; }] ] equal:YES];
-
-  UIStackView *listRow = [self panelRow:@[
-    [self panelButton:nil symbol:@"list.bullet" font:nil action:^{ [weakSelf toggleListMarker:@"- "]; }],
-    [self panelButton:nil symbol:@"list.number" font:nil action:^{ [weakSelf toggleListMarker:@"1. "]; }],
-    [self panelButton:nil symbol:@"checklist" font:nil action:^{ [weakSelf toggleListMarker:@"- [ ] "]; }],
-    [self panelButton:nil symbol:@"text.quote" font:nil action:^{ [weakSelf toggleListMarker:@"> "]; }],
-    [self panelButton:nil symbol:@"decrease.indent" font:nil action:^{ [weakSelf shiftIndent:NO]; }],
-    [self panelButton:nil symbol:@"increase.indent" font:nil action:^{ [weakSelf shiftIndent:YES]; }] ] equal:YES];
-
-  UIButton *callout = [self panelButton:@"提示卡片" symbol:@"exclamationmark.bubble" font:[LBTheme wenkai:13 weight:UIFontWeightMedium] action:nil];
-  callout.menu = [self calloutMenu]; callout.showsMenuAsPrimaryAction = YES;
-  UIButton *formula = [self panelButton:@"公式" symbol:@"function" font:[LBTheme wenkai:13 weight:UIFontWeightMedium] action:nil];
-  formula.menu = [self formulaMenu]; formula.showsMenuAsPrimaryAction = YES;
-  UIStackView *blockRow = [self panelRow:@[ callout, formula,
-    [self panelButton:@"折叠" symbol:@"chevron.down.square" font:[LBTheme wenkai:13 weight:UIFontWeightMedium] action:^{ [weakSelf insertDetails]; }],
-    [self panelButton:@"分割线" symbol:@"minus" font:[LBTheme wenkai:13 weight:UIFontWeightMedium] action:^{ [weakSelf insertTextAtCursor:@"\n---\n\n"]; }] ] equal:YES];
-  for (UIButton *b in blockRow.arrangedSubviews) {
-    UIButtonConfiguration *c = b.configuration; c.imagePlacement = NSDirectionalRectEdgeTop; c.imagePadding = 2; c.contentInsets = NSDirectionalEdgeInsetsMake(4, 4, 4, 4);
-    c.image = [c.image imageByApplyingSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightMedium]];
-    b.configuration = c;
-  }
-
-  UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header, inlineRow, listRow, blockRow]];
-  stack.axis = UILayoutConstraintAxisVertical;
-  stack.spacing = 10;
-  stack.translatesAutoresizingMaskIntoConstraints = NO;
-  [_formatPanel addSubview:stack];
-  _formatPanel.motionRows = stack.arrangedSubviews;
-  [NSLayoutConstraint activateConstraints:@[
-    [stack.topAnchor constraintEqualToAnchor:_formatPanel.topAnchor constant:12],
-    [stack.leadingAnchor constraintEqualToAnchor:_formatPanel.safeAreaLayoutGuide.leadingAnchor constant:14],
-    [stack.trailingAnchor constraintEqualToAnchor:_formatPanel.safeAreaLayoutGuide.trailingAnchor constant:-14],
+  return [UIMenu menuWithTitle:@"" children:@[
+    [self formatAction:@"粗体" symbol:@"bold" perform:^{ [weakSelf insertBold]; }],
+    [self formatAction:@"斜体" symbol:@"italic" perform:^{ [weakSelf insertItalic]; }],
+    [self formatAction:@"删除线" symbol:@"strikethrough" perform:^{ [weakSelf insertStrikethrough]; }],
+    [self formatAction:@"行内代码" symbol:@"chevron.left.forwardslash.chevron.right" perform:^{
+      [weakSelf wrapSelectionWithPrefix:@"`" suffix:@"`" placeholder:@"code"];
+    }],
   ]];
 }
 
-// Aa swaps the keyboard for the format panel (and back), like Notes.
-- (void)toggleFormatPanel {
-  BOOL showing = _textView.inputView != nil;
-  if (showing) {
-    _formatPanel.needsEntrance = NO;
-    LBClearToolbarRows(_formatPanel.motionRows);
-    _textView.inputView = nil;
-  } else {
-    [self buildFormatPanel];
-    _formatPanel.needsEntrance = YES;
-    _textView.inputView = _formatPanel;
-  }
-  UIButtonConfiguration *cfg = _formatButton.configuration;
-  cfg.baseForegroundColor = showing ? LBTheme.ink : LBTheme.accent;
-  _formatButton.configuration = cfg;
-  if (_textView.isFirstResponder) [_textView reloadInputViews];
-  else [_textView becomeFirstResponder];
-  [_formatPanel animateEntranceIfMounted];
-#if DEBUG
-  __weak LBPostFormatInputView *panel = _formatPanel;
-  LBRememberMotionReplay(LBMotionToolbar, ^BOOL{
-    if (!panel.window) return NO;
-    LBAnimateToolbarRows(panel.motionRows);
-    return YES;
-  });
-#endif
+- (UIMenu *)listFormatMenu {
+  __weak typeof(self) weakSelf = self;
+  return [UIMenu menuWithTitle:@"" children:@[
+    [self formatAction:@"无序列表" symbol:@"list.bullet" perform:^{ [weakSelf toggleListMarker:@"- "]; }],
+    [self formatAction:@"有序列表" symbol:@"list.number" perform:^{ [weakSelf toggleListMarker:@"1. "]; }],
+    [self formatAction:@"核对清单" symbol:@"checklist" perform:^{ [weakSelf toggleListMarker:@"- [ ] "]; }],
+    [self formatAction:@"引用" symbol:@"text.quote" perform:^{ [weakSelf toggleListMarker:@"> "]; }],
+    [self formatAction:@"减少缩进" symbol:@"decrease.indent" perform:^{ [weakSelf shiftIndent:NO]; }],
+    [self formatAction:@"增加缩进" symbol:@"increase.indent" perform:^{ [weakSelf shiftIndent:YES]; }],
+  ]];
+}
+
+- (UIMenu *)blockFormatMenu {
+  __weak typeof(self) weakSelf = self;
+  return [UIMenu menuWithTitle:@"" children:@[
+    [self calloutMenu],
+    [self formulaMenu],
+    [self formatAction:@"折叠" symbol:@"chevron.down.square" perform:^{ [weakSelf insertDetails]; }],
+    [self formatAction:@"分割线" symbol:@"minus" perform:^{ [weakSelf insertTextAtCursor:@"\n---\n\n"]; }],
+  ]];
 }
 
 // Rewrites every line touched by the selection in one undoable edit.

@@ -1,7 +1,7 @@
 """Contracts for 2.15.4 optimization batch:
 - Native iOS 26 card-to-detail fluid zoom transitions (posts + memos)
 - Swipeable multi-image gallery preview for memos (timeline + detail)
-- Silent background memo publish with file-level resumable outbox & circular ring progress
+- Silent background memo publish with file-level resumable outbox & navigation header progress
 - Lazy Mermaid JS loading + warm standby WKWebView + precompiled LBMemoPlain regex cache
 """
 from pathlib import Path
@@ -43,20 +43,22 @@ class OptV3Contracts(unittest.TestCase):
         self.assertIn('LBImageGalleryController', detail)
         self.assertIn('images.count == 8', timeline)
 
-    def test_silent_background_outbox_resumable_and_ring_progress(self):
+    def test_silent_background_outbox_resumable_and_header_progress(self):
         outbox_h = read('LBMemosOutbox.h')
         outbox_m = read('LBMemosOutbox.m')
         editor = read('LBMemosEditor.m')
         timeline = read('LBMemosTimeline.m')
         app = read('LBApp.m')
-        self.assertIn('@interface LBRingProgressView : UIView', outbox_h)
         self.assertIn('@interface LBMemoOutboxManager : NSObject', outbox_h)
         self.assertIn('nw_path_monitor_create()', outbox_m)
         self.assertIn('beginBackgroundTaskWithName:', outbox_m)
         self.assertIn('NSDataWritingAtomic', outbox_m)
         self.assertIn('pendingAtt.resourceID = rid', outbox_m)
         self.assertIn('LBMemoOutboxManager.shared enqueueContent:', editor)
-        self.assertIn('LBRingProgressView', timeline)
+        self.assertIn('LBTransferProgressView *_navProgress', timeline)
+        self.assertIn('initWithArrangedSubviews:@[ _navTitleLabel, _navSubtitleStack, _navProgress ]', timeline)
+        self.assertIn('[_navProgress setCompleted:percentage total:100]', timeline)
+        self.assertNotIn('LBRingProgressView', timeline)
         self.assertIn('LBMemoOutboxProgressNotification', timeline)
         self.assertIn('LBMemoOutboxManager.shared resumePendingIfNeeded', app)
 

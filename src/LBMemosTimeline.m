@@ -14,6 +14,7 @@
 #import "LBPostReader.h"
 #import <Symbols/NSSymbolEffect.h>
 #import <objc/runtime.h>
+#import <math.h>
 
 @interface LBMemosTimelineController () <UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UISearchResultsUpdating, UISearchControllerDelegate>
 @end
@@ -41,6 +42,9 @@
   UIStackView *_navSubtitleStack;
   UIImageView *_navSyncIcon;
   UILabel *_navSubtitleLabel;
+  LBTransferProgressView *_navProgress;
+  NSString *_navigationStatus;
+  LBMemoOutboxJob *_navOutboxJob;
   UIBarButtonItem *_composeItem;
   UIBarButtonItem *_filterItem;
   UISearchController *_searchController;
@@ -55,6 +59,7 @@
   NSMutableDictionary<id, NSNumber *> *_rowHeights;
   NSString *_lastMenuTag;
   BOOL _openingDetail;
+  BOOL _navActionsPending;
 }
 - (instancetype)initWithArchived:(BOOL)archived {
   if ((self = [super init])) { _state = archived ? @"ARCHIVED" : @"NORMAL"; _rows = @[]; _display = @[]; _query = @""; _tag = @""; _rowHeights = [NSMutableDictionary dictionary]; }
@@ -68,6 +73,7 @@
   _thumbnailQueue.qualityOfService = NSQualityOfServiceUserInitiated;
   self.title = [_state isEqual:@"NORMAL"] ? @"说说" : @"说说归档";
   _table = LBGlassTable(self, self);
+  _table.showsVerticalScrollIndicator = NO;
   _table.prefetchDataSource = self;
   UIRefreshControl *rc = [UIRefreshControl new]; [rc addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged]; _table.refreshControl = rc;
 
@@ -95,7 +101,9 @@
   _navSubtitleStack.spacing = 4;
   _navSubtitleStack.alignment = UIStackViewAlignmentCenter;
 
-  UIStackView *navStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _navTitleLabel, _navSubtitleStack ]];
+  _navProgress = [LBTransferProgressView new];
+  _navProgress.hidden = YES;
+  UIStackView *navStack = [[UIStackView alloc] initWithArrangedSubviews:@[ _navTitleLabel, _navSubtitleStack, _navProgress ]];
   navStack.axis = UILayoutConstraintAxisVertical;
   navStack.spacing = 2;
   navStack.alignment = UIStackViewAlignmentLeading;
@@ -114,17 +122,18 @@
   search.searchResultsUpdater = self; search.delegate = self; search.obscuresBackgroundDuringPresentation = NO; search.hidesNavigationBarDuringPresentation = NO;
   search.searchBar.placeholder = @"搜索说说…";
   _searchController = search;
-  self.navigationItem.searchController = search; self.navigationItem.hidesSearchBarWhenScrolling = NO;
-  if (!LBMemosClient.shared.configured) self.navigationItem.searchController = nil;
+  self.navigationItem.hidesSearchBarWhenScrolling = NO;
   self.navigationItem.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
   self.navigationItem.searchBarPlacementAllowsToolbarIntegration = NO;
   _lastMenuConfigured = LBMemosClient.shared.configured;
+  _lastMenuTag = [_tag copy];
   UIBarButtonItem *compose = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.pencil"] style:UIBarButtonItemStyleProminent target:self action:@selector(compose)];
   compose.accessibilityLabel = @"新建说说";
   _composeItem = compose;
   _filterItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease"] menu:[self filters]];
   _filterItem.accessibilityLabel = @"筛选与连接菜单";
-  self.navigationItem.rightBarButtonItems = LBMemosClient.shared.configured ? @[ _composeItem, _filterItem ] : @[ _filterItem ];
+  _filterItem.identifier = LBMemoNavigationActionsIdentifier;
+  [self updateNavigationActionsAnimated:NO];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed:) name:LBMemosDidChange object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authChanged:) name:LBAuthSessionDidChangeNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resumeInitialMemoPull:)
@@ -232,6 +241,7 @@
 }
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated]; _visible = YES; _openingDetail = NO;
+  [self updateNavigationActionsAnimated:YES];
   // Avoid redundant full array diff + menu reconstruction when popping back
   // from memo detail untouched; keeps zoom-back locked at 120Hz.
   if (!_hasLocalSeed || _needsRender || !_rows.count || _context != LBMemosClient.shared.generation) {
@@ -402,6 +412,92 @@
   [self render];
   if (_visible && !_loading) [self refresh];
 }
+- (void)updateNavigationActionsAnimated:(BOOL)animated {
+  UINavigationController *navigation = self.navigationController;
+  id<UIViewControllerTransitionCoordinator> transition = navigation.transitionCoordinator;
+  BOOL participating = [transition viewControllerForKey:UITransitionContextFromViewControllerKey] == self ||
+      [transition viewControllerForKey:UITransitionContextToViewControllerKey] == self;
+  // Install the first set for the incoming navigation item. Once installed,
+  // keep it stable while UIKit carries the Glass controls through a transition.
+  if (participating && self.navigationItem.rightBarButtonItems.count) {
+    if (_navActionsPending) return;
+    __weak typeof(self) weakSelf = self;
+    _navActionsPending = [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        typeof(self) owner = weakSelf;
+        if (!owner) return;
+        owner->_navActionsPending = NO;
+        [owner updateNavigationActionsAnimated:animated];
+      });
+    }];
+    if (_navActionsPending) return;
+  }
+  BOOL configured = LBMemosClient.shared.configured;
+  if (![_lastMenuTag isEqualToString:_tag] || _lastMenuConfigured != configured) {
+    _lastMenuTag = [_tag copy];
+    _lastMenuConfigured = configured;
+    _filterItem.menu = [self filters];
+  }
+  UISearchController *targetSearch = configured ? _searchController : nil;
+  if (self.navigationItem.searchController != targetSearch) {
+    if (!configured && _searchController.isActive) _searchController.active = NO;
+    self.navigationItem.searchController = targetSearch;
+  }
+  NSArray<UIBarButtonItem *> *items = configured ? @[ _composeItem, _filterItem ] : @[ _filterItem ];
+  if (![self.navigationItem.rightBarButtonItems isEqualToArray:items]) {
+    BOOL shouldAnimate = LBShouldAnimate(animated) && _visible && self.viewIfLoaded.window && navigation.topViewController == self;
+    [self.navigationItem setRightBarButtonItems:items animated:shouldAnimate];
+  }
+}
+
+- (NSArray<LBMemoOutboxJob *> *)currentOutboxJobs {
+  return LBMemosClient.shared.configured ? [LBMemoOutboxManager.shared jobsForCurrentAccount] : @[];
+}
+
+- (void)updateOutboxNavigationFeedbackWithJobs:(NSArray<LBMemoOutboxJob *> *)jobs {
+  LBMemoOutboxJob *selected = nil;
+  for (LBMemoOutboxJob *job in jobs.reverseObjectEnumerator) {
+    if (job.state == LBMemoOutboxStateUploading || job.state == LBMemoOutboxStatePublishing) {
+      selected = job;
+      break;
+    }
+    if (!selected && (job.state == LBMemoOutboxStateQueued || job.state == LBMemoOutboxStateWaitingNetwork)) selected = job;
+  }
+  _navOutboxJob = selected;
+  [self updateNavigationFeedback];
+}
+
+- (void)updateNavigationFeedback {
+  BOOL configured = LBMemosClient.shared.configured;
+  BOOL deleting = LBNavigationDeletionActive(self);
+  BOOL busy = configured && (_loading || deleting);
+  LBMemoOutboxJob *job = (configured && !deleting) ? _navOutboxJob : nil;
+  _navProgress.hidden = job == nil;
+  if (job) {
+    double fraction = isfinite(job.progress) ? MIN(1.0, MAX(0.0, job.progress)) : 0;
+    NSUInteger percentage = (NSUInteger)floor(fraction * 100);
+    NSString *status = job.state == LBMemoOutboxStateUploading ? @"正在上传说说"
+        : job.state == LBMemoOutboxStatePublishing ? @"正在发布说说"
+        : job.state == LBMemoOutboxStateWaitingNetwork ? @"等待网络恢复" : @"等待发布说说";
+    BOOL waiting = job.state == LBMemoOutboxStateWaitingNetwork || job.state == LBMemoOutboxStateQueued;
+    NSString *text = waiting && !percentage ? status : [NSString stringWithFormat:@"%@ · %lu%%", status, (unsigned long)percentage];
+    _navSyncIcon.tintColor = waiting ? LBTheme.muted : LBTheme.accent;
+    [_navProgress setCompleted:percentage total:100];
+    LBUpdateNavigationFeedback(_navSyncIcon, _navSubtitleLabel, text, waiting ? @"clock" : @"arrow.up", status, NO, NO);
+    return;
+  }
+  NSString *symbol = busy ? @"arrow.triangle.2.circlepath"
+      : (_error && configured ? @"exclamationmark.circle"
+      : (!configured ? @"key.horizontal"
+      : (_rows.count ? @"checkmark.circle" : @"text.bubble")));
+  _navSyncIcon.tintColor = busy ? LBTheme.accent
+      : (_error && configured ? UIColor.systemRedColor
+      : (!configured ? LBTheme.muted
+      : (_rows.count ? [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0] : LBTheme.muted)));
+  LBUpdateNavigationFeedback(_navSyncIcon, _navSubtitleLabel, deleting ? @"正在删除中" : (_navigationStatus ?: @""), symbol,
+      deleting ? @"deleting" : symbol, busy, !busy && !_error && configured && _rows.count);
+}
+
 - (void)render {
   if (_swipeActive && !_needsRender) {
     // Safety net in case UIKit never reports the end of the swipe.
@@ -418,15 +514,7 @@
   _needsRender = NO;
   BOOL configured = LBMemosClient.shared.configured;
   if (!configured && _rows.count) _rows = @[];
-  UISearchController *targetSearch = configured ? _searchController : nil;
-  if (self.navigationItem.searchController != targetSearch) {
-    if (!configured && _searchController.isActive) _searchController.active = NO;
-    self.navigationItem.searchController = targetSearch;
-  }
-  NSArray<UIBarButtonItem *> *barItems = configured ? @[ _composeItem, _filterItem ] : @[ _filterItem ];
-  if (![self.navigationItem.rightBarButtonItems isEqualToArray:barItems]) {
-    self.navigationItem.rightBarButtonItems = barItems;
-  }
+  [self updateNavigationActionsAnimated:YES];
   NSArray<NSDictionary *> *nextDisplay = _display;
   BOOL searchChanged = ![_filteredQuery isEqualToString:_query];
   // Resource progress does not change the immutable rows/query/tag inputs.
@@ -447,28 +535,11 @@
   if (_query.length || _tag.length) counts = [NSString stringWithFormat:@"%lu 条匹配", (unsigned long)nextDisplay.count];
   NSString *status = !configured ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录") : _loading ? @"正在同步说说…" : _error ? @"未联网" : counts;
   if (nextDisplay.count && _loading) status = [counts stringByAppendingString:@" · 同步中"];
-  BOOL deleting = LBNavigationDeletionActive(self);
-  self.navigationItem.subtitle = nil;
-  NSString *statusText = deleting ? @"正在删除中" : status;
-  if (!_lastMenuTag || ![_lastMenuTag isEqualToString:_tag ?: @""] || _lastMenuConfigured != configured) {
-    _lastMenuTag = [_tag ?: @"" copy];
-    _lastMenuConfigured = configured;
-    _filterItem.menu = [self filters];
-  }
-
-  BOOL busy = configured && (_loading || deleting);
-  NSString *symbol = busy ? @"arrow.triangle.2.circlepath"
-      : (_error && configured ? @"exclamationmark.circle"
-      : (!configured ? @"key.horizontal"
-      : (_rows.count ? @"checkmark.circle" : @"text.bubble")));
-  _navSyncIcon.tintColor = busy ? LBTheme.accent
-      : (_error && configured ? UIColor.systemRedColor
-      : (!configured ? LBTheme.muted
-      : (_rows.count ? [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0] : LBTheme.muted)));
-  LBUpdateNavigationFeedback(_navSyncIcon, _navSubtitleLabel, statusText, symbol,
-      deleting ? @"deleting" : symbol, busy, !busy && !_error && configured && _rows.count);
+  _navigationStatus = status;
+  NSArray<LBMemoOutboxJob *> *jobs = [self currentOutboxJobs];
+  [self updateOutboxNavigationFeedbackWithJobs:jobs];
   BOOL showOutbox = configured && [_state isEqualToString:@"NORMAL"] && !_query.length && !_tag.length;
-  NSArray<LBMemoOutboxJob *> *nextJobs = showOutbox ? [LBMemoOutboxManager.shared jobsForCurrentAccount] : @[];
+  NSArray<LBMemoOutboxJob *> *nextJobs = showOutbox ? jobs : @[];
   NSMutableArray<NSString *> *outboxSig = [NSMutableArray arrayWithCapacity:nextJobs.count];
   for (LBMemoOutboxJob *j in nextJobs) {
     [outboxSig addObject:[NSString stringWithFormat:@"%@:%ld:%@", j.jobID, (long)j.state, j.lastError ?: @""]];
@@ -518,27 +589,15 @@
 }
 - (void)outboxChanged:(NSNotification *)note {
   (void)note;
+  if (_visible && (_table.dragging || _table.decelerating || _searchDismissing || _swipeActive)) {
+    [self updateOutboxNavigationFeedbackWithJobs:[self currentOutboxJobs]];
+  }
   [self render];
 }
 - (void)outboxProgress:(NSNotification *)note {
-  NSString *jobID = note.userInfo[@"jobID"];
-  if (!jobID.length) return;
-  double progress = [note.userInfo[@"progress"] doubleValue];
-  LBMemoOutboxState state = [note.userInfo[@"state"] integerValue];
-  NSString *statusText = note.userInfo[@"statusText"];
-  for (UITableViewCell *cell in _table.visibleCells) {
-    if (![cell isKindOfClass:LBCardCell.class]) continue;
-    NSString *cellJobID = objc_getAssociatedObject(cell, "outboxJobID");
-    if (![cellJobID isEqualToString:jobID]) continue;
-    LBCardCell *card = (LBCardCell *)cell;
-    if (statusText.length) card.titleLabel.text = statusText;
-    if ([card.trailingView isKindOfClass:LBRingProgressView.class]) {
-      LBRingProgressView *ring = (LBRingProgressView *)card.trailingView;
-      ring.state = state;
-      [ring setProgress:progress animated:YES];
-    }
-    break;
-  }
+  if (!_visible) return;
+  if ([_navOutboxJob.jobID isEqualToString:note.userInfo[@"jobID"]]) [self updateNavigationFeedback];
+  else [self updateOutboxNavigationFeedbackWithJobs:[self currentOutboxJobs]];
 }
 - (NSArray<NSDictionary *> *)ordered:(NSArray<NSDictionary *> *)rows {
   return [rows sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
@@ -1084,10 +1143,12 @@
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
   LBCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"card" forIndexPath:path];
   LBResetListMotionCell(tableView, cell);
+  // Same-ID edits reconfigure the mounted cell without prepareForReuse.
+  [cell resetCardContent];
   if (path.row < (NSInteger)_outboxJobs.count) {
     LBMemoOutboxJob *job = _outboxJobs[path.row];
-    objc_setAssociatedObject(cell, "outboxJobID", job.jobID, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    cell.titleLabel.text = job.statusText;
+    cell.titleLabel.text = (job.state == LBMemoOutboxStateQueued || job.state == LBMemoOutboxStateUploading ||
+        job.state == LBMemoOutboxStatePublishing) ? @"待发布说说" : job.statusText;
     cell.titleLabel.font = [LBTheme rounded:13 weight:UIFontWeightSemibold];
     cell.titleLabel.textColor = (job.state == LBMemoOutboxStateFailed) ? UIColor.systemRedColor
         : ((job.state == LBMemoOutboxStateWaitingNetwork || job.state == LBMemoOutboxStateUnknownOutcome) ? UIColor.systemOrangeColor : LBTheme.accent);
@@ -1095,10 +1156,6 @@
     NSString *plain = LBMemoPlain(job.content);
     cell.bodyLabel.text = plain.length ? plain : @"（附件说说）";
     cell.bodyLabel.numberOfLines = 5;
-    LBRingProgressView *ring = [LBRingProgressView new];
-    ring.state = job.state;
-    [ring setProgress:job.progress animated:NO];
-    cell.trailingView = ring;
     [self populateLocalThumbnails:[job localImageURLs] inCell:cell];
     [cell.extraStack addArrangedSubview:LBChip(LBMemoVisibility(job.visibility), LBTheme.muted)];
     if (job.attachments.count) {
@@ -1108,7 +1165,6 @@
     [cell finishConfiguration];
     return cell;
   }
-  objc_setAssociatedObject(cell, "outboxJobID", nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
   NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
   if (memoIndex < 0 || memoIndex >= (NSInteger)_display.count) { [cell finishConfiguration]; return cell; }
   NSDictionary *memo = _display[memoIndex];

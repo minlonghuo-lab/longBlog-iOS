@@ -210,6 +210,7 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   NSMutableDictionary<NSString *, NSNumber *> *_rowHeights;
   NSString *_lastMenuFilterMode;
   BOOL _lastMenuConfigured;
+  BOOL _rightBarUpdatePending;
   BOOL _swipeActive;       // a row's swipe actions are open or closing
   BOOL _pendingReload;     // data arrived during a swipe; apply once it ends
 }
@@ -266,11 +267,13 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   ]];
   self.navigationItem.titleView = _navHeaderView;
 
+  _lastMenuFilterMode = [_filterMode copy];
   _lastMenuConfigured = LBGitHub.shared.configured;
   _composeItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.pencil"] style:UIBarButtonItemStyleProminent target:self action:@selector(composePost)];
   _composeItem.accessibilityLabel = @"新建文章";
   _filterItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease"] menu:[self filterMenu]];
   _filterItem.accessibilityLabel = @"筛选与目录菜单";
+  _filterItem.identifier = LBArticleNavigationActionsIdentifier;
   _reviewItem = [[UIBarButtonItem alloc] initWithTitle:@"保存预览" style:UIBarButtonItemStyleProminent target:self action:@selector(reviewStaged)];
   _reviewItem.accessibilityHint = @"查看变更摘要并提交部署";
   _revertItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.uturn.backward"] style:UIBarButtonItemStylePlain target:self action:@selector(promptRevertStaged)];
@@ -633,7 +636,37 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   [self reload];
 }
 - (void)updateRightBarButtons:(BOOL)animated {
+  UINavigationController *navigation = self.navigationController;
+  id<UIViewControllerTransitionCoordinator> transition = navigation.transitionCoordinator;
+  BOOL participating = [transition viewControllerForKey:UITransitionContextFromViewControllerKey] == self ||
+      [transition viewControllerForKey:UITransitionContextToViewControllerKey] == self;
+  if (participating) {
+    // Refresh and sync notifications can arrive mid-push or mid-swipe. Keep
+    // the existing Glass items installed until the shared bar finishes.
+    if (_rightBarUpdatePending) return;
+    __weak typeof(self) weakSelf = self;
+    _rightBarUpdatePending = [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        typeof(self) owner = weakSelf;
+        if (!owner) return;
+        owner->_rightBarUpdatePending = NO;
+        [owner updateRightBarButtons:animated];
+      });
+    }];
+    if (_rightBarUpdatePending) return;
+  }
   BOOL configured = LBGitHub.shared.configured;
+  NSString *mode = _filterMode ?: @"ALL";
+  if (![_lastMenuFilterMode isEqualToString:mode] || _lastMenuConfigured != configured) {
+    _lastMenuFilterMode = [mode copy];
+    _lastMenuConfigured = configured;
+    _filterItem.menu = [self filterMenu];
+  }
+  UISearchController *targetSearch = configured ? _searchController : nil;
+  if (self.navigationItem.searchController != targetSearch) {
+    if (!configured && _searchController.isActive) _searchController.active = NO;
+    self.navigationItem.searchController = targetSearch;
+  }
   BOOL hasStaged = _stagedArticles.count > 0 && configured;
   BOOL busy = _syncingArticles || _articleOperation != nil;
   _reviewItem.enabled = !busy;
@@ -644,7 +677,8 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
       ? @[ _filterItem ]
       : (hasStaged ? @[ _reviewItem, _revertItem, _composeItem, _filterItem ] : @[ _composeItem, _filterItem ]);
   if ([self.navigationItem.rightBarButtonItems isEqualToArray:targetItems]) return;
-  BOOL shouldAnimate = animated && self.isViewLoaded && self.view.window != nil;
+  BOOL shouldAnimate = LBShouldAnimate(animated) && _visible && self.viewIfLoaded.window &&
+      navigation.topViewController == self;
   [self.navigationItem setRightBarButtonItems:targetItems animated:shouldAnimate];
 }
 
@@ -713,23 +747,12 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   }
   BOOL configured = LBGitHub.shared.configured;
   BOOL reauth = LBAuthSession.shared.reauthenticationRequired;
-  if (![_lastMenuFilterMode isEqualToString:_filterMode ?: @"ALL"] || _lastMenuConfigured != configured) {
-    _lastMenuFilterMode = [_filterMode ?: @"ALL" copy];
-    _lastMenuConfigured = configured;
-    _filterItem.menu = [self filterMenu];
-  }
-  UISearchController *targetSearch = configured ? _searchController : nil;
-  if (self.navigationItem.searchController != targetSearch) {
-    if (!configured && _searchController.isActive) _searchController.active = NO;
-    self.navigationItem.searchController = targetSearch;
-  }
   [self updateRightBarButtons:YES];
   [self updateArticleFeedback];
   if (_searchDismissing) return;
   if (!_visible && _renderKey) { _pendingReload = YES; return; }
   // Reloading under an open/closing swipe tears the row apart (stale action
-  // strip, half-height card). The bar buttons above already updated; rows
-  // follow as soon as the swipe has ended.
+  // strip, half-height card). Rows follow as soon as the swipe has ended.
   if (_swipeActive) {
     if (!_pendingReload) {
       // Safety net in case UIKit never reports the end of the swipe.

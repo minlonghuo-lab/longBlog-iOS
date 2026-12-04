@@ -1,6 +1,9 @@
 #import <UIKit/UIKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
+/// Matches the secondary article action across list and reader navigation items.
+FOUNDATION_EXPORT NSString *const LBArticleNavigationActionsIdentifier;
+
 /// Local, isolated-world article renderer. Does not receive API/GitHub credentials.
 @interface LBPostReaderViewController : UIViewController
 + (void)prewarmReader;

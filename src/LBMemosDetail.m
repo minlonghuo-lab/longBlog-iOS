@@ -9,14 +9,18 @@
 #import "LBPostReader.h"
 #import <QuickLook/QuickLook.h>
 
+NSString *const LBMemoNavigationActionsIdentifier = @"longBlog.memo.actions";
+
 @interface LBMemosDetailController () <QLPreviewControllerDataSource>
 @end
 @implementation LBMemosDetailController {
   NSDictionary *_memo, *_displayMemo;
   UIScrollView *_scroll;
   LBMemoContentView *_content;
+  UIBarButtonItem *_moreItem;
+  NSArray<NSNumber *> *_moreMenuState;
   NSUInteger _context, _revision;
-  BOOL _visible, _working;
+  BOOL _visible, _working, _navActionsPending;
   NSMutableArray<LBMemoInlineMediaController *> *_mediaChildren;
   NSUInteger _mediaEpoch;
   NSURL *_previewFile;
@@ -110,7 +114,12 @@
     if (self->_context != LBMemosClient.shared.generation) { [self clearContext]; return; }
     if (revision != self->_revision) return;
     if (memo) { self->_memo = memo; [self rebuild]; }
-    else if (error.code == 404) { self->_memo = nil; self->_displayMemo = nil; self->_previewFile = nil; [self->_content invalidateContent]; self.navigationItem.prompt = @"这条说说已不存在"; self.navigationItem.rightBarButtonItem = nil; }
+    else if (error.code == 404) {
+      self->_memo = nil; self->_displayMemo = nil; self->_previewFile = nil;
+      [self->_content invalidateContent];
+      self.navigationItem.prompt = @"这条说说已不存在";
+      [self updateNavigationActions];
+    }
     else if (error) self.navigationItem.prompt = error.localizedDescription;
   }];
 }
@@ -124,7 +133,7 @@
   else {
     [_content setPageVisible:YES];
     for (LBMemoInlineMediaController *child in _mediaChildren) [child setPageVisible:YES];
-    if (!self->_memo) self.navigationItem.rightBarButtonItem = nil;
+    [self updateNavigationActions];
   }
 }
 - (void)viewWillDisappear:(BOOL)animated {
@@ -152,7 +161,7 @@
 - (void)clearContext {
   ++_revision; _working = NO; _memo = nil; _displayMemo = nil; _previewFile = nil;
   [_content invalidateContent];
-  self.navigationItem.rightBarButtonItem = nil;
+  [self updateNavigationActions];
   if (self.presentedViewController) [self dismissViewControllerAnimated:NO completion:nil];
   self.navigationItem.prompt = nil;
   self.navigationItem.subtitle = @"连接已变更，请返回列表";
@@ -167,7 +176,13 @@
 - (void)changed:(NSNotification *)notification {
   if (_context != LBMemosClient.shared.generation) { [self clearContext]; return; }
   NSDictionary *memo = notification.userInfo[@"memo"];
-  if ([notification.userInfo[@"deletedID"] isEqual:_memo[@"id"]]) { ++_revision; _memo = nil; _displayMemo = nil; _previewFile = nil; [_content invalidateContent]; self.navigationItem.rightBarButtonItem = nil; if (_visible) [self.navigationController popViewControllerAnimated:YES]; return; }
+  if ([notification.userInfo[@"deletedID"] isEqual:_memo[@"id"]]) {
+    ++_revision; _memo = nil; _displayMemo = nil; _previewFile = nil;
+    [_content invalidateContent];
+    if (_visible) [self.navigationController popViewControllerAnimated:YES];
+    [self updateNavigationActions];
+    return;
+  }
   if ([memo[@"id"] isEqual:_memo[@"id"]]) { ++_revision; _memo = memo; [self rebuild]; }
 }
 - (void)rebuild {
@@ -175,13 +190,46 @@
   if (_displayMemo && ![_displayMemo isEqual:_memo]) [self resetInlineMedia];
   // Rendering is local state, not playback/interaction. Prepare it even while
   // entering the screen (or covered by an editor); _visible still gates media.
-  if (!_memo) { [_content invalidateContent]; self.navigationItem.rightBarButtonItem = nil; return; }
+  if (!_memo) { [_content invalidateContent]; [self updateNavigationActions]; return; }
   _displayMemo = [_memo copy];
   self.navigationItem.subtitle = [_memo[@"rowStatus"] isEqual:@"ARCHIVED"] ? @"已归档" : LBMemoVisibility(_memo[@"visibility"]);
-  UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self menu]];
-  more.accessibilityLabel = @"说说操作";
-  self.navigationItem.rightBarButtonItem = more;
+  [self updateNavigationActions];
   _previewFile = nil; [_content displayMemo:_displayMemo generation:_context];
+}
+- (void)updateNavigationActions {
+  UINavigationController *navigation = self.navigationController;
+  id<UIViewControllerTransitionCoordinator> transition = navigation.transitionCoordinator;
+  BOOL participating = [transition viewControllerForKey:UITransitionContextFromViewControllerKey] == self ||
+      [transition viewControllerForKey:UITransitionContextToViewControllerKey] == self;
+  if (participating && _moreItem) {
+    if (_navActionsPending) return;
+    __weak typeof(self) weakSelf = self;
+    _navActionsPending = [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        typeof(self) owner = weakSelf;
+        if (!owner) return;
+        owner->_navActionsPending = NO;
+        [owner updateNavigationActions];
+      });
+    }];
+    if (_navActionsPending) return;
+  }
+  if (_memo) {
+    NSArray<NSNumber *> *state = @[@([_memo[@"pinned"] boolValue]), @([_memo[@"rowStatus"] isEqual:@"ARCHIVED"]), @(_working)];
+    if (!_moreItem) {
+      _moreItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self menu]];
+      _moreItem.accessibilityLabel = @"说说操作";
+      _moreItem.identifier = LBMemoNavigationActionsIdentifier;
+    } else if (![_moreMenuState isEqualToArray:state]) {
+      _moreItem.menu = [self menu];
+    }
+    _moreMenuState = state;
+  }
+  UIBarButtonItem *item = _memo ? _moreItem : nil;
+  if (self.navigationItem.rightBarButtonItem != item) {
+    BOOL animate = LBShouldAnimate(_visible) && self.viewIfLoaded.window && navigation.topViewController == self;
+    [self.navigationItem setRightBarButtonItem:item animated:animate];
+  }
 }
 - (UIMenu *)menu {
   __weak typeof(self) weakSelf = self;

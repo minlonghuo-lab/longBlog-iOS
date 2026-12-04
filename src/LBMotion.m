@@ -8,7 +8,6 @@ static const LBMotionValues LBMotionDefaults[LBMotionKindCount] = {
   [LBMotionSheet] = { .36, 8, .025, 0 },
   [LBMotionPreview] = { .52, .78, .060, .78 },
   [LBMotionNavigation] = { .58, 8, .026, .90 },
-  [LBMotionToolbar] = { .26, 10, .030, 0 },
 };
 #if DEBUG
 static LBMotionValues LBTunedMotion[LBMotionKindCount];
@@ -104,20 +103,6 @@ static void LBAnimateLayerEntry(UIView *view, NSString *key, NSString *axis, CGF
   entry.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] + (reduce ? 0 : lag);
   entry.timingFunction = [CAMediaTimingFunction functionWithControlPoints:.22 :1 :.36 :1];
   [layer addAnimation:entry forKey:key];
-}
-
-static NSString * const LBToolbarEntryKey = @"longBlog.toolbarEntry";
-void LBAnimateToolbarRows(NSArray<UIView *> *rows) {
-  LBMotionValues values = LBMotionValuesForKind(LBMotionToolbar);
-  [rows enumerateObjectsUsingBlock:^(UIView *row, NSUInteger index, BOOL *stop) {
-    CGFloat direction = row.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1;
-    LBAnimateLayerEntry(row, LBToolbarEntryKey, @"transform.translation.x", direction * values.offset, .72,
-        values.duration, values.lag * (index == 0 ? 2.0 / 3.0 : 1 + MIN(index - 1, 4U) * .45));
-  }];
-}
-
-void LBClearToolbarRows(NSArray<UIView *> *rows) {
-  for (UIView *row in rows) [row.layer removeAnimationForKey:LBToolbarEntryKey];
 }
 
 void LBAnimateStatusEntry(UIView *status) {

@@ -330,8 +330,7 @@ static BOOL LBAllowsBackAlongsideScroll(UIGestureRecognizer *other) {
   }
   if (!_cardReturnInteraction) return;
   CGFloat direction = _returnDirection;
-  CGPoint translation = [pan translationInView:view];
-  CGFloat dx = MAX(0, translation.x * direction);
+  CGFloat dx = MAX(0, [pan translationInView:view].x * direction);
   CGFloat velocity = [pan velocityInView:view].x * direction;
   CGFloat width = MAX(1, CGRectGetWidth(view.bounds));
   CGFloat progress = _continuousReturn ? MIN(0.98, dx / width) : MIN(0.78, dx / width * 0.90);
@@ -340,8 +339,8 @@ static BOOL LBAllowsBackAlongsideScroll(UIGestureRecognizer *other) {
   LBCardZoom *memoZoom = !_continuousReturn ? (LBCardZoom *)_cardReturnAnimator : nil;
   if (pan.state == UIGestureRecognizerStateChanged) {
     [_cardReturnInteraction updateInteractiveTransition:progress];
-    [adjustment moveWithSwipeOffset:CGPointMake(dx * direction, translation.y) progress:progress];
-    [memoZoom moveWithSwipeOffset:CGPointMake(MIN(dx, width * 0.84) * 0.68 * direction, translation.y * 0.38)];
+    [adjustment moveWithSwipeOffset:CGPointMake(dx * direction, 0) progress:progress];
+    [memoZoom moveWithSwipeOffset:CGPointMake(MIN(dx, width * 0.84) * 0.68 * direction, 0)];
   } else {
     BOOL finish = pan.state == UIGestureRecognizerStateEnded &&
         (_leftSwipeReturn ? (dx >= MIN(width * .27, 110) || (dx >= 26 && velocity > 350))
@@ -352,8 +351,7 @@ static BOOL LBAllowsBackAlongsideScroll(UIGestureRecognizer *other) {
       [adjustment settleSwipeCommitting:finish progress:progress velocity:velocity * direction];
     }
     if (memoZoom) {
-      CGPoint release = [pan velocityInView:view];
-      [memoZoom settleSwipeCommitting:finish progress:progress velocity:CGPointMake(release.x * .68, release.y * .38)];
+      [memoZoom settleSwipeCommitting:finish progress:progress velocity:CGPointMake(velocity * direction * .68, 0)];
     }
     if (finish) [_cardReturnInteraction finishInteractiveTransition];
     else [_cardReturnInteraction cancelInteractiveTransition];
