@@ -2,8 +2,8 @@
 name: longBlog
 display_name: longBlog
 bundle_id: longBlog
-version: "2.16.0"
-build: "89"
+version: "3.0.0"
+build: "92"
 min_ios: "26.0"
 sdk: ~/.ios-sdk/iPhoneOS26.5.sdk
 sources: [src/*.m]

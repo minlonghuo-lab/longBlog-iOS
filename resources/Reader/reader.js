@@ -386,6 +386,11 @@ function render(data, doc, send) {
   doc.getElementById('meta').textContent = str(data.meta);
   const summary = doc.getElementById('summary');
   if (summary) { summary.textContent = data.isMemo ? '' : str(data.summary); summary.hidden = !summary.textContent; }
+  // Index the sanitized article body before the math renderer duplicates text
+  // for visual and accessible markup. Each entry retains its exact DOM node.
+  const headings = data.isMemo || data.isEditorPreview ? [] : Array.from(content.querySelectorAll('h1,h2,h3,h4,h5,h6'))
+    .map(element => ({element, title: (element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 180)}))
+    .filter(entry => entry.title);
   let formulas = 0;
   function math(el, source, display) {
     if (++formulas > 2000 || source.length > 20000) { el.textContent = source; el.classList.add('math-error'); return; }
@@ -562,6 +567,27 @@ function render(data, doc, send) {
     }
   }
   top.finish(root.LBReaderDiagramsComplete);
+  root.LBReaderContents = () => headings.map(({element, title}) => ({title, level: Number(element.localName.slice(1))}));
+  root.LBReaderCurrentHeading = () => {
+    let current = 0;
+    for (const [index, {element}] of headings.entries()) {
+      if (!element.getClientRects().length) continue;
+      if (element.getBoundingClientRect().top > 64) break;
+      current = index;
+    }
+    return current;
+  };
+  root.LBReaderJumpToHeading = (index, reduceMotion) => {
+    const heading = Number.isInteger(index) ? headings[index]?.element : null;
+    if (!heading?.isConnected) return false;
+    top.stop();
+    for (let parent = heading.parentElement; parent && parent !== content; parent = parent.parentElement) {
+      if (parent.localName === 'details') parent.open = true;
+    }
+    const y = heading.getBoundingClientRect().top + scroller().scrollTop - 12;
+    root.scrollTo({top: Math.max(0, y), behavior: reduceMotion ? 'instant' : 'smooth'});
+    return true;
+  };
   doc.getElementById('status').textContent = '';
   return {formulas, tables:content.querySelectorAll('table').length, needsMermaidEngine};
 }

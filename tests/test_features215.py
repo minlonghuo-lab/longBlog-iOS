@@ -43,8 +43,9 @@ class NotesToolbar(unittest.TestCase):
         self.assertIn('_toolbar.cornerConfiguration = [UICornerConfiguration capsuleConfiguration]', EDITOR)
         self.assertIn('UIStackViewDistributionEqualSpacing', EDITOR)
         setup = method(EDITOR, 'setupToolbarButtons')
-        order = [setup.index(s) for s in ('@"textformat"', '@"checklist"', '@"tablecells"', '@"paperclip"', '@"sparkles"', '@"eye"', '@"keyboard.chevron.compact.down"')]
-        self.assertEqual(order, sorted(order), 'Aa, checklist, table, attachment first like Notes')
+        order = [setup.index(s) for s in ('@"textformat"', '@"paragraphsign"', '@"tablecells"', '@"paperclip"', '@"sparkles"', '@"eye"', '@"keyboard.chevron.compact.down"')]
+        self.assertEqual(order, sorted(order), 'Aa, paragraph styles, table, attachment first')
+        self.assertIn('menu:[self paragraphStyleMenu]', setup)
         self.assertNotIn('UIScrollView', setup)  # no hidden overflow strip anymore
 
     def test_aa_swaps_keyboard_for_format_panel_and_back(self):
@@ -56,9 +57,9 @@ class NotesToolbar(unittest.TestCase):
         ended = method(EDITOR, 'textViewDidEndEditing')
         self.assertIn('_textView.inputView = nil', ended)
 
-    def test_format_panel_contains_styles_inline_lists_and_blocks(self):
+    def test_format_panel_contains_inline_lists_and_blocks(self):
         panel = method(EDITOR, 'buildFormatPanel')
-        for text in ('@"二级标题"', '@"三级标题"', '@"四级标题"', '@"正文"', '@"代码块"', '@"bold"', '@"italic"',
+        for text in ('@"bold"', '@"italic"',
                      '@"strikethrough"', '@"list.bullet"', '@"list.number"', '@"checklist"',
                      '@"decrease.indent"', '@"increase.indent"', '@"提示卡片"', '@"公式"', '@"折叠"', '@"分割线"'):
             self.assertIn(text, panel)

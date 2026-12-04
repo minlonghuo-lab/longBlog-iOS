@@ -1,5 +1,6 @@
 #import "LB.h"
 #import "LBPostReader.h"
+#import "LBArticleContents.h"
 #import "LBReaderBodyPath.h"
 #import "LBMdStore.h"
 #import "LBDiagramPreview.h"
@@ -1044,6 +1045,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   NSURL *_previewFile;
   NSString *_token;
   UIView *_notice;
+  NSArray<NSDictionary *> *_articleContents;
   UIView *_surfaceVeil;
   UIActivityIndicatorView *_spinner;
   LBReaderPreRenderedEntry *_claimedInFlight;
@@ -1200,9 +1202,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     // Previews never edit/publish/delete underneath the open editor.
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closePreview)];
   } else {
-    UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
-    more.accessibilityLabel = @"文章操作";
-    self.navigationItem.rightBarButtonItem = more;
+    [self updateArticleNavigationActions];
   }
   _site = LBReaderSiteURL(_post);
 
@@ -1213,6 +1213,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
 }
 - (void)mountReaderWebViewAllowingWarm:(BOOL)allowWarm {
   NSUInteger generation = ++_loadGeneration;
+  [self clearArticleContents];
   _ready = NO; _rendering = NO; _rendered = NO;
   _initialTopPending = YES; _initialTopDOMSettled = NO; _initialTopCompletionGeneration = 0;
   _claimedInFlight.onRenderComplete = nil;
@@ -1370,6 +1371,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
 }
 - (void)showFailure:(NSString *)message {
   _loadGeneration++;
+  [self clearArticleContents];
   _ready = NO; _rendering = NO; _rendered = NO; _initialTopPending = NO;
   _claimedInFlight.onRenderComplete = nil;
   _claimedInFlight = nil;
@@ -1535,6 +1537,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
   BOOL needsMermaid = [result isKindOfClass:NSDictionary.class] && [result[@"needsMermaidEngine"] isEqual:@YES];
   _usedMermaidReader = needsMermaid;
   [_spinner stopAnimating];
+  [self loadArticleContentsForGeneration:generation];
   [self resetReaderToTop];
   [self finishInitialReaderTopIfPossible];
   // UIKit can recalculate safe-area insets on the next layout pass.
@@ -1546,6 +1549,71 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     if (needsMermaid) [owner loadMermaidForGeneration:generation];
   });
 }
+
+- (void)updateArticleNavigationActions {
+  UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
+  more.accessibilityLabel = @"文章操作";
+  if (_articleContents) {
+    UIBarButtonItem *contents = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"list.bullet.indent"]
+        style:UIBarButtonItemStylePlain target:self action:@selector(showArticleContents)];
+    contents.accessibilityLabel = @"文章目录";
+    self.navigationItem.rightBarButtonItems = @[more, contents];
+  } else {
+    self.navigationItem.rightBarButtonItems = @[more];
+  }
+}
+
+- (void)clearArticleContents {
+  if (!_articleContents) return;
+  _articleContents = nil;
+  [self updateArticleNavigationActions];
+}
+
+- (void)loadArticleContentsForGeneration:(NSUInteger)generation {
+  if ([self memoPreview] || [_post[@"isEditorPreview"] boolValue]) return;
+  __weak typeof(self) weakSelf = self;
+  [_web callAsyncJavaScript:@"return window.LBReaderContents?.() ?? [];" arguments:@{} inFrame:nil inContentWorld:_world
+      completionHandler:^(id result, NSError *error) {
+    typeof(self) owner = weakSelf;
+    if (!owner || error || generation != owner->_loadGeneration || ![result isKindOfClass:NSArray.class]) return;
+    NSArray *headings = result;
+    if (!headings.count) return;
+    for (id heading in headings) {
+      if (![heading isKindOfClass:NSDictionary.class] || !LBReaderString(heading[@"title"]).length ||
+          ![heading[@"level"] isKindOfClass:NSNumber.class]) return;
+      NSInteger level = [heading[@"level"] integerValue];
+      if (level < 1 || level > 6) return;
+    }
+    owner->_articleContents = [headings copy];
+    [owner updateArticleNavigationActions];
+  }];
+}
+
+- (void)showArticleContents {
+  if (!_articleContents.count || self.presentedViewController) return;
+  NSUInteger generation = _loadGeneration;
+  __weak typeof(self) weakSelf = self;
+  LBArticleContentsController *contents = [[LBArticleContentsController alloc] initWithHeadings:_articleContents selection:^(NSUInteger index) {
+    typeof(self) owner = weakSelf;
+    if (!owner || owner->_loadGeneration != generation || owner.navigationController.topViewController != owner) return;
+    [owner cancelInitialReaderTop];
+    [owner->_web callAsyncJavaScript:@"window.LBReaderJumpToHeading(index, reduceMotion);"
+        arguments:@{@"index":@(index), @"reduceMotion":@(UIAccessibilityIsReduceMotionEnabled())}
+        inFrame:nil inContentWorld:owner->_world completionHandler:nil];
+  }];
+  LBNavigationController *navigation = [[LBNavigationController alloc] initWithRootViewController:contents];
+  navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+  navigation.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.largeDetent];
+  navigation.sheetPresentationController.prefersGrabberVisible = YES;
+  [self presentViewController:navigation animated:YES completion:nil];
+
+  __weak LBArticleContentsController *weakContents = contents;
+  [_web callAsyncJavaScript:@"return window.LBReaderCurrentHeading();" arguments:@{} inFrame:nil inContentWorld:_world
+      completionHandler:^(id result, NSError *error) {
+    if ([result isKindOfClass:NSNumber.class]) [weakContents markCurrentHeading:[result unsignedIntegerValue]];
+  }];
+}
+
 - (void)renderPost {
   if (!_ready || _rendering || _rendered || !_bodyLoaded || _notice || ![self memosPreviewCurrent]) return;
   NSMutableDictionary *payload = [LBReaderBuildPayload(_post, _site, _resources, [self memoPreview], _loadGeneration, _initialTopPending) mutableCopy];
@@ -1784,10 +1852,8 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
       if (refreshed) {
         self->_post = refreshed;
         self.navigationItem.title = @"";
-        UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
-        more.accessibilityLabel = @"文章操作";
-        self.navigationItem.rightBarButtonItem = more;
         [self retry];
+        [self updateArticleNavigationActions];
       } else {
         [self.navigationController popViewControllerAnimated:YES];
       }
@@ -1809,9 +1875,7 @@ static void LBRequestLocalBody(NSDictionary *item, NSString *rootPath, BOOL preR
     NSDictionary *full = [LBMdStore.shared loadArticle:LBReaderString(self->_post[@"id"])];
     if (full) self->_post = full;
     self.navigationItem.title = @"";
-    UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[self postActionMenu]];
-    more.accessibilityLabel = @"文章操作";
-    self.navigationItem.rightBarButtonItem = more;
+    [self updateArticleNavigationActions];
     [self updateMetaTextInDOM];
     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
   });

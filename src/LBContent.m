@@ -219,6 +219,7 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   _filterMode = @"ALL";
   _rowHeights = [NSMutableDictionary dictionary];
   _table = LBGlassTable(self, self);
+  _table.showsVerticalScrollIndicator = NO;
   _table.prefetchDataSource = self;
   UIRefreshControl *rc = [UIRefreshControl new];
   [rc addTarget:self action:@selector(pull:) forControlEvents:UIControlEventValueChanged];
