@@ -6,8 +6,13 @@ NS_ASSUME_NONNULL_BEGIN
 @interface LBLightboxAnchor : NSObject
 @property (nonatomic, weak, readonly) UIView *view;
 @property (nonatomic, strong, nullable) UIImage *previewImage;
+/// A point in the source view's coordinates. Defaults to the source center.
+@property (nonatomic) CGPoint activationPoint;
 + (instancetype)anchorWithView:(UIView *)view rect:(CGRect)rect;
 @end
+
+void LBRecordLightboxTap(UITapGestureRecognizer *gesture);
+NSValue * _Nullable LBConsumeLightboxTap(UIView * _Nullable thumbnail);
 
 typedef LBLightboxAnchor * _Nullable (^LBLightboxAnchorProvider)(void);
 

@@ -1,3 +1,5 @@
+#import "LBImageLightbox.h"
+#import "LBMotion.h"
 #import "LBTransferProgressView.h"
 #import "LBCardZoom.h"
 #import "LBLayout.h"
@@ -18,6 +20,8 @@
 @implementation LBMemosTimelineController {
   UITableView *_table;
   NSArray<NSDictionary *> *_rows, *_display;
+  NSArray<NSString *> *_renderedIDs;
+  NSArray *_renderedSignatures;
   NSString *_query, *_tag, *_state, *_nextQuery;
   NSUInteger _offset, _request, _context;
   BOOL _more, _loading, _visible, _searchDismissing, _needsRender, _needsReconcile;
@@ -36,7 +40,6 @@
   UILabel *_navTitleLabel;
   UIStackView *_navSubtitleStack;
   UIImageView *_navSyncIcon;
-  NSString *_navSyncSymbol;
   UILabel *_navSubtitleLabel;
   UIBarButtonItem *_composeItem;
   UIBarButtonItem *_filterItem;
@@ -215,12 +218,17 @@
     tags.subtitle = [@"#" stringByAppendingString:_tag];
   }
   UIAction *clear = [UIAction actionWithTitle:@"清除标签筛选" image:[UIImage systemImageNamed:@"xmark.circle"] identifier:nil handler:^(UIAction *a) { typeof(self) self = weakSelf; if (!self) return; self->_tag = @""; [self refresh]; }];
-  UIAction *archives = [UIAction actionWithTitle:@"归档说说" image:[UIImage systemImageNamed:@"archivebox"] identifier:nil handler:^(UIAction *a) { [weakSelf.navigationController pushViewController:[[LBMemosTimelineController alloc] initWithArchived:YES] animated:YES]; }];
+  UIAction *archives = [UIAction actionWithTitle:@"归档说说" image:[UIImage systemImageNamed:@"archivebox"] identifier:nil handler:^(UIAction *a) { [weakSelf openArchives]; }];
   NSArray<UIMenuElement *> *filterChildren = _tag.length ? @[ tags, clear ] : @[ tags ];
   UIMenu *filterGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:filterChildren];
   UIMenu *manageGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
       children:[_state isEqual:@"NORMAL"] ? @[ archives, connection ] : @[ connection ]];
   return [UIMenu menuWithChildren:@[ filterGroup, manageGroup ]];
+}
+- (void)openArchives {
+  LBMemosTimelineController *archive = [[LBMemosTimelineController alloc] initWithArchived:YES];
+  LBEnableLeftSwipeForPush(archive, self, YES);
+  [self.navigationController pushViewController:archive animated:YES];
 }
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated]; _visible = YES; _openingDetail = NO;
@@ -240,7 +248,7 @@
     });
   }
 }
-- (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; _visible = NO; [_syncTimer invalidate]; _syncTimer = nil; }
+- (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; LBClearListMotion(_table); _visible = NO; [_syncTimer invalidate]; _syncTimer = nil; }
 - (void)startSyncTimer {
   if (!_visible || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
   [_syncTimer invalidate]; __weak typeof(self) weakSelf = self;
@@ -367,7 +375,7 @@
 }
 - (void)changed:(NSNotification *)note {
   if (_context != LBMemosClient.shared.generation) {
-    _rows = @[]; _display = @[]; _context = LBMemosClient.shared.generation; _request++; _loading = NO;
+    _rows = @[]; _display = @[]; _outboxJobs = @[]; _lastOutboxSignature = nil; _context = LBMemosClient.shared.generation; _request++; _loading = NO;
     _error = nil; _more = NO; _offset = 0; _otherStateCount = nil;
     _hasLocalSeed = NO; _lastSync = nil; _lastRenderedRows = nil;
     _checkingCloud = NO;
@@ -375,6 +383,8 @@
     _filteredRows = nil; _filteredQuery = nil; _filteredTag = nil;
     _cacheProgressLabel.text = nil;
     // Privacy reset is immediate, even during a gesture/search dismissal.
+    LBClearListMotion(_table);
+    _renderedIDs = nil; _renderedSignatures = nil;
     [_table reloadData]; _table.tableFooterView = nil; _table.backgroundView = nil;
     self.navigationItem.subtitle = nil;
     _navSubtitleLabel.text = @"连接已变更，请验证后刷新";
@@ -417,6 +427,8 @@
   if (![self.navigationItem.rightBarButtonItems isEqualToArray:barItems]) {
     self.navigationItem.rightBarButtonItems = barItems;
   }
+  NSArray<NSDictionary *> *nextDisplay = _display;
+  BOOL searchChanged = ![_filteredQuery isEqualToString:_query];
   // Resource progress does not change the immutable rows/query/tag inputs.
   // Refilter only when one changes; retain all records for counts and writes.
   if (_filteredRows != _rows || ![_filteredQuery isEqualToString:_query] || ![_filteredTag isEqualToString:_tag]) {
@@ -426,18 +438,18 @@
       if (_tag.length) match = match && [memo[@"tagList"] containsObject:_tag];
       if (match) [visible addObject:memo];
     }
-    _display = [visible copy];
+    nextDisplay = [visible copy];
     _filteredRows = _rows; _filteredQuery = [_query copy]; _filteredTag = [_tag copy];
   }
   NSUInteger normal = [_state isEqual:@"NORMAL"] ? _rows.count : _otherStateCount.unsignedIntegerValue;
   NSUInteger archived = [_state isEqual:@"ARCHIVED"] ? _rows.count : _otherStateCount.unsignedIntegerValue;
   NSString *counts = _otherStateCount ? [NSString stringWithFormat:@"共 %lu 条", (unsigned long)(normal+archived)] : [NSString stringWithFormat:@"共 %lu 条", (unsigned long)_rows.count];
-  if (_query.length || _tag.length) counts = [NSString stringWithFormat:@"%lu 条匹配", (unsigned long)_display.count];
+  if (_query.length || _tag.length) counts = [NSString stringWithFormat:@"%lu 条匹配", (unsigned long)nextDisplay.count];
   NSString *status = !configured ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录") : _loading ? @"正在同步说说…" : _error ? @"未联网" : counts;
-  if (_display.count && _loading) status = [counts stringByAppendingString:@" · 同步中"];
+  if (nextDisplay.count && _loading) status = [counts stringByAppendingString:@" · 同步中"];
   BOOL deleting = LBNavigationDeletionActive(self);
   self.navigationItem.subtitle = nil;
-  _navSubtitleLabel.text = deleting ? @"正在删除中" : status;
+  NSString *statusText = deleting ? @"正在删除中" : status;
   if (!_lastMenuTag || ![_lastMenuTag isEqualToString:_tag ?: @""] || _lastMenuConfigured != configured) {
     _lastMenuTag = [_tag ?: @"" copy];
     _lastMenuConfigured = configured;
@@ -453,26 +465,15 @@
       : (_error && configured ? UIColor.systemRedColor
       : (!configured ? LBTheme.muted
       : (_rows.count ? [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0] : LBTheme.muted)));
-  if (![_navSyncSymbol isEqualToString:symbol]) {
-    BOOL first = _navSyncSymbol == nil;
-    _navSyncSymbol = symbol;
-    [_navSyncIcon removeAllSymbolEffects];
-    if (first) _navSyncIcon.image = [UIImage systemImageNamed:symbol];
-    else [_navSyncIcon setSymbolImage:[UIImage systemImageNamed:symbol] withContentTransition:[NSSymbolReplaceContentTransition replaceDownUpTransition]];
-    if (busy) {
-      [_navSyncIcon addSymbolEffect:[NSSymbolRotateEffect rotateClockwiseEffect]
-          options:[NSSymbolEffectOptions optionsWithRepeatBehavior:[NSSymbolEffectOptionsRepeatBehavior behaviorContinuous]]];
-    } else if (!first && !_error && configured && _rows.count) {
-      [_navSyncIcon addSymbolEffect:[NSSymbolBounceEffect effect] options:[NSSymbolEffectOptions optionsWithNonRepeating]];
-    }
-  }
+  LBUpdateNavigationFeedback(_navSyncIcon, _navSubtitleLabel, statusText, symbol,
+      deleting ? @"deleting" : symbol, busy, !busy && !_error && configured && _rows.count);
   BOOL showOutbox = configured && [_state isEqualToString:@"NORMAL"] && !_query.length && !_tag.length;
-  _outboxJobs = showOutbox ? [LBMemoOutboxManager.shared jobsForCurrentAccount] : @[];
-  NSMutableArray<NSString *> *outboxSig = [NSMutableArray arrayWithCapacity:_outboxJobs.count];
-  for (LBMemoOutboxJob *j in _outboxJobs) {
+  NSArray<LBMemoOutboxJob *> *nextJobs = showOutbox ? [LBMemoOutboxManager.shared jobsForCurrentAccount] : @[];
+  NSMutableArray<NSString *> *outboxSig = [NSMutableArray arrayWithCapacity:nextJobs.count];
+  for (LBMemoOutboxJob *j in nextJobs) {
     [outboxSig addObject:[NSString stringWithFormat:@"%@:%ld:%@", j.jobID, (long)j.state, j.lastError ?: @""]];
   }
-  if (!_display.count && !_outboxJobs.count) {
+  if (!nextDisplay.count && !nextJobs.count) {
     __weak typeof(self) weakSelf = self;
     BOOL reauth = LBAuthSession.shared.reauthenticationRequired;
     _table.backgroundView = LBNotice(configured ? @"text.bubble" : @"person.crop.circle.badge.checkmark",
@@ -481,17 +482,38 @@
       !configured ? @"使用 GitHub 统一登录" : _error ? @"重试" : nil, !configured ? ^{ LBStartUnifiedSignIn(weakSelf); } : _error ? ^{ [weakSelf refresh]; } : nil);
   } else _table.backgroundView = nil;
   [self updateCacheProgress];
-  if (_more || (_loading && !_display.count) || (_error && _display.count)) {
+  if (_more || (_loading && !nextDisplay.count) || (_error && nextDisplay.count)) {
     UIButtonConfiguration *c = [UIButtonConfiguration glassButtonConfiguration]; c.title = _loading ? @"加载中…" : _error ? @"重试 / 刷新" : @"加载更多"; c.showsActivityIndicator = _loading;
     __weak typeof(self) weakSelf = self;
     UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { typeof(self) self = weakSelf; if (!self) return; if (self->_error) [self refresh]; else [self fetch:YES]; }]];
     b.enabled = !_loading; b.frame = CGRectMake(16, 8, MAX(1, _table.bounds.size.width-32), 44); b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, _table.bounds.size.width, 60)]; [footer addSubview:b]; _table.tableFooterView = footer;
   } else _table.tableFooterView = nil;
-  if (![_lastRenderedRows isEqual:_display] || ![_lastOutboxSignature isEqual:outboxSig]) {
-    _lastRenderedRows = [_display copy];
+  if (![_lastRenderedRows isEqual:nextDisplay] || ![_lastOutboxSignature isEqual:outboxSig]) {
+    _lastRenderedRows = [nextDisplay copy];
     _lastOutboxSignature = [outboxSig copy];
-    [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
+    NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
+    NSMutableArray *signatures = [outboxSig mutableCopy];
+    for (LBMemoOutboxJob *job in nextJobs) [identifiers addObject:[@"job:" stringByAppendingString:job.jobID]];
+    for (NSDictionary *memo in nextDisplay) {
+      [identifiers addObject:[NSString stringWithFormat:@"memo:%@", memo[@"id"]]];
+      [signatures addObject:memo];
+    }
+    BOOL applied = configured && LBApplyListMotion(_table, _renderedIDs, identifiers, _renderedSignatures, signatures,
+        searchChanged ? LBListKeepOffset : LBListKeepVisibleRow, _renderedIDs.count > 0 || searchChanged, ^{
+      self->_display = nextDisplay;
+      self->_outboxJobs = nextJobs;
+    });
+    _renderedIDs = [identifiers copy];
+    _renderedSignatures = [signatures copy];
+    if (!applied) {
+      _display = nextDisplay;
+      _outboxJobs = nextJobs;
+      LBClearListMotion(_table);
+      [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
+    }
+  } else {
+    _outboxJobs = nextJobs;
   }
 }
 - (void)outboxChanged:(NSNotification *)note {
@@ -648,7 +670,7 @@
   LBMemosEditor *editor = [[LBMemosEditor alloc] initWithMemo:memo saved:nil];
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:editor];
   nav.modalPresentationStyle = UIModalPresentationPageSheet; nav.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
-  [self presentViewController:nav animated:YES completion:nil];
+  LBPresentStagedSheet(self, nav, nil);
 }
 - (void)tableView:(UITableView *)tableView willBeginEditingRowAtIndexPath:(NSIndexPath *)indexPath {
   _swipeActive = YES;
@@ -664,6 +686,7 @@
   });
 }
 - (void)thumbnailTapped:(UITapGestureRecognizer *)tap {
+  LBRecordLightboxTap(tap);
   NSArray<NSURL *> *localFiles = objc_getAssociatedObject(tap.view, "outboxLocalFiles");
   if (localFiles.count) {
     NSUInteger idx = [objc_getAssociatedObject(tap.view, "imageIndex") unsignedIntegerValue];
@@ -1060,6 +1083,7 @@
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
   LBCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"card" forIndexPath:path];
+  LBResetListMotionCell(tableView, cell);
   if (path.row < (NSInteger)_outboxJobs.count) {
     LBMemoOutboxJob *job = _outboxJobs[path.row];
     objc_setAssociatedObject(cell, "outboxJobID", job.jobID, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -1136,6 +1160,7 @@
       return cell;
     });
   }
+  if ([_state isEqualToString:@"ARCHIVED"]) LBEnableLeftSwipeForPush(detail, self, NO);
   [self.navigationController pushViewController:detail animated:YES];
   __weak typeof(self) weakOwner = self;
   id<UIViewControllerTransitionCoordinator> coord = self.navigationController.transitionCoordinator;
@@ -1151,7 +1176,7 @@
     });
   }
 }
-- (void)handleOutboxTap:(LBMemoOutboxJob *)job {
+- (void)handleOutboxTap:(LBMemoOutboxJob *)job sourceView:(UIView *)source {
   if (self.presentedViewController) return;
   if (job.state == LBMemoOutboxStateUnknownOutcome) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"上次提交结果待确认"
@@ -1179,12 +1204,16 @@
     [LBMemoOutboxManager.shared cancelAndRemoveJob:job.jobID];
   }]];
   [sheet addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+  UIPopoverPresentationController *anchor = sheet.popoverPresentationController;
+  UIView *origin = source.window ? source : self.view;
+  anchor.sourceView = origin;
+  anchor.sourceRect = source == origin ? source.bounds : CGRectMake(CGRectGetMidX(origin.bounds), CGRectGetMidY(origin.bounds), 1, 1);
   [self presentViewController:sheet animated:YES completion:nil];
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
   [tableView deselectRowAtIndexPath:path animated:NO];
   if (path.row < (NSInteger)_outboxJobs.count) {
-    [self handleOutboxTap:_outboxJobs[path.row]];
+    [self handleOutboxTap:_outboxJobs[path.row] sourceView:[tableView cellForRowAtIndexPath:path]];
     return;
   }
   if (![self canNavigateToDetail]) return;
@@ -1202,7 +1231,7 @@
   LBMemosEditor *editor = [[LBMemosEditor alloc] initWithMemo:nil saved:nil];
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:editor];
   nav.modalPresentationStyle = UIModalPresentationPageSheet; nav.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
-  [self presentViewController:nav animated:YES completion:nil];
+  LBPresentStagedSheet(self, nav, nil);
 }
 - (void)pickTag {
   [LBMemosClient.shared tags:^(NSArray<NSString *> *tags, NSError *error) {

@@ -1,3 +1,4 @@
+#import "LBMotion.h"
 #import "LBLayout.h"
 #import "LBChatTransition.h"
 #import "LBAuth.h"
@@ -180,7 +181,8 @@ static UIView *LBChatTitleRow(UILabel *label) {
 }
 
 - (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)context {
-  return _reduceMotion ? 0.15 : 0.48;
+  NSTimeInterval duration = LBMotionValuesForKind(LBMotionNavigation).duration;
+  return _reduceMotion ? .15 : duration * (_opening ? .83 : .78);
 }
 
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
@@ -228,22 +230,31 @@ static UIView *LBChatTitleRow(UILabel *label) {
     [host addSubview:movingTitle];
   }
 
-  if (_opening) chatPage.alpha = 0;
-  UICubicTimingParameters *timing = [[UICubicTimingParameters alloc]
-      initWithControlPoint1:CGPointMake(0.32, 0.72) controlPoint2:CGPointMake(0, 1)];
+  BOOL interactive = context.isInteractive;
+  LBMotionValues values = LBMotionValuesForKind(LBMotionNavigation);
+  CGFloat direction = (container.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) ? -1 : 1;
+  CGFloat offset = !_reduceMotion && !interactive ? values.offset * direction : 0;
+  if (_opening) {
+    chatPage.alpha = 0;
+    chatPage.transform = CGAffineTransformTranslate(pageTransform, offset, 0);
+  }
+  UICubicTimingParameters *timing = LBMotionNavigationCurve();
   _motion = [[UIViewPropertyAnimator alloc] initWithDuration:[self transitionDuration:context] timingParameters:timing];
   _motion.scrubsLinearly = YES;
   BOOL opening = _opening;
+  if (offset != 0) [_motion addAnimations:^{
+    chatPage.transform = opening ? pageTransform : CGAffineTransformTranslate(pageTransform, offset, 0);
+  }];
   [_motion addAnimations:^{
     chatPage.alpha = opening ? pageAlpha : 0;
-  } delayFactor:opening && shareTitle ? 0.48 : 0];
+  } delayFactor:opening && shareTitle ? .32 : 0];
   if (movingTitle && !CGRectIsEmpty(end)) {
     [_motion addAnimations:^{ LBPositionChatTitle(movingTitle, end); }];
   } else if (movingTitle) {
     // UIKit mounts custom navigation titles on the first layout pass after push.
     [self animateOpeningTitle:movingTitle toward:chatTitle inView:host attempts:4];
   }
-  if (context.isInteractive && !_reduceMotion) {
+  if (interactive && !_reduceMotion) {
     _swipePage = chatPage;
     _restingTransform = pageTransform;
   }
@@ -265,6 +276,9 @@ static UIView *LBChatTitleRow(UILabel *label) {
       chatPage.transform = pageTransform;
     }];
     [context completeTransition:!cancelled];
+#if DEBUG
+    if (!cancelled && opening) LBRememberNavigationReplay(destination, [context viewControllerForKey:UITransitionContextFromViewControllerKey]);
+#endif
     if (!cancelled && UIAccessibilityIsVoiceOverRunning()) {
       dispatch_async(dispatch_get_main_queue(), ^{
         if (navigation.topViewController != destination || !destination.viewIfLoaded.window) return;
@@ -305,9 +319,10 @@ static UIView *LBChatTitleRow(UILabel *label) {
   CGFloat target = commit ? direction * CGRectGetWidth(page.bounds) : 0;
   CGFloat distance = target - _swipeOffset;
   CGFloat relativeVelocity = fabs(distance) > 1 ? MAX(-3, MIN(3, velocity / distance)) : 0;
-  UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:0.86
+  LBMotionValues values = LBMotionValuesForKind(LBMotionNavigation);
+  UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithDampingRatio:values.damping
       initialVelocity:CGVectorMake(relativeVelocity, 0)];
-  NSTimeInterval duration = MAX(0.10, 0.48 * (commit ? 1 - progress : progress));
+  NSTimeInterval duration = MAX(.10, values.duration * .78 * (commit ? 1 - progress : progress));
   CGAffineTransform settling = CGAffineTransformTranslate(_restingTransform, target, 0);
   _swipeSettle = [[UIViewPropertyAnimator alloc] initWithDuration:duration timingParameters:timing];
   [_swipeSettle addAnimations:^{ page.transform = settling; }];
@@ -329,6 +344,7 @@ static UIView *LBChatTitleRow(UILabel *label) {
   BOOL _loading, _sending, _visible, _pendingTableUpdate, _didReadCache;
   NSInteger _pendingReadSequence;
   NSArray<LBMessage *> *_displayMessages;
+  NSArray *_displayMessageSignatures;
   UITableView *_table;
   UISwipeGestureRecognizer *_returnSwipe;
   UIVisualEffectView *_composer;
@@ -418,7 +434,10 @@ static UIView *LBChatTitleRow(UILabel *label) {
   [self load:YES];
 }
 - (void)updateReturnGesture:(NSNotification *)notification {
-  _returnSwipe.enabled = !self.usesSessionTitleMotion || UIAccessibilityIsReduceMotionEnabled();
+  UINavigationController *navigation = self.navigationController;
+  BOOL stackBack = [navigation isKindOfClass:LBNavigationController.class] &&
+      [(LBNavigationController *)navigation handlesLeftSwipeForController:self];
+  _returnSwipe.enabled = !stackBack && (!self.usesSessionTitleMotion || UIAccessibilityIsReduceMotionEnabled());
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
@@ -603,6 +622,7 @@ static UIView *LBChatTitleRow(UILabel *label) {
 }
 - (void)viewWillDisappear:(BOOL)animated {
   [super viewWillDisappear:animated];
+  LBClearListMotion(_table);
   _visible = NO;
   if ([LBSync.shared.activeSession isEqualToString:_session.sessionId]) LBSync.shared.activeSession = nil;
   [_poll invalidate];
@@ -655,6 +675,8 @@ static UIView *LBChatTitleRow(UILabel *label) {
   if (_connectionRevision != LBAPI.shared.connectionRevision || !LBAPI.shared.configured) {
     [self clearContact];
     _pendingReadSequence = 0;
+    LBClearListMotion(_table);
+    _displayMessageSignatures = nil;
     [_messages removeAllObjects]; _displayMessages = @[];
     [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
     [_poll invalidate];
@@ -716,9 +738,24 @@ static UIView *LBChatTitleRow(UILabel *label) {
   _pendingTableUpdate = YES;
   if (!_visible || _table.dragging || _table.decelerating) return;
   _pendingTableUpdate = NO;
-  _displayMessages = [_messages copy];
-  [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
-  if (_followBottom) [self scrollToBottom:animated];
+  NSArray<LBMessage *> *next = [_messages copy];
+  NSMutableArray *signatures = [NSMutableArray arrayWithCapacity:next.count];
+  LBMessage *previous = nil;
+  for (LBMessage *message in next) {
+    [signatures addObject:@[@(message.createdAt), @(message.pending), @(message.failed), message.text ?: @"",
+        @(previous.createdAt), previous.sender ?: @""]];
+    previous = message;
+  }
+  BOOL applied = next.count && LBApplyListMotion(_table, [_displayMessages valueForKey:@"mid"], [next valueForKey:@"mid"],
+      _displayMessageSignatures, signatures, _followBottom ? LBListFollowBottom : LBListKeepVisibleRow,
+      animated && _displayMessageSignatures != nil, ^{ self->_displayMessages = next; });
+  _displayMessageSignatures = [signatures copy];
+  if (!applied) {
+    LBClearListMotion(_table);
+    _displayMessages = next;
+    [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
+    if (_followBottom) [self scrollToBottom:animated];
+  }
 }
 
 #pragma mark Table
@@ -729,6 +766,7 @@ static UIView *LBChatTitleRow(UILabel *label) {
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return _displayMessages.count; }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
   LBBubbleCell *c = [t dequeueReusableCellWithIdentifier:@"b" forIndexPath:ip];
+  LBResetListMotionCell(t, c);
   LBMessage *m = _displayMessages[ip.row];
   BOOL isVisitor = [m fromVisitor];
   BOOL isFollowup = NO;

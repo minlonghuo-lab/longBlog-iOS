@@ -116,7 +116,8 @@ class MediaAndUI213Tests(unittest.TestCase):
         content = (ROOT / 'src/LBContent.m').read_text()
         self.assertIn('_navSyncIcon', content)
         self.assertIn('arrow.triangle.2.circlepath', content)
-        self.assertIn('NSSymbolRotateEffect', content)
+        self.assertIn('LBUpdateNavigationFeedback', content)
+        self.assertIn('NSSymbolRotateEffect', (ROOT / 'src/LBTheme.m').read_text())
         self.assertIn('发布中…', content)
         self.assertIn('已发布', content)
 

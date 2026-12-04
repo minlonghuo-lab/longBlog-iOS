@@ -190,7 +190,7 @@ static void LBMemoScheduleWarmReplenish(void) {
       _imageView.userInteractionEnabled = YES; _imageView.isAccessibilityElement = YES;
       _imageView.accessibilityLabel = [NSString stringWithFormat:@"%@；点按预览原图", name.text];
       _imageView.accessibilityTraits = UIAccessibilityTraitImage | UIAccessibilityTraitButton;
-      [_imageView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(activate)]];
+      [_imageView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(activateImage:)]];
       [self addArrangedSubview:_imageView];
       // Start at a realistic expanded height (refined immediately from cached image header)
       // so opening a memo never visibly pops/grows from a cramped 120pt strip.
@@ -207,7 +207,16 @@ static void LBMemoScheduleWarmReplenish(void) {
     [self addArrangedSubview:_button];
   } return self;
 }
-- (void)activate { if (!_loading && _action) _action(); }
+- (void)activateImage:(UITapGestureRecognizer *)gesture {
+  if (!_loading && _action) {
+    LBRecordLightboxTap(gesture);
+    _action();
+  }
+}
+- (void)activate {
+  (void)LBConsumeLightboxTap(_imageView);
+  if (!_loading && _action) _action();
+}
 - (void)layoutSubviews { [super layoutSubviews]; [self updateImageHeight]; }
 - (void)applyKnownSize:(CGSize)size targetWidth:(CGFloat)width {
   if (size.width <= 0 || size.height <= 0) return;

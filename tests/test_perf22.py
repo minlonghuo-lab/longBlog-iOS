@@ -49,7 +49,7 @@ class Perf22Contracts(unittest.TestCase):
         self.assertEqual(render.count(scan), 1)
         self.assertEqual(block.count(scan), 1)
         for text in ['rangeOfString:_query options:NSCaseInsensitiveSearch',
-                     '[memo[@"tagList"] containsObject:_tag]', '_display = [visible copy]',
+                     '[memo[@"tagList"] containsObject:_tag]', 'nextDisplay = [visible copy]',
                      '_filteredRows = _rows', '_filteredQuery = [_query copy]',
                      '_filteredTag = [_tag copy]']:
             self.assertIn(text, block)
@@ -57,7 +57,7 @@ class Perf22Contracts(unittest.TestCase):
             self.assertLess(render.index(guard_text), render.index(guard))
         # Progress changes still update status/footer even when filtering is skipped.
         self.assertGreater(render.index('[self updateCacheProgress]'), render.index('_filteredTag = [_tag copy]'))
-        self.assertIn('[_lastRenderedRows isEqual:_display]', render)
+        self.assertIn('[_lastRenderedRows isEqual:nextDisplay]', render)
         self.assertIn('if (_hasLocalSeed) [self updateCacheProgress]', method(src, 'cacheChanged'))
         self.assertIn('else [self loadCachedRows]', method(src, 'cacheChanged'))
 

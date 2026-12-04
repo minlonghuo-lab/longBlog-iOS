@@ -1,9 +1,7 @@
 #import "LBCardZoom.h"
 #import "LBNavigationController.h"
 #import "LB.h"
-
-static NSTimeInterval const LBCardOpenDuration = 0.56;
-static NSTimeInterval const LBCardReturnDuration = 0.54;
+#import "LBMotion.h"
 
 void LBInstallCardZoom(UIViewController *detail, UIViewController *list, LBCardZoomSource source) {
   if ([list.navigationController isKindOfClass:LBNavigationController.class]) {
@@ -27,7 +25,7 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
 
 @implementation LBCardZoom {
   LBCardZoomSource _source;
-  BOOL _opening;
+  BOOL _opening, _reduceMotion;
   UIViewPropertyAnimator *_motion;
   UIView *_swipeCarrier;
   UIView *_swipePage;
@@ -38,12 +36,14 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
   if ((self = [super init])) {
     _source = [source copy];
     _opening = opening;
+    _reduceMotion = UIAccessibilityIsReduceMotionEnabled();
   }
   return self;
 }
 
 - (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)transitionContext {
-  return _opening ? LBCardOpenDuration : LBCardReturnDuration;
+  NSTimeInterval duration = LBMotionValuesForKind(LBMotionNavigation).duration;
+  return _reduceMotion ? .15 : (_opening ? duration : duration * .965);
 }
 
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
@@ -66,7 +66,7 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
 
   UIView *page = _opening ? to : from;
   UIView *list = _opening ? from : to;
-  LBCardCell *cell = _source();
+  LBCardCell *cell = _reduceMotion ? nil : _source();
   UIView *card = cell.zoomSourceView;
   UIView *summary = cell.zoomContentView;
   CGRect small = [card convertRect:card.bounds toView:container];
@@ -86,11 +86,12 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
   CGFloat oldCardAlpha = card.alpha;
   NSTimeInterval duration = [self transitionDuration:context];
   BOOL interactive = context.isInteractive;
+  BOOL opening = _opening;
   if (!pageStage) {
     // If the list changed while reading, keep a usable return without inventing a target.
     page.alpha = _opening ? 0 : oldPageAlpha;
     _motion = [[UIViewPropertyAnimator alloc] initWithDuration:duration curve:UIViewAnimationCurveEaseInOut animations:^{
-      page.alpha = self->_opening ? oldPageAlpha : 0;
+      page.alpha = opening ? oldPageAlpha : 0;
     }];
   } else {
     const CGRect start = _opening ? small : full;
@@ -149,32 +150,28 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
     if (!_opening) page.alpha = 0;
     card.alpha = 0;
 
-    _motion = [[UIViewPropertyAnimator alloc] initWithDuration:duration curve:UIViewAnimationCurveEaseInOut animations:^{
+    _motion = [[UIViewPropertyAnimator alloc] initWithDuration:duration timingParameters:LBMotionNavigationCurve()];
+    _motion.scrubsLinearly = YES;
+    [_motion addAnimations:^{
       shell.frame = end;
-      if (self->_opening) shell.layer.cornerRadius = 0;
-      shell.layer.borderWidth = self->_opening ? 0 : 0.5;
-      pageStage.center = self->_opening ? expandedCenter : foldedCenter;
-      pageStage.transform = self->_opening ? CGAffineTransformIdentity : foldedScale;
-      summaryShot.frame = self->_opening ? expandedSummary : foldedSummary;
+      shell.layer.cornerRadius = opening ? 0 : cardRadius;
+      shell.layer.borderWidth = opening ? 0 : 0.5;
+      pageStage.center = opening ? expandedCenter : foldedCenter;
+      pageStage.transform = opening ? CGAffineTransformIdentity : foldedScale;
+      summaryShot.frame = opening ? expandedSummary : foldedSummary;
       // Both views share the shell but keep separate fades, so two titles
       // never compete at the moment the body gives way to the summary.
-      if (!self->_opening || !interactive) {
+      if (!interactive) {
         [UIView animateKeyframesWithDuration:duration delay:0
             options:UIViewKeyframeAnimationOptionCalculationModeLinear animations:^{
-          if (!self->_opening) {
-            [UIView addKeyframeWithRelativeStartTime:0 relativeDuration:0.56 animations:^{
-              shell.layer.cornerRadius = cardRadius;
-            }];
-          }
-          if (interactive) return;
-          [UIView addKeyframeWithRelativeStartTime:self->_opening ? 0.31 : 0.54
+          [UIView addKeyframeWithRelativeStartTime:opening ? 0.31 : 0.54
               relativeDuration:0.20 animations:^{
-            if (self->_opening) summaryShot.alpha = 0;
+            if (opening) summaryShot.alpha = 0;
             else pageStage.alpha = 0;
           }];
-          [UIView addKeyframeWithRelativeStartTime:self->_opening ? 0.51 : 0.74
+          [UIView addKeyframeWithRelativeStartTime:opening ? 0.51 : 0.74
               relativeDuration:0.20 animations:^{
-            if (self->_opening) pageStage.alpha = 1;
+            if (opening) pageStage.alpha = 1;
             else summaryShot.alpha = 1;
           }];
         } completion:nil];
@@ -184,7 +181,7 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
 
   __weak typeof(self) weakSelf = self;
   UIView *carrier = _swipeCarrier;
-  BOOL restoreLivePage = _opening && carrier != nil;
+  BOOL restoreLivePage = opening && carrier != nil;
   [_motion addCompletion:^(UIViewAnimatingPosition position) {
     BOOL cancelled = context.transitionWasCancelled;
     [UIView performWithoutAnimation:^{
@@ -198,7 +195,14 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
       if (cancelled) [to removeFromSuperview];
     }];
     [context completeTransition:!cancelled];
+#if DEBUG
+    if (!cancelled && opening) LBRememberNavigationReplay(destination, [context viewControllerForKey:UITransitionContextFromViewControllerKey]);
+#endif
     typeof(self) owner = weakSelf;
+    if (!cancelled && UIAccessibilityIsVoiceOverRunning()) {
+      id focus = opening ? (destination.navigationItem.titleView ?: page) : (cell ?: list);
+      UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, focus);
+    }
     if (owner) {
       owner->_swipeCarrier = nil;
       owner->_swipePage = nil;
@@ -215,12 +219,18 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
   }];
 }
 
-- (void)settleSwipeCommitting:(BOOL)commit progress:(CGFloat)progress {
-  NSTimeInterval duration = MAX(0.12, LBCardReturnDuration * (commit ? 1 - progress : progress));
+- (void)settleSwipeCommitting:(BOOL)commit progress:(CGFloat)progress velocity:(CGPoint)velocity {
+  UIView *carrier = _swipeCarrier;
+  if (!carrier) return;
+  LBMotionValues values = LBMotionValuesForKind(LBMotionNavigation);
+  NSTimeInterval duration = MAX(.12, values.duration * .965 * (commit ? 1 - progress : progress));
+  CGFloat dx = -carrier.transform.tx, dy = -carrier.transform.ty;
+  CGFloat magnitudeSquared = dx * dx + dy * dy;
+  CGFloat speed = magnitudeSquared > 1 ? (dx * velocity.x + dy * velocity.y) / magnitudeSquared : 0;
   [UIView animateWithDuration:duration delay:0
-      usingSpringWithDamping:0.92 initialSpringVelocity:0
-      options:UIViewAnimationOptionBeginFromCurrentState
-      animations:^{ self->_swipeCarrier.transform = CGAffineTransformIdentity; } completion:nil];
+      usingSpringWithDamping:values.damping initialSpringVelocity:MAX(-1.6, MIN(2.4, speed))
+      options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+      animations:^{ carrier.transform = CGAffineTransformIdentity; } completion:nil];
 
   // Keep the live gesture legible for as long as the finger is down. Only
   // fade from the cropped page to the summary once the user commits the pop.

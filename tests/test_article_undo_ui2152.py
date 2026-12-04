@@ -45,8 +45,8 @@ class ArticleUndoUI(unittest.TestCase):
             self.assertNotIn(old,POSTS)
         self.assertNotIn('tableFooterView',POSTS)
         feedback=method('updateArticleFeedback')
-        self.assertIn('_navSubtitleLabel.text = subText',feedback)
-        self.assertIn('NSSymbolRotateEffect',feedback)
+        self.assertIn('LBUpdateNavigationFeedback(_navSyncIcon, _navSubtitleLabel, subText',feedback)
+        self.assertIn('symbol, busy, !busy',feedback)
         self.assertIn('正在同步文章与附件…',feedback)
         self.assertIn('@"exclamationmark.circle"',feedback)
 

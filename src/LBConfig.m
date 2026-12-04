@@ -10,7 +10,7 @@
 - (void)viewDidLoad {
   [super viewDidLoad];
   __weak typeof(self) weakSelf = self;
-  LBInstallLeftSwipeBack(self.view, ^BOOL{
+  LBInstallLeftSwipeBack(self, ^BOOL{
     typeof(self) self = weakSelf;
     return self.returnAction && !self.topViewController.modalInPresentation && !self.presentedViewController && !self.transitionCoordinator;
   }, ^{ typeof(self) self = weakSelf; if (self.returnAction) self.returnAction(); });
@@ -374,8 +374,10 @@
   _table.sectionHeaderHeight = 0;
   _table.sectionFooterHeight = 0;
   __weak typeof(self) weakSelf = self;
-  LBInstallLeftSwipeBack(self.view, ^BOOL{ return [weakSelf canReturnFromConfig]; },
-      ^{ [weakSelf returnFromConfig]; });
+  if (!_selectedSection) {
+    LBInstallLeftSwipeBack(self, ^BOOL{ return [weakSelf canReturnFromConfig]; },
+        ^{ [weakSelf returnFromConfig]; });
+  }
   UIRefreshControl *rc = [UIRefreshControl new];
   [rc addTarget:self action:@selector(pull:) forControlEvents:UIControlEventValueChanged];
   _table.refreshControl = rc;
@@ -752,6 +754,7 @@
   if (!_selectedSection) {
     LBSiteConfigViewController *detail = [[LBSiteConfigViewController alloc] initWithOwner:self selectedSection:_sections[ip.row]];
     _activeDetail = detail;
+    LBEnableLeftSwipeForPush(detail, self, NO);
     [self.navigationController pushViewController:detail animated:YES];
     return;
   }
@@ -807,6 +810,7 @@
   }]];
   [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
   a.popoverPresentationController.sourceView = cell;
+  a.popoverPresentationController.sourceRect = cell.bounds;
   [self presentViewController:a animated:YES completion:nil];
 }
 - (UIContextMenuConfiguration *)tableView:(UITableView *)t contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)ip point:(CGPoint)point {

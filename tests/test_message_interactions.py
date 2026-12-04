@@ -9,8 +9,20 @@ class MessageInteractions(unittest.TestCase):
         s=source('LBInbox.m')
         self.assertIn('return _displaySessions.count;',s)
         self.assertIn('LBSession *s = _displaySessions[ip.row];',s)
-        self.assertIn('_displaySessions = [s.sessions copy]',s)
+        self.assertIn('next = configured ? [s.sessions copy] : @[];',s)
+        self.assertIn('self->_displaySessions = next;',s)
         self.assertIn('if (![_rowsSignature isEqualToString:signature])',s)
+
+    def test_cold_inbox_seeds_before_appearance_and_hides_sign_in_until_needed(self):
+        inbox = source('LBInbox.m')
+        load = inbox.split('- (void)viewDidLoad', 1)[1].split('- (void)authDidChange', 1)[0]
+        self.assertIn('[self buildEmptyState]', load)
+        self.assertIn('[self renderInboxAnimated:NO]', load)
+        self.assertIn('_emptyButton.hidden = YES;', inbox)
+        render = inbox.split('- (void)renderInboxAnimated:', 1)[1].split('- (NSInteger)tableView:', 1)[0]
+        self.assertIn('_emptyButton.hidden = configured || !needsSignIn;', render)
+        self.assertIn('正在读取留言', render)
+        self.assertIn('configured ? [s.sessions copy] : @[]', render)
 
     def test_inbox_does_not_reload_under_interactive_pop(self):
         s=source('LBInbox.m')
@@ -27,7 +39,8 @@ class MessageInteractions(unittest.TestCase):
         self.assertIn('return _displayMessages.count;',s)
         self.assertIn('if (!_visible || _table.dragging || _table.decelerating) return;',s)
         self.assertIn('_pendingTableUpdate = YES;',s)
-        self.assertIn('_displayMessages = [_messages copy]',s)
+        self.assertIn('next = [_messages copy];',s)
+        self.assertIn('self->_displayMessages = next;',s)
 
     def test_archive_freezes_rows_and_never_refreshes_during_transition(self):
         s=source('LBArchive.m')

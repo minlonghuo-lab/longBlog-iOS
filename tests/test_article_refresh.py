@@ -40,9 +40,8 @@ class ArticleRefreshContracts(unittest.TestCase):
         feedback = POSTS.split('- (void)updateArticleFeedback {', 1)[1].split('- (void)syncArticles:', 1)[0]
         self.assertIn('_articleOperationMessage ?: _articleSyncMessage', feedback)
         self.assertIn('正在同步文章与附件…', feedback)
-        self.assertIn('NSSymbolRotateEffect', feedback)
-        self.assertIn('removeAllSymbolEffects', feedback)
-        self.assertIn('_navSubtitleLabel.text = subText', feedback)
+        self.assertIn('LBUpdateNavigationFeedback(_navSyncIcon, _navSubtitleLabel, subText', feedback)
+        self.assertIn('symbol, busy, !busy', feedback)
         self.assertNotIn('tableFooterView', feedback)
         self.assertNotIn('_articleStatusFooter', POSTS)
         self.assertIn('navigationItem.subtitle', feedback)

@@ -1,3 +1,4 @@
+#import "LBMotion.h"
 #import "LBDraftCloud.h"
 #import "LBPostEditor.h"
 #import "LBMdStore.h"
@@ -222,6 +223,25 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   };
 }
 
+@interface LBPostFormatInputView : UIInputView
+@property (nonatomic, copy) NSArray<UIView *> *motionRows;
+@property (nonatomic) BOOL needsEntrance;
+- (void)animateEntranceIfMounted;
+@end
+
+@implementation LBPostFormatInputView
+- (void)didMoveToWindow {
+  [super didMoveToWindow];
+  if (!self.window) { LBClearToolbarRows(self.motionRows); return; }
+  [self animateEntranceIfMounted];
+}
+- (void)animateEntranceIfMounted {
+  if (!self.window || !self.needsEntrance) return;
+  self.needsEntrance = NO;
+  LBAnimateToolbarRows(self.motionRows);
+}
+@end
+
 @interface LBPostEditor () <UITextViewDelegate, UITextFieldDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
 @end
 
@@ -252,7 +272,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   UIVisualEffectView *_toolbar;
   UIStackView *_toolbarStack;
   UIButton *_formatButton;
-  UIInputView *_formatPanel;
+  LBPostFormatInputView *_formatPanel;
   NSArray<UIButton *> *_styleButtons;
 
   UIBarButtonItem *_saveItem;
@@ -574,13 +594,40 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 }
 
 - (void)toggleSummary {
+  [self.view layoutIfNeeded];
   _summaryExpanded = !_summaryExpanded;
-  _summaryView.hidden = !_summaryExpanded;
+  BOOL expanding = _summaryExpanded;
+#if DEBUG
+  __weak typeof(self) weakSelf = self;
+  LBRememberMotionReplay(LBMotionDisclosure, ^BOOL{
+    typeof(self) editor = weakSelf;
+    if (!editor.viewIfLoaded.window || editor.isBeingDismissed) return NO;
+    [editor toggleSummary];
+    return YES;
+  });
+#endif
+  BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
+  LBMotionValues values = LBMotionValuesForKind(LBMotionDisclosure);
   [self updateSummaryToggle];
-  _summaryHeight.constant = _summaryExpanded ? 112 : 44;
-  if (!_summaryExpanded && _summaryView.isFirstResponder) [_textView becomeFirstResponder];
-  [UIView animateWithDuration:LBShouldAnimate(YES) ? 0.25 : 0.0 animations:^{
-    [self.view layoutIfNeeded];
+  if (!expanding && _summaryView.isFirstResponder) [_textView becomeFirstResponder];
+  if (expanding && _summaryView.hidden) {
+    _summaryView.alpha = 0;
+    _summaryView.transform = reduce ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, -values.offset);
+    _summaryView.hidden = NO;
+  }
+  _summaryView.accessibilityElementsHidden = !expanding;
+  _summaryView.userInteractionEnabled = expanding;
+  _summaryHeight.constant = expanding ? 112 : 44;
+  UIViewAnimationOptions options = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
+  if (reduce) [UIView performWithoutAnimation:^{ [self.view layoutIfNeeded]; }];
+  else [UIView animateWithDuration:expanding ? values.duration : values.duration * .71 delay:0
+      options:options | UIViewAnimationOptionCurveEaseOut animations:^{ [self.view layoutIfNeeded]; } completion:nil];
+  [UIView animateWithDuration:reduce ? .15 : values.duration * .48 delay:expanding && !reduce ? values.lag : 0
+      options:options | UIViewAnimationOptionCurveEaseOut animations:^{
+    self->_summaryView.alpha = expanding ? 1 : 0;
+    self->_summaryView.transform = expanding || reduce ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, -values.offset);
+  } completion:^(BOOL finished) {
+    if (finished && !expanding && !self->_summaryExpanded) self->_summaryView.hidden = YES;
   }];
 }
 
@@ -995,7 +1042,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 
 - (void)buildFormatPanel {
   if (_formatPanel) return;
-  _formatPanel = [[UIInputView alloc] initWithFrame:CGRectMake(0, 0, 0, 286) inputViewStyle:UIInputViewStyleKeyboard];
+  _formatPanel = [[LBPostFormatInputView alloc] initWithFrame:CGRectMake(0, 0, 0, 286) inputViewStyle:UIInputViewStyleKeyboard];
   _formatPanel.allowsSelfSizing = NO;
   __weak typeof(self) weakSelf = self;
 
@@ -1072,6 +1119,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   stack.spacing = 10;
   stack.translatesAutoresizingMaskIntoConstraints = NO;
   [_formatPanel addSubview:stack];
+  _formatPanel.motionRows = stack.arrangedSubviews;
   [NSLayoutConstraint activateConstraints:@[
     [stack.topAnchor constraintEqualToAnchor:_formatPanel.topAnchor constant:12],
     [stack.leadingAnchor constraintEqualToAnchor:_formatPanel.safeAreaLayoutGuide.leadingAnchor constant:14],
@@ -1083,9 +1131,12 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 - (void)toggleFormatPanel {
   BOOL showing = _textView.inputView != nil;
   if (showing) {
+    _formatPanel.needsEntrance = NO;
+    LBClearToolbarRows(_formatPanel.motionRows);
     _textView.inputView = nil;
   } else {
     [self buildFormatPanel];
+    _formatPanel.needsEntrance = YES;
     _textView.inputView = _formatPanel;
     [self refreshFormatPanelState];
   }
@@ -1094,6 +1145,15 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   _formatButton.configuration = cfg;
   if (_textView.isFirstResponder) [_textView reloadInputViews];
   else [_textView becomeFirstResponder];
+  [_formatPanel animateEntranceIfMounted];
+#if DEBUG
+  __weak LBPostFormatInputView *panel = _formatPanel;
+  LBRememberMotionReplay(LBMotionToolbar, ^BOOL{
+    if (!panel.window) return NO;
+    LBAnimateToolbarRows(panel.motionRows);
+    return YES;
+  });
+#endif
 }
 
 - (void)refreshFormatPanelState {
@@ -1236,7 +1296,7 @@ static NSString *LBStripHeading(NSString *line) {
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:vc];
   nav.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent];
   nav.sheetPresentationController.prefersGrabberVisible = YES;
-  [self presentViewController:nav animated:YES completion:nil];
+  LBPresentStagedSheet(self, nav, nil);
 }
 
 - (void)applyAISummary:(NSString *)text {
@@ -1526,6 +1586,7 @@ static NSString *LBStripHeading(NSString *line) {
       if (!data.length) {
         editor->_operationStatusLabel.hidden = NO;
         editor->_operationStatusLabel.text = error.localizedDescription ?: @"附件读取失败，正文未改动";
+        LBAnimateStatusEntry(editor->_operationStatusLabel);
         return;
       }
       NSString *fname = [NSString stringWithFormat:@"media_%@.%@", [NSUUID.UUID.UUIDString substringToIndex:8], ext];
@@ -1643,7 +1704,7 @@ static NSString *LBStripHeading(NSString *line) {
 
   LBPostReaderViewController *reader = [[LBPostReaderViewController alloc] initWithPost:mockPost];
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:reader];
-  [self presentViewController:nav animated:YES completion:nil];
+  LBPresentStagedSheet(self, nav, nil);
 }
 
 #pragma mark - Save / Cancel
@@ -1789,6 +1850,7 @@ static NSString *LBStripHeading(NSString *line) {
   _operationStatusLabel.hidden = NO;
   _operationStatusLabel.textColor = LBTheme.muted;
   _operationStatusLabel.text = unpublishing ? @"正在下架文章，保留本地内容…" : @"正在同步文章与附件到 GitHub…";
+  LBAnimateStatusEntry(_operationStatusLabel);
   self.navigationItem.subtitle = progressTitle;
   NSUUID *operation = NSUUID.UUID;
   _publicationOperation = operation;
@@ -1814,6 +1876,7 @@ static NSString *LBStripHeading(NSString *line) {
         editor.navigationItem.subtitle = failure;
         editor->_operationStatusLabel.textColor = UIColor.systemRedColor;
         editor->_operationStatusLabel.text = [NSString stringWithFormat:@"%@：%@\n编辑已保存在本地。", failure, error.localizedDescription ?: @"请检查网络和 GitHub 配置。"];
+        LBAnimateStatusEntry(editor->_operationStatusLabel);
         return;
       }
       editor->_published = targetPublish;

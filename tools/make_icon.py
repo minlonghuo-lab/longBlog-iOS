@@ -28,6 +28,6 @@ d.rounded_rectangle((520, 570, 700, 630), 30, fill=ink)
 # notification dot
 d.ellipse((760, 170, 900, 310), fill=(214, 94, 62), outline=(255, 250, 244), width=18)
 img.save(os.path.join(out, 'AppIcon1024.png'))
-for name, size in [('AppIcon60x60@2x.png', 120), ('AppIcon60x60@3x.png', 180)]:
+for name, size in [('AppIcon320.png', 320), ('AppIcon60x60@2x.png', 120), ('AppIcon60x60@3x.png', 180)]:
     img.resize((size, size), Image.LANCZOS).save(os.path.join(out, name))
 print('ok')

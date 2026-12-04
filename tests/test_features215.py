@@ -200,7 +200,7 @@ class MemoPreviewParity(unittest.TestCase):
 
     def test_memo_editor_presents_preview_sheet_like_article_editor(self):
         preview = method(MEMO_EDITOR, 'showPreview')
-        self.assertIn('presentViewController:nav animated:YES', preview)
+        self.assertIn('LBPresentStagedSheet(self, nav, nil)', preview)
         self.assertNotIn('pushViewController', preview)
 
     def test_previews_have_done_and_no_publish_menu(self):

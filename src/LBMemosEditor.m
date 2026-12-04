@@ -1,3 +1,4 @@
+#import "LBMotion.h"
 // Independent UIKit Markdown composer; no MoeMemos source is incorporated.
 #import "LBMemos.h"
 #import "LBMemosOutbox.h"
@@ -453,6 +454,7 @@ static UIImage *LBEditorThumbnail(NSURL *url) {
   _stop.hidden = !_saving || !_uploadTask; _stop.enabled = !_cancelingUpload;
   _saveButton.title = _saving ? @"保存中…" : @"保存";
   _placeholder.hidden = _text.text.length > 0;
+  BOOL hadStatus = !_status.hidden && _status.text.length > 0;
   if (!current) _status.text = @"连接或账号已改变：请复制正文后关闭；不会将旧草稿写入新账号。";
   else if (_saving) _status.text = _uploadTask ? @"正在上传附件；可取消上传，正文与文件会保留。" : @"正在保存，请勿重复提交。";
   else if (_pendingImports) _status.text = [NSString stringWithFormat:@"正在导入 %ld 个附件… 完成后才可保存。", (long)_pendingImports];
@@ -460,6 +462,7 @@ static UIImage *LBEditorThumbnail(NSURL *url) {
   else if (_draftSaved) _status.text = _localFilesPersisted ? @"私密草稿已存本机 · 未发布" : @"正文与已上传附件已存草稿；待上传文件仅本次编辑保留。";
   else _status.text = nil;
   _status.hidden = !_status.text.length;
+  if (!hadStatus && !_status.hidden) LBAnimateStatusEntry(_status);
 }
 
 #pragma mark - Markdown editing
@@ -610,7 +613,7 @@ static UIImage *LBEditorThumbnail(NSURL *url) {
   if (!preview) return;
   // Same sheet interaction as the article preview: swipe down or 完成 returns to writing.
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:preview];
-  [self presentViewController:nav animated:YES completion:nil];
+  LBPresentStagedSheet(self, nav, nil);
 }
 
 #pragma mark - Protected account-scoped drafts

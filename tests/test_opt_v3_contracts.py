@@ -29,7 +29,7 @@ class OptV3Contracts(unittest.TestCase):
             code = read(name)
             self.assertIn('LBInstallCardZoom(', code)
             self.assertIn('return cell;', code)
-            self.assertIn('UIAccessibilityIsReduceMotionEnabled()', code)
+            self.assertIn('UIAccessibilityIsReduceMotionEnabled()', read('LBNavigationController.m'))
 
     def test_memo_swipeable_image_gallery_and_even_grid(self):
         reader_h = read('LBPostReader.h')

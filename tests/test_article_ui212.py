@@ -59,7 +59,7 @@ class ArticleUI212(unittest.TestCase):
 
     def test_busy_feedback_not_percentage_or_full_table_reload(self):
         feedback = method(CONTENT, 'updateArticleFeedback')
-        for text in ('NSSymbolRotateEffect', 'removeAllSymbolEffects', '_navSubtitleLabel.text = subText', 'navigationItem.subtitle'):
+        for text in ('LBUpdateNavigationFeedback(_navSyncIcon, _navSubtitleLabel, subText', 'symbol, busy, !busy', 'navigationItem.subtitle'):
             self.assertIn(text, feedback)
         self.assertNotIn('tableFooterView', feedback)
         self.assertNotIn('reloadData', feedback)

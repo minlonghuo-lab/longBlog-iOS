@@ -19,6 +19,7 @@ typedef id<UIViewControllerAnimatedTransitioning> _Nullable (^LBNavigationAnimat
                                  fromList:(UIViewController *)list
                        allowsReverseSwipe:(BOOL)reverse
                          animatorProvider:(LBNavigationAnimatorProvider)provider;
+- (BOOL)handlesLeftSwipeForController:(UIViewController *)controller;
 - (void)reconcileCardZoomForController:(UIViewController *)shown;
 - (nullable id<UIViewControllerAnimatedTransitioning>)cardZoomForOperation:(UINavigationControllerOperation)operation
                                                                      from:(UIViewController *)from
@@ -29,5 +30,9 @@ typedef id<UIViewControllerAnimatedTransitioning> _Nullable (^LBNavigationAnimat
 NS_ASSUME_NONNULL_END
 
 
+// Registers a pushed screen before pushViewController. Keep built-in row
+// actions available in lists whose cells also respond to horizontal swipes.
+void LBEnableLeftSwipeForPush(UIViewController *destination, UIViewController *source, BOOL preservesRowActions);
+
 // Installs a horizontal back gesture without taking over vertical scrolling or text editing.
-void LBInstallLeftSwipeBack(UIView *view, BOOL (^canReturn)(void), dispatch_block_t returnAction);
+void LBInstallLeftSwipeBack(UIViewController *owner, BOOL (^canReturn)(void), dispatch_block_t returnAction);
