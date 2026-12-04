@@ -3,15 +3,16 @@ name: longBlog
 display_name: longBlog
 bundle_id: longBlog
 version: "2.16.0"
-build: "85"
+build: "89"
 min_ios: "26.0"
 sdk: ~/.ios-sdk/iPhoneOS26.5.sdk
 sources: [src/*.m]
 frameworks: [UIKit, Foundation, CoreGraphics, CoreText, QuartzCore, Security, UserNotifications, BackgroundTasks, WebKit, ImageIO, Photos, PhotosUI, UniformTypeIdentifiers, QuickLook, AVFoundation, AVKit, CoreMedia, MediaPlayer, Symbols, Network, AuthenticationServices]
 cflags: [-Wall, -Wextra, -Werror, -Wno-unused-parameter, -Wno-nullability-completeness]
-resources: [resources/AppIcon320.png, resources/AppIcon60x60@2x.png, resources/AppIcon60x60@3x.png, resources/Reader, resources/Fonts]
+resources: [resources/Assets.car, resources/LaunchWordmark.json, resources/AppIcon320.png, resources/AppIcon60x60@2x.png, resources/AppIcon60x60@3x.png, resources/Reader, resources/Fonts]
 info:
-  UILaunchScreen: {}
+  UILaunchScreen:
+    UIColorName: LaunchPaper
   NSPhotoLibraryAddUsageDescription: 将你选择的 longBlog 图片保存到照片。
   UIAppFonts: [Fonts/LXGWWenKaiLite-Regular.ttf, Fonts/LXGWWenKaiLite-Medium.ttf]
   UIApplicationSceneManifest:

@@ -94,7 +94,7 @@
   self.layer.shadowOpacity = .20;
   self.layer.shadowRadius = 16;
   self.accessibilityLabel = @"动画调试";
-  _kinds = [[UISegmentedControl alloc] initWithItems:@[@"列表", @"折叠", @"抽屉", @"预览", @"标签", @"导航", @"工具"]];
+  _kinds = [[UISegmentedControl alloc] initWithItems:@[@"列表", @"折叠", @"抽屉", @"预览", @"导航", @"工具"]];
   _kinds.selectedSegmentIndex = 0;
   [_kinds addTarget:self action:@selector(rebuild) forControlEvents:UIControlEventValueChanged];
   _replaySpeed = [[UISegmentedControl alloc] initWithItems:@[@"1×", @"0.25×"]];
@@ -155,7 +155,7 @@
   ];
   NSMutableDictionary *readouts = [NSMutableDictionary dictionary];
   for (NSUInteger index = 0; index < (hasDamping ? 5U : 4U); index++) {
-    if (index == 2 && (kind == LBMotionTab || kind == LBMotionNavigation)) continue;
+    if (index == 2 && kind == LBMotionNavigation) continue;
     NSArray *entry = controls[index];
     UILabel *label = [UILabel new]; label.text = entry[0]; label.font = [UIFont systemFontOfSize:12];
     [label.widthAnchor constraintEqualToConstant:53].active = YES;
