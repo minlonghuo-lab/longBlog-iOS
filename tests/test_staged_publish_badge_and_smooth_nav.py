@@ -29,9 +29,11 @@ class StagedPublishBadgeAndSmoothNavTests(unittest.TestCase):
         self.assertIn('_filterItem = [[UIBarButtonItem alloc]', CONTENT)
         self.assertIn('_reviewItem = [[UIBarButtonItem alloc]', CONTENT)
 
-    def test_subtitle_fade_animation(self):
-        self.assertIn('kCATransitionFade', CONTENT)
-        self.assertIn('fadeSubtitle', CONTENT)
+    def test_subtitle_animates_on_status_changes(self):
+        self.assertIn('LBUpdateNavigationFeedback', CONTENT)
+        motion = (Path(__file__).resolve().parents[1] / 'src/LBMotion.m').read_text()
+        self.assertIn('phaseChanged && contentChanged', motion)
+        self.assertIn('LBAnimateStatusEntry(label)', motion)
 
     def test_swipe_action_haptic_feedback(self):
         self.assertIn('UIImpactFeedbackGenerator', CONTENT)

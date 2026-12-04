@@ -1,6 +1,8 @@
+#import "LBMotion.h"
 #import "LBLayout.h"
 #import "LBAuth.h"
 #import "LBArchive.h"
+#import "LBNavigationController.h"
 #import "LBChatTransition.h"
 
 #pragma mark - Card cell
@@ -150,14 +152,13 @@
   UIButton *_emptyButton;
   NSString *_pendingOpen;
   NSArray<LBSession *> *_displaySessions;
+  NSArray<NSString *> *_displaySignatures;
   NSString *_rowsSignature;
   BOOL _visible, _needsReload, _returnToInitialPage, _swipeActive;
   UIView *_navHeaderView;
   UILabel *_navTitleLabel;
   UIStackView *_navSubtitleStack;
   UIImageView *_navSyncIcon;
-  NSString *_navSyncSymbol;
-  BOOL _navUsesReducedMotion;
   UILabel *_navSubtitleLabel;
   UIBarButtonItem *_gearItem, *_archiveItem;
 }
@@ -235,10 +236,12 @@
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:LBSyncDidChange object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authDidChange) name:LBAuthSessionDidChangeNotification object:nil];
-  [self reload];
+  [self renderInboxAnimated:NO];
 }
 - (void)authDidChange {
   if (![LBAPI.shared configured]) {
+    LBClearListMotion(_table);
+    _displaySignatures = nil;
     _displaySessions = @[];
     _rowsSignature = @"__unauthenticated__";
     [_table reloadData];
@@ -251,6 +254,9 @@
 }
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
+  // Seed the first frame before UIKit starts the tab transition. Subsequent
+  // appearances keep the current cells stable through an interactive return.
+  if (!_displaySessions.count && !_table.window) [self renderInboxAnimated:NO];
   UIViewController *from = [self.transitionCoordinator viewControllerForKey:UITransitionContextFromViewControllerKey];
   if ([from isKindOfClass:LBArchiveViewController.class]) _returnToInitialPage = YES;
   if ([from isKindOfClass:LBChatViewController.class]) {
@@ -265,6 +271,8 @@
   __weak typeof(self) weakSelf = self;
   _relativeTimer = [NSTimer scheduledTimerWithTimeInterval:30 repeats:YES block:^(NSTimer *t) { [weakSelf reload]; }];
   [self reload];
+  LBSync *sync = LBSync.shared;
+  if ([LBAPI.shared configured] && !sync.lastSync && !sync.lastError && !sync.isSyncing) [sync refresh:nil];
   if (_returnToInitialPage) {
     _returnToInitialPage = NO;
     // Only after a completed pop. Never move the root underneath an interactive back gesture.
@@ -278,6 +286,7 @@
 
 - (void)viewWillDisappear:(BOOL)animated {
   [super viewWillDisappear:animated];
+  LBClearListMotion(_table);
   _visible = NO;
   _returnToInitialPage = NO; // A cancelled interactive pop must not leave a future reset queued.
   [_relativeTimer invalidate];
@@ -290,6 +299,7 @@
 
 - (void)buildEmptyState {
   _empty = [UIView new];
+  _empty.hidden = YES;
   _empty.translatesAutoresizingMaskIntoConstraints = NO;
   [self.view addSubview:_empty];
   UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"apple.terminal"]];
@@ -311,6 +321,7 @@
   bc.contentInsets = NSDirectionalEdgeInsetsMake(12, 22, 12, 22);
   __weak typeof(self) weakSelf = self;
   _emptyButton = [UIButton buttonWithConfiguration:bc primaryAction:[UIAction actionWithHandler:^(UIAction *a) { LBStartUnifiedSignIn(weakSelf); }]];
+  _emptyButton.hidden = YES;
   UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, _emptyTitle, _emptyBody, _emptyButton ]];
   st.axis = UILayoutConstraintAxisVertical;
   st.alignment = UIStackViewAlignmentCenter;
@@ -347,15 +358,21 @@
   // _visible becomes true only in didAppear, after a completed navigation transition.
   if (!_visible || _table.dragging || _table.decelerating) return;
   _needsReload = NO;
+  [self renderInboxAnimated:YES];
+}
+
+- (void)renderInboxAnimated:(BOOL)animated {
   LBSync *s = LBSync.shared;
   BOOL configured = [LBAPI.shared configured];
+  LBAuthSession *auth = LBAuthSession.shared;
+  BOOL needsSignIn = !auth.signedIn || auth.reauthenticationRequired;
   NSArray<UIBarButtonItem *> *barItems = configured ? @[ _gearItem, _archiveItem ] : @[ _gearItem ];
   if (![self.navigationItem.rightBarButtonItems isEqualToArray:barItems]) {
     self.navigationItem.rightBarButtonItems = barItems;
   }
   NSInteger unread = configured ? [s unreadCount] : 0;
   NSString *subtitle = !configured
-      ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录")
+      ? (auth.reauthenticationRequired ? @"登录已过期" : needsSignIn ? @"未登录" : @"留言服务不可用")
       : unread ? [NSString stringWithFormat:@"%ld 个会话有新消息", (long)unread]
       : [NSString stringWithFormat:@"%lu 个进行中的会话", (unsigned long)s.sessions.count];
   NSString *symbol = !configured ? @"bubble.left.and.text.bubble.right" : (s.isSyncing ? @"arrow.triangle.2.circlepath" :
@@ -363,29 +380,30 @@
   NSString *status = !configured ? nil : (s.isSyncing ? @"正在同步" :
       (s.lastError ? @"同步失败" : (s.lastSync ? @"已同步" : @"等待同步")));
   self.navigationItem.subtitle = nil;
-  _navSubtitleLabel.text = status ? [NSString stringWithFormat:@"%@ · %@", subtitle, status] : subtitle;
+  NSString *statusText = status ? [NSString stringWithFormat:@"%@ · %@", subtitle, status] : subtitle;
+  _navSyncIcon.tintColor = !configured ? LBTheme.muted :
+      (s.isSyncing ? LBTheme.accent : (s.lastError ? UIColor.systemRedColor : (unread ? UIColor.systemOrangeColor : UIColor.systemGreenColor)));
+  LBUpdateNavigationFeedback(_navSyncIcon, _navSubtitleLabel, statusText, symbol, status ?: symbol,
+      configured && s.isSyncing, configured && s.lastSync && !s.isSyncing && !s.lastError);
   _navSubtitleStack.accessibilityLabel = _navSubtitleLabel.text;
   _navSubtitleStack.accessibilityTraits = configured ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText;
   _navSubtitleStack.accessibilityHint = configured ? @"轻点立即同步留言" : nil;
-  _navSyncIcon.tintColor = !configured ? LBTheme.muted :
-      (s.isSyncing ? LBTheme.accent : (s.lastError ? UIColor.systemRedColor : (unread ? UIColor.systemOrangeColor : UIColor.systemGreenColor)));
-  BOOL reducing = UIAccessibilityIsReduceMotionEnabled();
-  if (![_navSyncSymbol isEqual:symbol] || reducing != _navUsesReducedMotion) {
-    BOOL completed = s.lastSync && [_navSyncSymbol isEqual:@"arrow.triangle.2.circlepath"] && !s.isSyncing && !s.lastError;
-    _navSyncSymbol = symbol;
-    _navUsesReducedMotion = reducing;
-    LBSetNavigationActivitySymbol(_navSyncIcon, symbol, s.isSyncing, completed);
-  }
   _empty.hidden = configured && s.sessions.count > 0;
-  _emptyButton.hidden = configured;
-  if (!configured) {
-    _emptyTitle.text = LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"还没登录站长账号";
-    _emptyBody.text = LBAuthSession.shared.reauthenticationRequired
+  _emptyButton.hidden = configured || !needsSignIn;
+  if (!configured && needsSignIn) {
+    _emptyTitle.text = auth.reauthenticationRequired ? @"登录已过期" : @"还没登录站长账号";
+    _emptyBody.text = auth.reauthenticationRequired
         ? @"当前设备的站长会话已过期或已被撤销，重新验证 GitHub 身份后即可恢复接收留言。"
         : @"使用 GitHub 统一登录后，自动领取短期票据直连上海 CloudBase 接收访客留言并推送到锁屏。";
+  } else if (!configured) {
+    _emptyTitle.text = @"留言服务暂不可用";
+    _emptyBody.text = @"可在连接与设置中检查当前账号的终端留言权限。";
   } else if (s.lastError && !s.sessions.count) {
     _emptyTitle.text = @"暂时连不上";
     _emptyBody.text = s.lastError.localizedDescription;
+  } else if (!s.lastSync && !s.sessions.count) {
+    _emptyTitle.text = @"正在读取留言…";
+    _emptyBody.text = nil;
   } else {
     _emptyTitle.text = @"终端很安静";
     _emptyBody.text = @"访客在 huowenlong.com 输入 chat 留言后，会第一时间出现在这里 ✨";
@@ -398,15 +416,24 @@
   NSString *signature = configured ? [parts componentsJoinedByString:@"|"] : @"__unauthenticated__";
   if (![_rowsSignature isEqualToString:signature]) {
     _rowsSignature = signature;
-    if (configured) _displaySessions = [s.sessions copy];
-    else _displaySessions = @[];
-    [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
+    NSArray<LBSession *> *next = configured ? [s.sessions copy] : @[];
+    NSArray *oldIDs = [_displaySessions valueForKey:@"sessionId"];
+    NSArray *newIDs = [next valueForKey:@"sessionId"];
+    BOOL applied = configured && LBApplyListMotion(_table, oldIDs, newIDs, _displaySignatures, parts,
+        LBListKeepVisibleRow, animated && _displaySessions.count > 0, ^{ self->_displaySessions = next; });
+    _displaySignatures = configured ? [parts copy] : nil;
+    if (!applied) {
+      LBClearListMotion(_table);
+      _displaySessions = next;
+      [UIView performWithoutAnimation:^{ [self->_table reloadData]; }];
+    }
   }
 }
 
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)section { return _displaySessions.count; }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
   LBSessionCell *c = [t dequeueReusableCellWithIdentifier:@"s" forIndexPath:ip];
+  LBResetListMotionCell(t, c);
   LBSession *s = _displaySessions[ip.row];
   [c apply:s unread:[LBSync.shared isUnread:s]];
   return c;
@@ -502,7 +529,9 @@
   [nav pushViewController:[[LBChatViewController alloc] initWithSession:found] animated:animated];
 }
 - (void)openArchive {
-  [self.navigationController pushViewController:[LBArchiveViewController new] animated:LBShouldAnimate(YES)];
+  LBArchiveViewController *archive = [LBArchiveViewController new];
+  LBEnableLeftSwipeForPush(archive, self, YES);
+  [self.navigationController pushViewController:archive animated:LBShouldAnimate(YES)];
 }
 - (void)openSettings { LBPresentSettings(self); }
 @end

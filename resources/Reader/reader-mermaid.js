@@ -100,7 +100,7 @@ function install(content,doc,send,setPreviewImage,engineReady) {
           e.preventDefault();e.stopPropagation();
           // Never read image.src or author DOM: only this sanitized renderer
           // result may cross the existing isolated-world nonce wrapper.
-          if(typeof setPreviewImage==='function')setPreviewImage(image);
+          if(typeof setPreviewImage==='function')setPreviewImage(image,e);
           if(typeof send==='function'&&result.url.length<=8000000)send({type:'diagram',value:result.url});
         };
         image.onclick=preview;

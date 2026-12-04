@@ -1,3 +1,4 @@
+#import "LBMotion.h"
 #import <objc/runtime.h>
 #import <Symbols/NSSymbolEffect.h>
 #import "LB.h"
@@ -158,6 +159,15 @@ static UIColor *dyn(UInt32 light, UInt32 dark) {
 @end
 
 #pragma mark - Aurora
+// Views can attach at different times. One clock keeps identical gradients
+// aligned when navigation reveals a previously detached screen.
+static CFTimeInterval LBAuroraDriftOrigin(void) {
+  static CFTimeInterval origin;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ origin = CACurrentMediaTime(); });
+  return origin;
+}
+
 @implementation LBAuroraView {
   NSArray<CALayer *> *_blobs;
   BOOL _driftSuspended;
@@ -224,6 +234,7 @@ static UIColor *dyn(UInt32 light, UInt32 dark) {
       CGFloat dx = (i % 2 ? -1 : 1) * s.width * 0.18, dy = (i < 2 ? 1 : -1) * s.height * 0.10;
       m.toValue = [NSValue valueWithCATransform3D:CATransform3DScale(CATransform3DMakeTranslation(dx, dy, 0), 1.15, 1.15, 1)];
       m.duration = 9 + i * 2.5;
+      m.beginTime = [l convertTime:LBAuroraDriftOrigin() fromLayer:nil];
       m.autoreverses = YES;
       m.repeatCount = HUGE_VALF;
       m.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
@@ -356,6 +367,8 @@ dispatch_block_t LBBeginNavigationDeletion(UIViewController *controller, dispatc
     status.alignment = UIStackViewAlignmentCenter;
     controller.navigationItem.subtitleView = status;
     LBSetNavigationActivitySymbol(icon, @"arrow.triangle.2.circlepath", YES, NO);
+    __weak UIView *weakStatus = status;
+    dispatch_async(dispatch_get_main_queue(), ^{ LBAnimateStatusEntry(weakStatus); });
   }
   NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
   __weak UIViewController *weakController = controller;

@@ -164,13 +164,70 @@ function initialTop(doc, send, generation, cancelled, target) {
     Promise.allSettled([fonts,diagrams]).then(finish);
   }};
 }
+// Keep the browser's focus and disclosure semantics. Only animate trusted
+// summary activations; the markup and open state still belong to <details>.
+function animateDisclosure(event) {
+  const summary = event.target.closest('summary');
+  const details = summary?.parentElement;
+  if (!details || details.localName !== 'details' || summary !== details.querySelector(':scope > summary') ||
+      event.defaultPrevented || event.target.closest('a,button,input,select,textarea') || !details.animate) return;
+  const previous = disclosureMotion.get(details);
+  const opening = previous ? !previous.opening : !details.open;
+  const reduce = root.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if (reduce && !previous) return;
+  event.preventDefault();
+  const start = details.getBoundingClientRect().height;
+  const oldOpacity = previous?.bodies.map(body => root.getComputedStyle(body).opacity);
+  if (previous) {
+    previous.size.onfinish = null;
+    previous.size.cancel();
+    previous.contents.forEach(animation => animation.cancel());
+  }
+  if (reduce) {
+    details.open = opening;
+    disclosureMotion.delete(details);
+    return;
+  }
+  // Measure both natural heights. Only the live animation owns the temporary
+  // height and clipping, so nested details can still size themselves normally.
+  details.open = opening;
+  const end = details.getBoundingClientRect().height;
+  details.open = true;
+  const bodies = Array.from(details.children).filter(child => child !== summary);
+  const box = root.getComputedStyle(details);
+  const edges = box.boxSizing === 'border-box' ? 0 : ['paddingTop','paddingBottom','borderTopWidth','borderBottomWidth']
+    .reduce((sum, property) => sum + (parseFloat(box[property]) || 0), 0);
+  const height = value => Math.max(0, value - edges) + 'px';
+  const ease = 'cubic-bezier(.22,1,.36,1)';
+  const size = details.animate([{height:height(start),overflow:'clip'},{height:height(end),overflow:'clip'}],
+    {duration:opening ? 280 : 200,easing:ease,fill:'both'});
+  const contents = bodies.map((body,index) => {
+    const opacity = oldOpacity?.[index] ?? (opening ? 0 : 1);
+    const from = opening && !previous ? '-6px' : '0px';
+    return body.animate([{opacity,translate:'0 '+from},{opacity:opening ? 1 : 0,translate:opening ? 'none' : '0 -6px'}],
+      {duration:opening ? 165 : 105,delay:opening && !previous ? 40 : 0,easing:ease,fill:'both'});
+  });
+  disclosureMotion.set(details,{size,contents,bodies,opening});
+  size.onfinish = () => {
+    details.open = opening;
+    contents.forEach(animation => animation.cancel());
+    disclosureMotion.delete(details);
+    size.cancel();
+  };
+}
+const disclosureMotion = new WeakMap();
+
 function render(data, doc, send) {
-  let previewImage;
-  const setPreviewImage = image => { previewImage = image; };
+  let previewImage, previewPoint;
+  const setPreviewImage = (image, event) => {
+    previewImage = image;
+    previewPoint = event?.detail > 0 ? [event.clientX, event.clientY] : null;
+  };
   root.LBReaderPreviewRect = () => {
     if (!previewImage?.isConnected) return null;
     const r = previewImage.getBoundingClientRect();
-    return [r.left, r.top, r.width, r.height, root.innerWidth];
+    return [r.left, r.top, r.width, r.height, root.innerWidth,
+      ...(previewPoint || [r.left + r.width/2, r.top + r.height/2])];
   };
   if (!data || typeof data !== 'object' || str(data.html).length > 4194304 || str(data.markdown).length > (data.bodyFormat === 'html' ? 4194304 : 200000)) throw Error('文章过大或数据无效');
   const base = safeURL(data.site, data.site, false);
@@ -447,8 +504,10 @@ function render(data, doc, send) {
   });
   content.onclick = event => {
     if (!event.isTrusted) return;
+    animateDisclosure(event);
+    if (event.defaultPrevented) return;
     const image = event.target.closest('img');
-    if (image) { event.preventDefault(); setPreviewImage(image); send({type:'image',value:image.src}); return; }
+    if (image) { event.preventDefault(); setPreviewImage(image, event); send({type:'image',value:image.src}); return; }
     const a = event.target.closest('a'); if (!a) return;
     if (a.dataset.post) { event.preventDefault(); send({type:'post',value:a.dataset.post}); }
     else if (a.getAttribute('href')?.startsWith('#article-')) { event.preventDefault(); doc.getElementById(a.getAttribute('href').slice(1))?.scrollIntoView({block:'start',behavior:'smooth'}); }

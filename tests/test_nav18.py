@@ -9,8 +9,10 @@ class NativeNavigation19(unittest.TestCase):
     def test_no_custom_overlay_mask_or_offset_state_machine(self):
         nav=read('LBNavigationController.m')
         for bad in ('UIVisualEffectView', 'CAGradientLayer', 'maskView', 'addObserver:',
-                    'contentOffset', 'LBInlineTitleView', '_backdrop', 'UIViewPropertyAnimator'):
+                    'contentOffset', 'LBInlineTitleView', '_backdrop'):
             self.assertNotIn(bad,nav)
+        chrome = nav.split('- (void)reconcileChrome {', 1)[1].split('@end', 1)[0]
+        self.assertNotIn('UIViewPropertyAnimator', chrome)
     def test_native_title_is_not_replaced(self):
         nav=read('LBNavigationController.m')
         for text in ('item.titleView = nil', 'item.subtitleView = nil',

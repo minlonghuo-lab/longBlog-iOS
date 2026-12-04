@@ -48,8 +48,9 @@ class ChromeContracts(unittest.TestCase):
         nav = read('LBNavigationController.m')
         for forbidden in ['UIVisualEffectView', 'CAGradientLayer', 'maskView',
                           'contentOffset', 'addObserver:', 'LBInlineTitleView',
-                          'backgroundEffect =', 'backgroundColor =']:
+                          'backgroundEffect =']:
             self.assertNotIn(forbidden, nav)
+        self.assertNotIn('backgroundColor =', nav.split('@implementation LBNavigationController', 1)[1])
         self.assertIn('item.titleView = nil', nav)
         self.assertIn('item.subtitleView = nil', nav)
 

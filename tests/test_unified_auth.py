@@ -246,8 +246,8 @@ class UnifiedAuthArchitectureContracts(unittest.TestCase):
             self.assertIn(hidden_view, dash)
 
         inbox = read_src('src/LBInbox.m')
-        self.assertIn('if (configured) _displaySessions = [s.sessions copy];', inbox)
-        self.assertIn('else _displaySessions = @[];', inbox)
+        self.assertIn('next = configured ? [s.sessions copy] : @[];', inbox)
+        self.assertIn('_displaySessions = next;', inbox)
         self.assertIn('NSString *status = !configured ? nil', inbox)
         self.assertNotIn('_statusPill', inbox)
 

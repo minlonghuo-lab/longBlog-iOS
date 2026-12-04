@@ -11,7 +11,7 @@ void LBInstallCardZoom(UIViewController *detail, UIViewController *list, LBCardZ
 @interface LBCardZoom : NSObject <UIViewControllerAnimatedTransitioning>
 - (instancetype)initWithSource:(LBCardZoomSource)source opening:(BOOL)opening;
 - (void)moveWithSwipeOffset:(CGPoint)offset;
-- (void)settleSwipeCommitting:(BOOL)commit progress:(CGFloat)progress;
+- (void)settleSwipeCommitting:(BOOL)commit progress:(CGFloat)progress velocity:(CGPoint)velocity;
 @end
 
 NS_ASSUME_NONNULL_END

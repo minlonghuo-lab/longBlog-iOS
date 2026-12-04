@@ -1,3 +1,4 @@
+#import "LBMotion.h"
 #import "LBLayout.h"
 #import "LBTransferProgressView.h"
 #import "LBDraftCloud.h"
@@ -65,14 +66,11 @@ void LBPresentSettingsFromBarButton(UIViewController *from, UIBarButtonItem *sou
     settings.sourceController = from;
     settings.sourceBarButtonItem = sourceItem;
   }
-  if (UIAccessibilityIsReduceMotionEnabled()) {
-    navigation.preferredTransition = [UIViewControllerTransition crossDissolveTransition];
-  }
-  [top presentViewController:navigation animated:YES completion:^{
+  LBPresentStagedSheet(top, navigation, ^{
     if (UIAccessibilityIsVoiceOverRunning() && navigation.presentingViewController && !navigation.isBeingDismissed) {
       UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, settings.navigationItem.rightBarButtonItem);
     }
-  }];
+  });
 }
 
 static BOOL LBSettingsOwnerActive(void) {
@@ -368,10 +366,15 @@ static NSString *LBSettingsTrim(NSString *text) {
   }
 
   __weak typeof(self) weakSelf = self;
-  UIView *about = LBSettingsGroup(nil, @[
+  NSMutableArray<UIButton *> *aboutRows = [@[
     LBSettingsRow(@"关于 longBlog", nil, @"info.circle", LBTheme.accent, YES,
       ^{ [weakSelf openPage:LBSettingsPageAbout]; }),
-  ]);
+  ] mutableCopy];
+#if DEBUG
+  [aboutRows addObject:LBSettingsRow(@"动画调试", nil, @"slider.horizontal.3", LBTheme.accent, NO,
+      ^{ LBPresentMotionTuning(weakSelf); })];
+#endif
+  UIView *about = LBSettingsGroup(nil, aboutRows);
   if (!LBSettingsOwnerActive()) {
     if (![LBAuthSession.shared.gatewayOrigin isEqualToString:LBDefaultOwnerGatewayOrigin]) {
       [_content addArrangedSubview:LBSettingsGroup(nil, @[
@@ -445,7 +448,7 @@ static NSString *LBSettingsTrim(NSString *text) {
     UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent,
   ];
   navigation.sheetPresentationController.prefersGrabberVisible = YES;
-  [self presentViewController:navigation animated:YES completion:nil];
+  LBPresentStagedSheet(self, navigation, nil);
 }
 
 - (void)signOutPressed {
@@ -501,7 +504,7 @@ static NSString *LBSettingsTrim(NSString *text) {
   _feedback.accessibilityTraits |= UIAccessibilityTraitUpdatesFrequently;
   __weak typeof(self) weakSelf = self;
 
-  LBInstallLeftSwipeBack(self.view, ^BOOL{
+  LBInstallLeftSwipeBack(self, ^BOOL{
     typeof(self) self = weakSelf;
     UINavigationController *navigation = self.navigationController;
     return self && navigation.topViewController == self && navigation.viewControllers.count > 1 &&
@@ -516,7 +519,7 @@ static NSString *LBSettingsTrim(NSString *text) {
     case LBSettingsPageAbout: {
       self.title = @"关于";
       NSBundle *bundle = NSBundle.mainBundle;
-      UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon1024"]];
+      UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon320"]];
       icon.translatesAutoresizingMaskIntoConstraints = NO;
       icon.contentMode = UIViewContentModeScaleAspectFit;
       icon.layer.cornerRadius = 20; icon.layer.cornerCurve = kCACornerCurveContinuous; icon.clipsToBounds = YES;

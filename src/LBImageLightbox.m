@@ -1,6 +1,20 @@
 #import <Photos/Photos.h>
 #import "LBImageLightbox.h"
+#import "LBMotion.h"
 #import <objc/runtime.h>
+
+static const char LBLightboxTapKey;
+void LBRecordLightboxTap(UITapGestureRecognizer *gesture) {
+  UIView *source = gesture.view;
+  if (!source) return;
+  objc_setAssociatedObject(source, &LBLightboxTapKey, [NSValue valueWithCGPoint:[gesture locationInView:source]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+NSValue *LBConsumeLightboxTap(UIView *thumbnail) {
+  if (!thumbnail) return nil;
+  NSValue *point = objc_getAssociatedObject(thumbnail, &LBLightboxTapKey);
+  objc_setAssociatedObject(thumbnail, &LBLightboxTapKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  return point;
+}
 
 @implementation LBLightboxAnchor {
   CGRect _rect;
@@ -11,10 +25,23 @@
   LBLightboxAnchor *anchor = [self new];
   anchor->_view = view;
   anchor->_rect = rect;
+  CGRect viewRect = CGRectIsNull(rect) ? view.bounds : rect;
+  anchor.activationPoint = CGPointMake(CGRectGetMidX(viewRect), CGRectGetMidY(viewRect));
   anchor->_sourceSize = view.bounds.size;
   if ([view isKindOfClass:WKWebView.class]) anchor->_offset = ((WKWebView *)view).scrollView.contentOffset;
   return anchor;
 }
+- (CGPoint)activationPointInView:(UIView *)container {
+  UIView *source = self.view;
+  CGPoint point = self.activationPoint;
+  if ([source isKindOfClass:WKWebView.class]) {
+    CGPoint scroll = ((WKWebView *)source).scrollView.contentOffset;
+    point.x += _offset.x - scroll.x;
+    point.y += _offset.y - scroll.y;
+  }
+  return [source convertPoint:point toView:container];
+}
+
 - (CGRect)visibleRectInView:(UIView *)container {
   UIView *source = self.view;
   if (!source.window || source.window != container.window) return CGRectNull;
@@ -51,7 +78,7 @@ void LBResolveWebLightboxAnchor(WKWebView *web, WKContentWorld *world, void (^co
   [web callAsyncJavaScript:@"return window.LBReaderPreviewRect?.() ?? null;" arguments:@{} inFrame:nil inContentWorld:world
       completionHandler:^(id result, NSError *error) {
     if (resolved) return;
-    if (error || !web.window || ![result isKindOfClass:NSArray.class] || [result count] != 5) { finish(nil); return; }
+    if (error || !web.window || ![result isKindOfClass:NSArray.class] || [result count] != 7) { finish(nil); return; }
     for (id number in result) {
       if (![number isKindOfClass:NSNumber.class] || !isfinite([number doubleValue])) { finish(nil); return; }
     }
@@ -63,6 +90,7 @@ void LBResolveWebLightboxAnchor(WKWebView *web, WKContentWorld *world, void (^co
       finish(nil); return;
     }
     LBLightboxAnchor *anchor = [LBLightboxAnchor anchorWithView:web rect:rect];
+    anchor.activationPoint = CGPointMake([result[5] doubleValue] * scale, [result[6] doubleValue] * scale);
     WKSnapshotConfiguration *configuration = [WKSnapshotConfiguration new];
     configuration.rect = rect;
     configuration.snapshotWidth = @(MIN(680, rect.size.width));
@@ -134,15 +162,17 @@ static CGRect LBLightboxImageRect(UIScrollView *scroll, UIView *container) {
   return [visual convertRect:visual.bounds toView:container];
 }
 
-static CGAffineTransform LBLightboxTransform(UIScrollView *scroll, CGRect rect, CGRect target, UIView *container, CGFloat scale) {
+static CGAffineTransform LBLightboxTransform(UIScrollView *scroll, CGPoint imagePoint, CGPoint targetPoint,
+                                                     UIView *container, CGFloat scale) {
   CGPoint pivot = [scroll.superview convertPoint:scroll.center toView:container];
-  CGPoint offset = CGPointMake(CGRectGetMidX(target) - pivot.x - (CGRectGetMidX(rect) - pivot.x) * scale,
-      CGRectGetMidY(target) - pivot.y - (CGRectGetMidY(rect) - pivot.y) * scale);
-  return CGAffineTransformMake(scale, 0, 0, scale, offset.x, offset.y);
+  return CGAffineTransformMake(scale, 0, 0, scale,
+      targetPoint.x - pivot.x - (imagePoint.x - pivot.x) * scale,
+      targetPoint.y - pivot.y - (imagePoint.y - pivot.y) * scale);
 }
 
 static NSTimeInterval LBLightboxDuration(BOOL reduce, BOOL presenting) {
-  return reduce ? .15 : (presenting ? .52 : .45);
+  NSTimeInterval duration = LBMotionValuesForKind(LBMotionPreview).duration;
+  return reduce ? .15 : (presenting ? duration : duration * .865);
 }
 
 @implementation LBLightboxAnimator
@@ -176,12 +206,27 @@ static NSTimeInterval LBLightboxDuration(BOOL reduce, BOOL presenting) {
   CGRect target = [anchor visibleRectInView:container];
   BOOL move = !reduce && scroll && scroll.zoomScale <= 1.02 && !CGRectIsEmpty(rect) && anchor && !CGRectIsEmpty(target);
   BOOL crop = move && [anchor.view isKindOfClass:UIImageView.class] && anchor.view.contentMode == UIViewContentModeScaleAspectFill;
+  LBMotionValues values = LBMotionValuesForKind(LBMotionPreview);
   CGFloat scale = 1;
+  CGPoint imagePoint = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+  CGPoint tap = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
   if (move) {
     CGFloat sx = target.size.width / rect.size.width, sy = target.size.height / rect.size.height;
     scale = crop ? MAX(sx, sy) : MIN(sx, sy);
   }
-  CGAffineTransform atAnchor = move ? LBLightboxTransform(scroll, rect, target, container, scale) : CGAffineTransformIdentity;
+  if (move && presenting) {
+    CGPoint activation = [anchor activationPointInView:container];
+    tap = CGPointMake(MAX(CGRectGetMinX(target), MIN(CGRectGetMaxX(target), activation.x)),
+                      MAX(CGRectGetMinY(target), MIN(CGRectGetMaxY(target), activation.y)));
+    // Match the touched pixel against the rendered source, including the
+    // center-cropped portion of an aspect-fill gallery thumbnail.
+    imagePoint.x += (tap.x - CGRectGetMidX(target)) / scale;
+    imagePoint.y += (tap.y - CGRectGetMidY(target)) / scale;
+    imagePoint.x = MAX(CGRectGetMinX(rect), MIN(CGRectGetMaxX(rect), imagePoint.x));
+    imagePoint.y = MAX(CGRectGetMinY(rect), MIN(CGRectGetMaxY(rect), imagePoint.y));
+  }
+  CGAffineTransform atAnchor = move ? LBLightboxTransform(scroll, imagePoint, tap, container, scale) : CGAffineTransformIdentity;
+  BOOL fallbackScale = presenting && !reduce && !move && scroll && scroll.zoomScale <= 1.02;
   CGRect fullMask = scroll.bounds;
   CGRect cropMask = CGRectZero;
   UIView *mask = nil;
@@ -196,13 +241,15 @@ static NSTimeInterval LBLightboxDuration(BOOL reduce, BOOL presenting) {
     mask.layer.cornerRadius = presenting ? anchor.view.layer.cornerRadius / scale : 0;
     scroll.maskView = mask;
   }
-  scroll.transform = presenting && move ? atAnchor : current;
+  scroll.transform = presenting && move ? atAnchor
+      : fallbackScale ? CGAffineTransformMakeScale(values.offset, values.offset) : current;
   if (presenting && !move) view.alpha = 0;
-  if (presenting) LBLightboxControls(lightbox, 0);
+  if (presenting && !reduce) LBLightboxControls(lightbox, 0);
   BOOL clipped = scroll.clipsToBounds;
   if (move) scroll.clipsToBounds = NO;
   UICubicTimingParameters *curve = [[UICubicTimingParameters alloc] initWithControlPoint1:CGPointMake(.32, .72) controlPoint2:CGPointMake(0, 1)];
   id<UITimingCurveProvider> timing = reduce ? [[UICubicTimingParameters alloc] initWithAnimationCurve:UIViewAnimationCurveEaseInOut] : curve;
+  if (presenting && !reduce) timing = [[UISpringTimingParameters alloc] initWithDampingRatio:values.damping];
   BOOL released = !reduce && !presenting && hypot(lightbox.releaseVelocity.x, lightbox.releaseVelocity.y) > 1;
   if (released && move) {
     CGFloat dx = atAnchor.tx - current.tx, dy = atAnchor.ty - current.ty;
@@ -216,15 +263,17 @@ static NSTimeInterval LBLightboxDuration(BOOL reduce, BOOL presenting) {
     scrim.alpha = presenting ? 1 : 0;
     if (!move) view.alpha = presenting ? 1 : 0;
     if (move) scroll.transform = presenting ? CGAffineTransformIdentity : atAnchor;
+    else if (fallbackScale) scroll.transform = CGAffineTransformIdentity;
     if (released && !move) scroll.transform = CGAffineTransformMake(current.a, 0, 0, current.d,
         current.tx + lightbox.releaseVelocity.x * .14, current.ty + MAX(0, lightbox.releaseVelocity.y) * .14);
     if (mask) {
       mask.frame = presenting ? fullMask : cropMask;
       mask.layer.cornerRadius = presenting ? 0 : anchor.view.layer.cornerRadius / scale;
     }
-    if (!presenting) LBLightboxControls(lightbox, 0);
+    if (!presenting && !reduce) LBLightboxControls(lightbox, 0);
   }];
-  if (presenting) [animator addAnimations:^{ LBLightboxControls(lightbox, 1); } delayFactor:move ? .48 : 0];
+  if (presenting && !reduce) [animator addAnimations:^{ LBLightboxControls(lightbox, 1); }
+      delayFactor:MIN(.5, values.lag / MAX(.05, values.duration))];
   __weak typeof(self) weakSelf = self;
   [animator addCompletion:^(UIViewAnimatingPosition position) {
     BOOL completed = !context.transitionWasCancelled;
@@ -238,6 +287,25 @@ static NSTimeInterval LBLightboxDuration(BOOL reduce, BOOL presenting) {
     lightbox.releaseVelocity = CGPointZero;
     weakSelf.animator = nil;
     [context completeTransition:completed];
+#if DEBUG
+    if (presenting && completed) {
+      __weak LBImageLightbox *preview = lightbox;
+      LBRememberMotionReplay(LBMotionPreview, ^BOOL{
+        LBImageLightbox *current = preview;
+        UIScrollView *viewport = current ? current.viewport() : nil;
+        if (!viewport.window || viewport.zoomScale > 1.02 || current.preview.isBeingDismissed || UIAccessibilityIsReduceMotionEnabled()) return NO;
+        LBMotionValues preset = LBMotionValuesForKind(LBMotionPreview);
+        viewport.transform = CGAffineTransformMakeScale(preset.offset, preset.offset);
+        LBLightboxControls(current, 0);
+        UIViewPropertyAnimator *replay = [[UIViewPropertyAnimator alloc] initWithDuration:preset.duration
+            timingParameters:[[UISpringTimingParameters alloc] initWithDampingRatio:preset.damping]];
+        [replay addAnimations:^{ viewport.transform = CGAffineTransformIdentity; }];
+        [replay addAnimations:^{ LBLightboxControls(current, 1); } delayFactor:MIN(.5, preset.lag / preset.duration)];
+        [replay startAnimation];
+        return YES;
+      });
+    }
+#endif
     if (!completed || !UIAccessibilityIsVoiceOverRunning()) return;
     UINavigationController *navigation = [lightbox.preview isKindOfClass:UINavigationController.class] ? (UINavigationController *)lightbox.preview : nil;
     id focus = presenting ? (navigation.topViewController.navigationItem.leftBarButtonItem ?: view) : anchor.view;

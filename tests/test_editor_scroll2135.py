@@ -33,7 +33,9 @@ class EditorScroll2135(unittest.TestCase):
     def test_symbol_effects(self):
         self.assertIn('NSSymbolBounceEffect bounceUpEffect', EDITOR)
         self.assertIn('NSSymbolReplaceContentTransition replaceDownUpTransition', EDITOR)
-        self.assertIn('NSSymbolRotateEffect rotateClockwiseEffect', CONTENT)
+        self.assertIn('LBUpdateNavigationFeedback', CONTENT)
+        theme = (Path(__file__).resolve().parents[1] / 'src/LBTheme.m').read_text()
+        self.assertIn('NSSymbolRotateEffect rotateClockwiseEffect', theme)
         self.assertNotIn('transform.rotation.z', CONTENT)
 
 

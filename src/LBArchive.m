@@ -1,5 +1,6 @@
 #import "LBArchive.h"
 #import "LBAuth.h"
+#import "LBNavigationController.h"
 
 @interface LBArchiveViewController () <UITableViewDataSource, UITableViewDelegate>
 @end
@@ -189,7 +190,7 @@
     if (!self) return nil;
     UIAction *open = [UIAction actionWithTitle:@"查看归档会话" image:[UIImage systemImageNamed:@"bubble.left.and.text.bubble.right"] identifier:nil handler:^(UIAction *a) {
       if (self->_connectionRevision != LBAPI.shared.connectionRevision) { [self reloadArchive]; return; }
-      [self.navigationController pushViewController:[[LBChatViewController alloc] initWithSession:session] animated:YES];
+      [self openArchivedSession:session];
     }];
     UIAction *del = [UIAction actionWithTitle:@"删除归档…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
       [self confirmDeleteArchivedSession:session];
@@ -202,6 +203,11 @@
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
   if (_connectionRevision != LBAPI.shared.connectionRevision) { [self reloadArchive]; return; }
-  [self.navigationController pushViewController:[[LBChatViewController alloc] initWithSession:_displaySessions[path.row]] animated:YES];
+  if (path.row < (NSInteger)_displaySessions.count) [self openArchivedSession:_displaySessions[path.row]];
+}
+- (void)openArchivedSession:(LBSession *)session {
+  LBChatViewController *chat = [[LBChatViewController alloc] initWithSession:session];
+  LBEnableLeftSwipeForPush(chat, self, NO);
+  [self.navigationController pushViewController:chat animated:YES];
 }
 @end

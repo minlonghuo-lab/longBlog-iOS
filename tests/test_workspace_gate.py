@@ -53,9 +53,20 @@ class WorkspaceGateTests(unittest.TestCase):
         config = (SRC / 'LBConfig.m').read_text()
         self.assertIn('_returnSwipe.direction = UISwipeGestureRecognizerDirectionLeft', chat)
         self.assertIn('[self.navigationController popViewControllerAnimated:LBShouldAnimate(YES)]', chat)
-        self.assertIn('LBInstallLeftSwipeBack(self.view', config)
+        self.assertIn('LBInstallLeftSwipeBack(self,', config)
         self.assertIn('n.returnAction = ^{ [weakEditor requestReturn]; }', config)
         self.assertIn('放弃本项修改？', config)
+
+    def test_archive_navigation_keeps_row_swipes_and_registers_item_details(self):
+        inbox = (SRC / 'LBInbox.m').read_text()
+        terminal_archive = (SRC / 'LBArchive.m').read_text()
+        memos = (SRC / 'LBMemosTimeline.m').read_text()
+        for source in (inbox, memos):
+            self.assertIn('LBEnableLeftSwipeForPush(archive, self, YES)', source)
+        self.assertIn('LBEnableLeftSwipeForPush(chat, self, NO)', terminal_archive)
+        self.assertIn('LBEnableLeftSwipeForPush(detail, self, NO)', memos)
+        nav = (SRC / 'LBNavigationController.m').read_text()
+        self.assertIn('target.preservesRowActions && [view isKindOfClass:UITableViewCell.class]', nav)
 
 
 if __name__ == '__main__':

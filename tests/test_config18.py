@@ -78,8 +78,11 @@ class Config18Contracts(unittest.TestCase):
     def test_left_swipe_can_return_from_both_config_levels_without_discarding_draft(self):
         load = method('- (void)viewDidLoad')
         self.assertIn('^{ [weakSelf returnFromConfig]; }', load)
-        self.assertLess(load.index('LBInstallLeftSwipeBack(self.view'),
+        self.assertLess(load.index('LBInstallLeftSwipeBack(self,'),
                         load.index('if (_selectedSection) { [self rebuild]; return; }'))
+        select = method('- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:')
+        self.assertLess(select.index('LBEnableLeftSwipeForPush(detail, self, NO)'),
+                        select.index('pushViewController:detail'))
         leave = method('- (BOOL)returnFromConfig')
         self.assertIn('[self canReturnFromConfig]', leave)
         self.assertIn('popViewControllerAnimated:LBShouldAnimate(YES)', leave)
@@ -96,10 +99,11 @@ class Config18Contracts(unittest.TestCase):
             self.assertIn(guard, can_leave)
         navigation = (ROOT / 'src' / 'LBNavigationController.m').read_text()
         helper = navigation.split('@implementation LBLeftBackGesture', 1)[1]
-        self.assertIn('UIControl.class', helper)
+        self.assertIn('UISwitch.class', helper)
         self.assertIn('@protocol(UITextInput)', helper)
-        self.assertIn('other == scroll.panGestureRecognizer', helper)
-        self.assertIn('velocity.x < -40', helper)
+        self.assertIn('LBAllowsBackAlongsideScroll(other)', helper)
+        self.assertIn('direction.x < 0', helper)
+        self.assertIn('shouldBeRequiredToFailByGestureRecognizer', helper)
         self.assertNotIn('interactivePopGestureRecognizer.enabled', CONFIG)
 
     def test_background_refresh_cannot_detach_open_value_editor(self):

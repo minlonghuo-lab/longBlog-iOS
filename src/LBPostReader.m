@@ -410,11 +410,13 @@ void LBPresentMemoLightbox(UIViewController *from, UIViewController *viewer, UIV
   BOOL isGallery = gallery != nil;
   if (!isGallery) ((LBReaderImageController *)viewer).previewMemoGeneration = @(LBMemosClient.shared.generation);
   __weak LBImageGalleryController *weakGallery = gallery;
+  NSValue *activation = LBConsumeLightboxTap(tappedThumbnail);
   __weak UIView *weakThumbnail = tappedThumbnail;
   LBPresentReaderLightbox(from, viewer, ^LBLightboxAnchor *{
     UIImageView *target = isGallery ? [group objectForKey:@(weakGallery.currentIndex)] : (UIImageView *)weakThumbnail;
     if (![target isKindOfClass:UIImageView.class] || (group && objc_getAssociatedObject(target, &LBMemoThumbnailGroupKey) != group)) return nil;
     LBLightboxAnchor *anchor = [LBLightboxAnchor anchorWithView:target rect:CGRectNull];
+    if (activation && target == weakThumbnail) anchor.activationPoint = activation.CGPointValue;
     anchor.previewImage = target.image;
     return anchor;
   });

@@ -33,8 +33,10 @@ class UnifiedHeaderAndUnpublishTests(unittest.TestCase):
         self.assertIn('_navHeaderView', MEMOS)
         self.assertIn('_navSyncIcon', MEMOS)
         self.assertIn('_navSubtitleLabel', MEMOS)
-        self.assertIn('NSSymbolRotateEffect rotateClockwiseEffect', MEMOS)
-        self.assertIn('NSSymbolBounceEffect effect', MEMOS)
+        self.assertIn('LBUpdateNavigationFeedback', MEMOS)
+        theme = (Path(__file__).resolve().parents[1] / 'src/LBTheme.m').read_text()
+        self.assertIn('NSSymbolRotateEffect rotateClockwiseEffect', theme)
+        self.assertIn('NSSymbolBounceEffect effect', theme)
         self.assertIn('[LBTheme rounded:18 weight:UIFontWeightBold]', MEMOS)
         self.assertIn('[LBTheme rounded:12 weight:UIFontWeightMedium]', MEMOS)
 

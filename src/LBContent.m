@@ -1,3 +1,4 @@
+#import "LBMotion.h"
 #import "LBMemosOutbox.h"
 #import "LBTransferProgressView.h"
 #import "LBCardZoom.h"
@@ -172,11 +173,6 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   return identifiers;
 }
 
-static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
-  CALayer *layer = row.layer.presentationLayer ?: row.layer;
-  return [row.superview convertRect:layer.frame toView:viewport];
-}
-
 @implementation LBPostsViewController {
   UITableView *_table;
   UIView *_notice;
@@ -201,7 +197,6 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   UILabel *_navTitleLabel;
   UIStackView *_navSubtitleStack;
   UIImageView *_navSyncIcon;
-  NSString *_navSyncSymbol;
   UILabel *_navSubtitleLabel;
   LBTransferProgressView *_navProgress;
   NSArray<NSDictionary *> *_stagedArticles;
@@ -211,10 +206,6 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   UIBarButtonItem *_reviewItem;
   UIBarButtonItem *_revertItem;
   UISearchController *_searchController;
-  UIViewPropertyAnimator *_searchRowAnimator;
-  UIViewPropertyAnimator *_searchDepartureAnimator;
-  NSHashTable<UITableViewCell *> *_searchMovingRows;
-  NSDictionary<NSString *, UIView *> *_searchDepartingRows;
   NSArray *_rowSignatures; // per visible row: item + badge state, for in-place updates
   NSMutableDictionary<NSString *, NSNumber *> *_rowHeights;
   NSString *_lastMenuFilterMode;
@@ -370,7 +361,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   }];
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:editor];
   nav.modalPresentationStyle = UIModalPresentationPageSheet;
-  [self presentViewController:nav animated:YES completion:nil];
+  LBPresentStagedSheet(self, nav, nil);
 }
 
 - (void)articlesDidChange:(NSNotification *)notification {
@@ -464,19 +455,6 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
              ? [NSString stringWithFormat:@"共 %lu 篇 · %@", (unsigned long)_articles.count, LBMdStore.shared.folderDisplayName]
              : LBMdStore.shared.folderDisplayName)));
   self.navigationItem.subtitle = nil;
-  if (![_navSubtitleLabel.text isEqualToString:subText]) {
-    if (!busy && self.isViewLoaded && self.view.window != nil && LBShouldAnimate(YES)) {
-      CATransition *transition = [CATransition animation];
-      transition.duration = 0.22;
-      transition.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-      transition.type = kCATransitionFade;
-      [_navSubtitleLabel.layer addAnimation:transition forKey:@"fadeSubtitle"];
-    }
-    _navSubtitleLabel.text = subText;
-  }
-
-  // Native SF Symbol effects: they survive backgrounding (a CA spin is dropped)
-  // and only swap the glyph when the state actually changes.
   NSString *symbol = !configured ? @"folder"
       : (busy ? @"arrow.triangle.2.circlepath"
       : ([message containsString:@"失败"] ? @"exclamationmark.circle"
@@ -485,19 +463,8 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
       : (busy ? LBTheme.accent
       : ([message containsString:@"失败"] ? UIColor.systemRedColor
       : (message.length ? UIColor.systemGreenColor : LBTheme.muted)));
-  if (![_navSyncSymbol isEqualToString:symbol]) {
-    BOOL first = _navSyncSymbol == nil;
-    _navSyncSymbol = symbol;
-    [_navSyncIcon removeAllSymbolEffects];
-    if (first) _navSyncIcon.image = [UIImage systemImageNamed:symbol];
-    else [_navSyncIcon setSymbolImage:[UIImage systemImageNamed:symbol] withContentTransition:[NSSymbolReplaceContentTransition replaceDownUpTransition]];
-    if (busy && LBShouldAnimate(YES)) {
-      [_navSyncIcon addSymbolEffect:[NSSymbolRotateEffect rotateClockwiseEffect]
-          options:[NSSymbolEffectOptions optionsWithRepeatBehavior:[NSSymbolEffectOptionsRepeatBehavior behaviorContinuous]]];
-    } else if (!busy && !first && message.length && LBShouldAnimate(YES)) {
-      [_navSyncIcon addSymbolEffect:[NSSymbolBounceEffect effect] options:[NSSymbolEffectOptions optionsWithNonRepeating]];
-    }
-  }
+  LBUpdateNavigationFeedback(_navSyncIcon, _navSubtitleLabel, subText, symbol,
+      deleting ? @"deleting" : symbol, busy, !busy && message.length);
 }
 
 - (void)checkRemoteCommitAndSyncIfNeeded:(UIRefreshControl *)refresh {
@@ -623,7 +590,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
 
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
-  [self clearSearchRowMotion];
+  LBClearListMotion(_table);
   _visible = YES;
   if ([LBMdStore.shared.articleOperationProgress[@"paused"] boolValue]) [self checkRemoteCommitAndSyncIfNeeded:nil];
   if (_articlesDirty || !_articles) {
@@ -639,10 +606,10 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
 }
 - (void)viewDidDisappear:(BOOL)animated {
   [super viewDidDisappear:animated];
-  [self clearSearchRowMotion];
+  LBClearListMotion(_table);
 }
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
-  [self clearSearchRowMotion];
+  LBClearListMotion(_table);
   [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
@@ -734,157 +701,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
   }];
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:rev];
   nav.sheetPresentationController.prefersGrabberVisible = YES;
-  [self presentViewController:nav animated:YES completion:nil];
-}
-
-- (void)clearSearchRowMotion {
-  if (_searchRowAnimator.state == UIViewAnimatingStateActive) [_searchRowAnimator stopAnimation:YES];
-  if (_searchDepartureAnimator.state == UIViewAnimatingStateActive) [_searchDepartureAnimator stopAnimation:YES];
-  _searchRowAnimator = nil;
-  _searchDepartureAnimator = nil;
-  for (UITableViewCell *cell in _searchMovingRows) {
-    cell.transform = CGAffineTransformIdentity;
-    cell.alpha = 1;
-  }
-  _searchMovingRows = nil;
-  for (UIView *row in _searchDepartingRows.allValues) [row removeFromSuperview];
-  _searchDepartingRows = nil;
-}
-
-- (void)freezeSearchRowMotionForNavigation {
-  if (!_searchRowAnimator) return;
-  NSArray<UITableViewCell *> *moving = _searchMovingRows.allObjects;
-  NSMutableArray<NSValue *> *transforms = [NSMutableArray arrayWithCapacity:moving.count];
-  for (UITableViewCell *cell in moving) {
-    CATransform3D transform = (cell.layer.presentationLayer ?: cell.layer).transform;
-    [transforms addObject:[NSValue valueWithCGAffineTransform:CATransform3DGetAffineTransform(transform)]];
-  }
-  [self clearSearchRowMotion];
-  _searchMovingRows = [NSHashTable weakObjectsHashTable];
-  [moving enumerateObjectsUsingBlock:^(UITableViewCell *cell, NSUInteger index, BOOL *stop) {
-    cell.transform = transforms[index].CGAffineTransformValue;
-    [self->_searchMovingRows addObject:cell];
-  }];
-}
-
-- (BOOL)applySearchRows:(NSArray<NSDictionary *> *)nextItems signatures:(NSArray *)signatures {
-  NSArray<NSString *> *oldIDs = LBArticleRowIDs(_items);
-  NSArray<NSString *> *nextIDs = LBArticleRowIDs(nextItems);
-  if (!oldIDs || !nextIDs || [oldIDs isEqualToArray:nextIDs] || _table.hasUncommittedUpdates) return NO;
-
-  BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
-  NSSet<NSString *> *nextIDSet = [NSSet setWithArray:nextIDs];
-  NSMutableDictionary<NSString *, NSValue *> *oldFrames = [NSMutableDictionary dictionary];
-  NSMutableDictionary<NSString *, NSNumber *> *oldAlpha = [NSMutableDictionary dictionary];
-  NSMutableDictionary<NSString *, UIView *> *departingRows = [_searchDepartingRows mutableCopy] ?: [NSMutableDictionary dictionary];
-  // Capture the frame the user is seeing, including motion from the previous keystroke.
-  [_table layoutIfNeeded];
-  for (NSString *identifier in departingRows) {
-    UIView *row = departingRows[identifier];
-    oldFrames[identifier] = [NSValue valueWithCGRect:LBArticleRowDisplayRect(row, self.view)];
-    oldAlpha[identifier] = @((row.layer.presentationLayer ?: row.layer).opacity);
-  }
-  for (NSIndexPath *path in _table.indexPathsForVisibleRows) {
-    UITableViewCell *cell = [_table cellForRowAtIndexPath:path];
-    if (!cell || (NSUInteger)path.row >= oldIDs.count) continue;
-    NSString *identifier = oldIDs[path.row];
-    oldFrames[identifier] = [NSValue valueWithCGRect:LBArticleRowDisplayRect(cell, self.view)];
-    oldAlpha[identifier] = @((cell.layer.presentationLayer ?: cell.layer).opacity);
-    if (reduceMotion || ![nextIDSet containsObject:identifier]) {
-      UIView *snapshot = [cell snapshotViewAfterScreenUpdates:NO];
-      if (snapshot) departingRows[identifier] = snapshot;
-    }
-  }
-  [self clearSearchRowMotion];
-
-  NSOrderedCollectionDifference<NSString *> *diff = [nextIDs differenceFromArray:oldIDs
-      withOptions:NSOrderedCollectionDifferenceCalculationInferMoves];
-  NSMutableArray<NSIndexPath *> *deletions = [NSMutableArray array];
-  NSMutableArray<NSIndexPath *> *insertions = [NSMutableArray array];
-  NSMutableDictionary<NSString *, id> *oldSignatures = [NSMutableDictionary dictionaryWithCapacity:oldIDs.count];
-  for (NSUInteger i = 0; i < MIN(oldIDs.count, _rowSignatures.count); i++) oldSignatures[oldIDs[i]] = _rowSignatures[i];
-  NSMutableArray<NSIndexPath *> *changed = [NSMutableArray array];
-  [nextIDs enumerateObjectsUsingBlock:^(NSString *identifier, NSUInteger index, BOOL *stop) {
-    id previous = oldSignatures[identifier];
-    if (previous && ![previous isEqual:signatures[index]]) [changed addObject:[NSIndexPath indexPathForRow:(NSInteger)index inSection:0]];
-  }];
-
-  [UIView performWithoutAnimation:^{
-    [self->_table performBatchUpdates:^{
-      // UIKit keeps the existing cells for retained IDs. Only their position changes below.
-      self->_items = nextItems;
-      self->_rowSignatures = signatures;
-      for (NSOrderedCollectionChange<NSString *> *change in diff.removals) {
-        NSIndexPath *source = [NSIndexPath indexPathForRow:(NSInteger)change.index inSection:0];
-        if (change.associatedIndex == NSNotFound) [deletions addObject:source];
-        else [self->_table moveRowAtIndexPath:source toIndexPath:[NSIndexPath indexPathForRow:(NSInteger)change.associatedIndex inSection:0]];
-      }
-      for (NSOrderedCollectionChange<NSString *> *change in diff.insertions) {
-        if (change.associatedIndex == NSNotFound) [insertions addObject:[NSIndexPath indexPathForRow:(NSInteger)change.index inSection:0]];
-      }
-      [self->_table deleteRowsAtIndexPaths:deletions withRowAnimation:UITableViewRowAnimationNone];
-      [self->_table insertRowsAtIndexPaths:insertions withRowAnimation:UITableViewRowAnimationNone];
-    } completion:nil];
-    if (changed.count) [self->_table reconfigureRowsAtIndexPaths:changed];
-    [self->_table layoutIfNeeded];
-  }];
-
-  NSHashTable<UITableViewCell *> *movingRows = [NSHashTable weakObjectsHashTable];
-  NSHashTable<UITableViewCell *> *appearingRows = [NSHashTable weakObjectsHashTable];
-  for (NSIndexPath *path in _table.indexPathsForVisibleRows) {
-    UITableViewCell *cell = [_table cellForRowAtIndexPath:path];
-    if (!cell || (NSUInteger)path.row >= nextIDs.count) continue;
-    NSString *identifier = nextIDs[path.row];
-    NSValue *oldFrame = oldFrames[identifier];
-    CGRect frame = [cell convertRect:cell.bounds toView:self.view];
-    CGFloat delta = oldFrame ? CGRectGetMinY(oldFrame.CGRectValue) - CGRectGetMinY(frame) : 0;
-    BOOL moved = fabs(delta) > 0.5;
-    if (oldFrame && !reduceMotion && moved) {
-      cell.transform = CGAffineTransformMakeTranslation(0, delta);
-      [movingRows addObject:cell];
-    }
-    cell.alpha = (!oldFrame || (reduceMotion && moved)) ? 0 : [oldAlpha[identifier] doubleValue];
-    if (cell.alpha < 1) [appearingRows addObject:cell];
-    if (!reduceMotion || !moved) [departingRows removeObjectForKey:identifier];
-  }
-  for (NSString *identifier in departingRows) {
-    UIView *row = departingRows[identifier];
-    row.frame = [_table convertRect:oldFrames[identifier].CGRectValue fromView:self.view];
-    row.alpha = [oldAlpha[identifier] doubleValue];
-    row.userInteractionEnabled = NO;
-    row.accessibilityElementsHidden = YES;
-    [_table addSubview:row];
-  }
-  _searchMovingRows = [NSHashTable weakObjectsHashTable];
-  for (UITableViewCell *cell in movingRows) [_searchMovingRows addObject:cell];
-  for (UITableViewCell *cell in appearingRows) [_searchMovingRows addObject:cell];
-  _searchDepartingRows = [departingRows copy];
-  if (movingRows.count || appearingRows.count) {
-    _searchRowAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:reduceMotion ? 0.15 : 0.22
-        curve:UIViewAnimationCurveEaseInOut animations:^{
-      for (UITableViewCell *cell in movingRows) cell.transform = CGAffineTransformIdentity;
-    }];
-    [_searchRowAnimator addAnimations:^{
-      for (UITableViewCell *cell in appearingRows) cell.alpha = 1;
-    } delayFactor:reduceMotion ? 0 : 0.45];
-  }
-  if (departingRows.count) {
-    _searchDepartureAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:reduceMotion ? 0.15 : 0.22 / 3.0
-        curve:UIViewAnimationCurveEaseInOut animations:^{
-      for (UIView *row in departingRows.allValues) row.alpha = 0;
-    }];
-  }
-  UIViewPropertyAnimator *settlingAnimator = _searchRowAnimator ?: _searchDepartureAnimator;
-  __weak typeof(self) weakSelf = self;
-  __weak UIViewPropertyAnimator *weakAnimator = settlingAnimator;
-  [settlingAnimator addCompletion:^(UIViewAnimatingPosition position) {
-    typeof(self) self = weakSelf;
-    if (self && (self->_searchRowAnimator ?: self->_searchDepartureAnimator) == weakAnimator) [self clearSearchRowMotion];
-  }];
-  [_searchRowAnimator startAnimation];
-  [_searchDepartureAnimator startAnimation];
-  if (_items.count) [LBPostReaderViewController prewarmArticles:_items];
-  return YES;
+  LBPresentStagedSheet(self, nav, nil);
 }
 
 - (void)reload {
@@ -939,7 +756,8 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
       @"folder": configured ? (LBMdStore.shared.folderDisplayName ?: @"") : @"" };
   if ([_renderKey isEqual:key]) return;
   NSString *previousQuery = _renderKey[@"query"];
-  BOOL searchChanged = configured && [_renderKey[@"configured"] boolValue] && ![previousQuery isEqual:key[@"query"]];
+  BOOL wasConfigured = [_renderKey[@"configured"] boolValue];
+  BOOL searchChanged = configured && wasConfigured && ![previousQuery isEqual:key[@"query"]];
   _renderKey = key;
   NSArray *oldItems = _items;
   NSArray *oldSignatures = _rowSignatures;
@@ -950,7 +768,22 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
     NSString *noteId = p[@"id"] ?: @"";
     [signatures addObject:@[ p, _transitioningArticles[noteId] ?: _stagedDict[noteId] ?: @"" ]];
   }
-  if (searchChanged && all.count && !_notice && _table.window && [self applySearchRows:nextItems signatures:signatures]) return;
+  if (configured && wasConfigured && (all.count || oldItems.count) && !_notice &&
+      LBApplyListMotion(_table, LBArticleRowIDs(oldItems), LBArticleRowIDs(nextItems), oldSignatures, signatures,
+          searchChanged ? LBListKeepOffset : LBListKeepVisibleRow, oldItems.count > 0 || searchChanged, ^{
+        self->_items = nextItems;
+        self->_rowSignatures = signatures;
+      })) {
+    if (!all.count) {
+      // Install the empty-state notice without interrupting the departing card.
+      __weak typeof(self) weakSelf = self;
+      _notice = LBNotice(@"folder", @"暂无文章", @"可在本机新建文章，或从云端同步已有文章。",
+                         @"同步文章", ^{ [weakSelf syncArticles:nil]; });
+      _table.backgroundView = _notice;
+    }
+    if (_items.count && ![oldItems isEqualToArray:nextItems]) [LBPostReaderViewController prewarmArticles:_items];
+    return;
+  }
   _items = nextItems;
   _rowSignatures = signatures;
   // Same rows in the same order (e.g. a publish/unpublish badge change):
@@ -966,7 +799,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
     }
     return;
   }
-  [self clearSearchRowMotion];
+  LBClearListMotion(_table);
   [_notice removeFromSuperview];
   _notice = nil;
   if (!all.count) {
@@ -1033,14 +866,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
 }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
   LBCardCell *c = [t dequeueReusableCellWithIdentifier:@"card" forIndexPath:ip];
-  if ([_searchMovingRows containsObject:c]) {
-    // A scroll or a reconfigure can reuse this cell before its search animation ends.
-    [c.layer removeAnimationForKey:@"transform"];
-    [c.layer removeAnimationForKey:@"opacity"];
-    [_searchMovingRows removeObject:c];
-  }
-  c.transform = CGAffineTransformIdentity;
-  c.alpha = 1;
+  LBResetListMotionCell(t, c);
   [c resetCardContent]; // reconfigure hands back the live cell without prepareForReuse
   if (ip.row >= (NSInteger)_items.count) { [c finishConfiguration]; return c; }
   NSDictionary *p = _items[ip.row];
@@ -1131,7 +957,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
       [self loadArticles];
     }];
     LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:editor];
-    [self presentViewController:nav animated:YES completion:nil];
+    LBPresentStagedSheet(self, nav, nil);
     done(YES);
   }];
   edit.image = [UIImage systemImageNamed:@"square.and.pencil"];
@@ -1218,7 +1044,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
       NSDictionary *full = [LBMdStore.shared loadArticle:noteId] ?: p;
       LBPostEditor *editor = [[LBPostEditor alloc] initWithPost:full saved:^(NSDictionary *savedPost) { [self loadArticles]; }];
       LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:editor];
-      [self presentViewController:nav animated:YES completion:nil];
+      LBPresentStagedSheet(self, nav, nil);
     }];
     NSString *stageTitle = isStagedUnpublish ? @"撤回下架" : (isStagedPublish ? @"撤回发布" : (published ? @"下架文章" : @"发布文章"));
     NSString *stageIcon = (isStagedUnpublish || isStagedPublish) ? @"arrow.uturn.backward" : (published ? @"archivebox" : @"paperplane");
@@ -1298,7 +1124,7 @@ static CGRect LBArticleRowDisplayRect(UIView *row, UIView *viewport) {
 
 - (void)openPost:(NSDictionary *)p {
   if (![self canNavigateToDetail]) return;
-  [self freezeSearchRowMotionForNavigation];
+  LBFreezeListMotion(_table);
   NSString *postId = [p[@"id"] isKindOfClass:NSString.class] ? p[@"id"] : nil;
   LBPostReaderViewController *reader = [[LBPostReaderViewController alloc] initWithPost:p];
   __weak typeof(self) weakSelf = self;

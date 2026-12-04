@@ -1,3 +1,4 @@
+#import "LBMotion.h"
 #import "LBMemos.h"
 #import "LBMemosCache.h"
 #import "LBMemoMedia.h"
@@ -220,7 +221,7 @@
   LBMemosEditor *editor = [[LBMemosEditor alloc] initWithMemo:_memo saved:nil];
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:editor];
   nav.modalPresentationStyle = UIModalPresentationPageSheet; nav.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
-  [self presentViewController:nav animated:YES completion:nil];
+  LBPresentStagedSheet(self, nav, nil);
 }
 - (void)share {
   if (!_memo || _context != LBMemosClient.shared.generation) return;
