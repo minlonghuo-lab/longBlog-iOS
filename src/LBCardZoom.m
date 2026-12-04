@@ -23,6 +23,8 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
   return [[UIImageView alloc] initWithImage:image];
 }
 
+static void *LBCardReturnScrollContext = &LBCardReturnScrollContext;
+
 @implementation LBCardZoom {
   LBCardZoomSource _source;
   BOOL _opening, _reduceMotion;
@@ -30,6 +32,11 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
   UIView *_swipeCarrier;
   UIView *_swipePage;
   UIView *_swipeSummary;
+  UIScrollView *_returnScroll;
+  __weak UIView *_returnCard;
+  CGFloat _returnCardAlpha;
+  CGPoint _returnOffset;
+  BOOL _canYieldReturn;
 }
 
 - (instancetype)initWithSource:(LBCardZoomSource)source opening:(BOOL)opening {
@@ -48,6 +55,41 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
 
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)context {
   [[self interruptibleAnimatorForTransition:context] startAnimation];
+}
+
+- (void)watchReturnScrollForCard:(UIView *)card alpha:(CGFloat)alpha interactive:(BOOL)interactive {
+  UIView *view = card.superview;
+  while (view && ![view isKindOfClass:UIScrollView.class]) view = view.superview;
+  if (!view) return;
+  _returnScroll = (UIScrollView *)view;
+  _returnCard = card;
+  _returnCardAlpha = alpha;
+  _returnOffset = _returnScroll.contentOffset;
+  _canYieldReturn = !interactive;
+  [_returnScroll addObserver:self forKeyPath:@"contentOffset" options:0 context:LBCardReturnScrollContext];
+}
+
+- (void)stopWatchingReturnScroll {
+  [_returnScroll removeObserver:self forKeyPath:@"contentOffset" context:LBCardReturnScrollContext];
+  _returnScroll = nil;
+}
+
+- (void)dealloc { [self stopWatchingReturnScroll]; }
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+  if (context == LBCardReturnScrollContext) [self yieldReturnToScrolling];
+  else [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
+
+- (void)yieldReturnToScrolling {
+  if (!_canYieldReturn || !_returnScroll || CGPointEqualToPoint(_returnOffset, _returnScroll.contentOffset)) return;
+  // The snapshot's endpoint belongs to the old scroll position. Hand the
+  // already-moving list back to UIKit before that snapshot can cover another row.
+  [UIView performWithoutAnimation:^{
+    [self->_swipeCarrier removeFromSuperview];
+    self->_returnCard.alpha = self->_returnCardAlpha;
+  }];
+  [self stopWatchingReturnScroll];
 }
 
 - (id<UIViewImplicitlyAnimating>)interruptibleAnimatorForTransition:(id<UIViewControllerContextTransitioning>)context {
@@ -149,6 +191,7 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
     [container addSubview:_swipeCarrier];
     if (!_opening) page.alpha = 0;
     card.alpha = 0;
+    if (!_opening) [self watchReturnScrollForCard:card alpha:oldCardAlpha interactive:interactive];
 
     _motion = [[UIViewPropertyAnimator alloc] initWithDuration:duration timingParameters:LBMotionNavigationCurve()];
     _motion.scrubsLinearly = YES;
@@ -184,6 +227,7 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
   BOOL restoreLivePage = opening && carrier != nil;
   [_motion addCompletion:^(UIViewAnimatingPosition position) {
     BOOL cancelled = context.transitionWasCancelled;
+    [weakSelf stopWatchingReturnScroll];
     [UIView performWithoutAnimation:^{
       if (restoreLivePage && !cancelled) {
         [container insertSubview:page belowSubview:carrier];
@@ -220,8 +264,10 @@ static UIImageView *LBCardSummarySnapshot(UIView *summary) {
 }
 
 - (void)settleSwipeCommitting:(BOOL)commit progress:(CGFloat)progress velocity:(CGPoint)velocity {
+  _canYieldReturn = commit;
+  [self yieldReturnToScrolling];
   UIView *carrier = _swipeCarrier;
-  if (!carrier) return;
+  if (!carrier.superview) return;
   LBMotionValues values = LBMotionValuesForKind(LBMotionNavigation);
   NSTimeInterval duration = MAX(.12, values.duration * .965 * (commit ? 1 - progress : progress));
   CGFloat dx = -carrier.transform.tx, dy = -carrier.transform.ty;

@@ -20,6 +20,36 @@ function setup(markdown, extra = {}) {
   return {dom,w:dom.window,doc:dom.window.document,messages,result};
 }
 function formulas(doc) { return Array.from(doc.querySelectorAll('.katex annotation'),n=>n.textContent.trim()); }
+test('article contents jump to the exact heading and open collapsed ancestors', () => {
+  const markdown = [
+    '## 重复标题', '## 重复标题', '<details><summary>折叠</summary>',
+    '<h3>隐藏的标题</h3>', '</details>', '```md\n## 代码示例\n```',
+  ].join('\n\n');
+  const {w, doc} = setup(markdown);
+  assert.deepEqual(
+    Array.from(w.LBReaderContents(), entry => [entry.title, entry.level]),
+    [['重复标题', 2], ['重复标题', 2], ['隐藏的标题', 3]],
+  );
+  const [first, second, hidden] = doc.querySelectorAll('#content h2,#content h3');
+  first.getBoundingClientRect = () => ({top: 120});
+  second.getBoundingClientRect = () => ({top: 430});
+  hidden.getBoundingClientRect = () => ({top: 620});
+  first.getClientRects = second.getClientRects = () => [{}];
+  assert.equal(w.LBReaderCurrentHeading(), 0);
+  first.getBoundingClientRect = () => ({top: -350});
+  second.getBoundingClientRect = () => ({top: 18});
+  assert.equal(w.LBReaderCurrentHeading(), 1);
+  second.getBoundingClientRect = () => ({top: 430});
+  const scrolls = [];
+  w.scrollTo = options => scrolls.push([options.top, options.behavior]);
+  assert.equal(w.LBReaderJumpToHeading(1, false), true);
+  assert.equal(hidden.closest('details').open, false);
+  assert.equal(w.LBReaderJumpToHeading(2, true), true);
+  assert.equal(hidden.closest('details').open, true);
+  assert.equal(w.LBReaderJumpToHeading(3, false), false);
+  assert.deepEqual(scrolls, [[418, 'smooth'], [608, 'instant']]);
+  w.close();
+});
 test('raw article Markdown wins over stale HTML; actual KaTeX DOM preserves single dollars, multiline TeX, escapes and environments',()=>{
   const md=String.raw`# Markdown标题
 

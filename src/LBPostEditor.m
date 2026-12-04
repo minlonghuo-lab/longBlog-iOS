@@ -252,7 +252,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 
   UITextField *_titleField;
   UIButton *_summaryToggle;
-  UIImageView *_summaryChevron;
+  UIImageView *_summaryChevron, *_summaryFilledIcon;
   UITextView *_summaryView;
   UIView *_summaryContainer;
   NSLayoutConstraint *_summaryHeight;
@@ -273,7 +273,6 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   UIStackView *_toolbarStack;
   UIButton *_formatButton;
   LBPostFormatInputView *_formatPanel;
-  NSArray<UIButton *> *_styleButtons;
 
   UIBarButtonItem *_saveItem;
   UIBarButtonItem *_cancelItem;
@@ -631,24 +630,17 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   }];
 }
 
-// One SF Symbol row: a leading state glyph and a trailing chevron that morphs
-// with the native content transition instead of text arrows.
+// Filled and empty summaries have distinct glyphs as well as tint.
 - (void)updateSummaryToggle {
   BOOL filled = _summaryView.text.length > 0;
   UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
   cfg.contentInsets = NSDirectionalEdgeInsetsZero;
   cfg.baseForegroundColor = filled ? LBTheme.accent : LBTheme.muted;
-  cfg.image = [UIImage systemImageNamed:filled ? @"text.quote" : @"text.alignleft"
-      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightMedium]];
-  cfg.imagePadding = 6;
-  cfg.title = _summaryExpanded ? @"手写摘要" : (filled ? @"手写摘要 · 已填写" : @"手写摘要 · 可选");
-  cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *in) {
-    NSMutableDictionary *out = [in mutableCopy];
-    out[NSFontAttributeName] = [LBTheme rounded:13 weight:UIFontWeightMedium];
-    return out;
-  };
+  cfg.image = [UIImage systemImageNamed:@"text.quote"
+      withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightMedium]];
   _summaryToggle.configuration = cfg;
-  _summaryToggle.accessibilityValue = _summaryExpanded ? @"已展开" : @"已收起";
+  _summaryToggle.accessibilityLabel = @"手写摘要";
+  _summaryToggle.accessibilityValue = [NSString stringWithFormat:@"%@，%@", filled ? @"已填写" : @"未填写", _summaryExpanded ? @"已展开" : @"已收起"];
   if (!_summaryChevron) {
     _summaryChevron = [UIImageView new];
     _summaryChevron.translatesAutoresizingMaskIntoConstraints = NO;
@@ -658,11 +650,20 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
     _summaryChevron.image = [UIImage systemImageNamed:@"chevron.down"];
     _summaryChevron.userInteractionEnabled = NO;
     [_summaryToggle addSubview:_summaryChevron];
+    _summaryFilledIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"checkmark.circle.fill"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightMedium]]];
+    _summaryFilledIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    _summaryFilledIcon.tintColor = LBTheme.accent;
+    _summaryFilledIcon.userInteractionEnabled = NO;
+    [_summaryToggle addSubview:_summaryFilledIcon];
     [NSLayoutConstraint activateConstraints:@[
       [_summaryChevron.trailingAnchor constraintEqualToAnchor:_summaryToggle.trailingAnchor],
-      [_summaryChevron.centerYAnchor constraintEqualToAnchor:_summaryToggle.centerYAnchor]
+      [_summaryChevron.centerYAnchor constraintEqualToAnchor:_summaryToggle.centerYAnchor],
+      [_summaryFilledIcon.trailingAnchor constraintEqualToAnchor:_summaryChevron.leadingAnchor constant:-10],
+      [_summaryFilledIcon.centerYAnchor constraintEqualToAnchor:_summaryToggle.centerYAnchor]
     ]];
   }
+  _summaryFilledIcon.hidden = !filled;
   [_summaryChevron setSymbolImage:[UIImage systemImageNamed:_summaryExpanded ? @"chevron.up" : @"chevron.down"]
       withContentTransition:[NSSymbolReplaceContentTransition replaceDownUpTransition]];
 }
@@ -887,7 +888,6 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 
 - (void)textViewDidChangeSelection:(UITextView *)textView {
   [self revealEditorCaret];
-  if (textView == _textView && _textView.inputView) [self refreshFormatPanelState];
 }
 
 // Notes-like Return: continue the current list item; Return on an empty item
@@ -939,8 +939,10 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   UIButton *b = [LBHitButton buttonWithConfiguration:cfg primaryAction:nil];
   b.accessibilityLabel = label;
   b.pointerInteractionEnabled = YES;
-  if (sel) [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
-  [b addTarget:self action:@selector(toolTouched:) forControlEvents:UIControlEventTouchUpInside | UIControlEventMenuActionTriggered];
+  if (sel) {
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    [b addTarget:self action:@selector(toolTouched:) forControlEvents:UIControlEventTouchUpInside];
+  }
   b.translatesAutoresizingMaskIntoConstraints = NO;
   [b.heightAnchor constraintEqualToConstant:44].active = YES;
   [b.widthAnchor constraintEqualToConstant:40].active = YES;
@@ -997,7 +999,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 - (void)setupToolbarButtons {
   _formatButton = [self toolIconButton:@"textformat" action:@selector(toggleFormatPanel) accessibilityLabel:@"格式"];
   [_toolbarStack addArrangedSubview:_formatButton];
-  [_toolbarStack addArrangedSubview:[self toolIconButton:@"checklist" action:@selector(toggleChecklist) accessibilityLabel:@"核对清单"]];
+  [_toolbarStack addArrangedSubview:[self toolMenuButton:@"paragraphsign" menu:[self paragraphStyleMenu] accessibilityLabel:@"段落样式"]];
   [_toolbarStack addArrangedSubview:[self toolIconButton:@"tablecells" action:@selector(insertTable) accessibilityLabel:@"表格"]];
   [_toolbarStack addArrangedSubview:[self toolMenuButton:@"paperclip" menu:[self attachmentMenu] accessibilityLabel:@"附件"]];
   __weak typeof(self) weakSelf = self;
@@ -1009,6 +1011,25 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   [_toolbarStack addArrangedSubview:[self toolMenuButton:@"sparkles" menu:ai accessibilityLabel:@"AI 写作助手"]];
   [_toolbarStack addArrangedSubview:[self toolIconButton:@"eye" action:@selector(previewPost) accessibilityLabel:@"预览文章"]];
   [_toolbarStack addArrangedSubview:[self toolIconButton:@"keyboard.chevron.compact.down" action:@selector(dismissKeyboard) accessibilityLabel:@"收起键盘"]];
+}
+
+static NSArray<NSArray<NSString *> *> *LBPostParagraphStyles(void) {
+  return @[@[@"二级标题", @"## "], @[@"三级标题", @"### "], @[@"四级标题", @"#### "], @[@"正文", @""]];
+}
+
+- (UIMenu *)paragraphStyleMenu {
+  __weak typeof(self) weakSelf = self;
+  NSMutableArray<UIAction *> *actions = [NSMutableArray array];
+  for (NSArray<NSString *> *style in LBPostParagraphStyles()) {
+    NSString *prefix = style[1];
+    [actions addObject:[UIAction actionWithTitle:style[0] image:nil identifier:nil handler:^(UIAction *action) {
+      [weakSelf applyHeadingPrefix:prefix];
+    }]];
+  }
+  [actions addObject:[UIAction actionWithTitle:@"代码块" image:[UIImage systemImageNamed:@"chevron.left.forwardslash.chevron.right"] identifier:nil handler:^(UIAction *action) {
+    [weakSelf insertCode];
+  }]];
+  return [UIMenu menuWithTitle:@"" children:actions];
 }
 
 // Notes-style pill: tinted rounded fill, optional title under a symbol.
@@ -1042,7 +1063,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 
 - (void)buildFormatPanel {
   if (_formatPanel) return;
-  _formatPanel = [[LBPostFormatInputView alloc] initWithFrame:CGRectMake(0, 0, 0, 286) inputViewStyle:UIInputViewStyleKeyboard];
+  _formatPanel = [[LBPostFormatInputView alloc] initWithFrame:CGRectMake(0, 0, 0, 232) inputViewStyle:UIInputViewStyleKeyboard];
   _formatPanel.allowsSelfSizing = NO;
   __weak typeof(self) weakSelf = self;
 
@@ -1059,32 +1080,6 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   [close.heightAnchor constraintEqualToConstant:44].active = YES;
   UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[title, [UIView new], close]];
   header.alignment = UIStackViewAlignmentCenter;
-
-  // Paragraph styles: same order and naming spirit as Notes.
-  NSArray *styles = @[ @[@"二级标题", @"## ", @19], @[@"三级标题", @"### ", @17], @[@"四级标题", @"#### ", @16], @[@"正文", @"", @15] ];
-  NSMutableArray *styleButtons = [NSMutableArray array];
-  for (NSArray *st in styles) {
-    NSString *prefix = st[1];
-    [styleButtons addObject:[self panelButton:st[0] symbol:nil font:[LBTheme wenkai:[st[2] doubleValue] weight:prefix.length ? UIFontWeightBold : UIFontWeightRegular]
-        action:^{ [weakSelf applyHeadingPrefix:prefix]; }]];
-  }
-  UIButton *mono = [self panelButton:@"代码块" symbol:nil font:[LBTheme mono:15 weight:UIFontWeightRegular] action:^{ [weakSelf insertCode]; }];
-  [styleButtons addObject:mono];
-  _styleButtons = styleButtons;
-  UIScrollView *styleScroll = [UIScrollView new];
-  styleScroll.showsHorizontalScrollIndicator = NO;
-  UIStackView *styleRow = [[UIStackView alloc] initWithArrangedSubviews:styleButtons];
-  styleRow.spacing = 8;
-  styleRow.translatesAutoresizingMaskIntoConstraints = NO;
-  [styleScroll addSubview:styleRow];
-  [NSLayoutConstraint activateConstraints:@[
-    [styleRow.topAnchor constraintEqualToAnchor:styleScroll.contentLayoutGuide.topAnchor],
-    [styleRow.bottomAnchor constraintEqualToAnchor:styleScroll.contentLayoutGuide.bottomAnchor],
-    [styleRow.leadingAnchor constraintEqualToAnchor:styleScroll.contentLayoutGuide.leadingAnchor],
-    [styleRow.trailingAnchor constraintEqualToAnchor:styleScroll.contentLayoutGuide.trailingAnchor],
-    [styleRow.heightAnchor constraintEqualToAnchor:styleScroll.frameLayoutGuide.heightAnchor],
-    [styleScroll.heightAnchor constraintEqualToConstant:44]
-  ]];
 
   UIStackView *inlineRow = [self panelRow:@[
     [self panelButton:nil symbol:@"bold" font:nil action:^{ [weakSelf insertBold]; }],
@@ -1114,7 +1109,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
     b.configuration = c;
   }
 
-  UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header, styleScroll, inlineRow, listRow, blockRow]];
+  UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[header, inlineRow, listRow, blockRow]];
   stack.axis = UILayoutConstraintAxisVertical;
   stack.spacing = 10;
   stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1138,7 +1133,6 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
     [self buildFormatPanel];
     _formatPanel.needsEntrance = YES;
     _textView.inputView = _formatPanel;
-    [self refreshFormatPanelState];
   }
   UIButtonConfiguration *cfg = _formatButton.configuration;
   cfg.baseForegroundColor = showing ? LBTheme.ink : LBTheme.accent;
@@ -1154,24 +1148,6 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
     return YES;
   });
 #endif
-}
-
-- (void)refreshFormatPanelState {
-  if (!_styleButtons.count) return;
-  NSString *text = _textView.text ?: @"";
-  NSRange line = [text lineRangeForRange:NSMakeRange(MIN(_textView.selectedRange.location, text.length), 0)];
-  NSString *current = [text substringWithRange:line];
-  NSInteger level = 0;
-  while (level < (NSInteger)current.length && level < 6 && [current characterAtIndex:level] == '#') level++;
-  if (level >= (NSInteger)current.length || [current characterAtIndex:level] != ' ') level = 0;
-  NSInteger selected = level == 0 ? 3 : (level >= 2 && level <= 4 ? level - 2 : -1);
-  [_styleButtons enumerateObjectsUsingBlock:^(UIButton *b, NSUInteger i, BOOL *stop) {
-    if (i > 3) return;
-    UIButtonConfiguration *c = b.configuration;
-    c.baseBackgroundColor = (NSInteger)i == selected ? [LBTheme.accent colorWithAlphaComponent:0.22] : nil;
-    c.baseForegroundColor = (NSInteger)i == selected ? LBTheme.accent : LBTheme.ink;
-    b.configuration = c;
-  }];
 }
 
 // Rewrites every line touched by the selection in one undoable edit.
@@ -1211,7 +1187,6 @@ static NSString *LBStripHeading(NSString *line) {
     if (prefix.length && [line hasPrefix:prefix] && ![[line substringFromIndex:prefix.length] hasPrefix:@"#"]) return LBStripHeading(line);
     return [prefix stringByAppendingString:LBStripHeading(line)];
   }];
-  [self refreshFormatPanelState];
 }
 
 - (void)toggleListMarker:(NSString *)marker {
@@ -1243,8 +1218,6 @@ static NSString *LBStripHeading(NSString *line) {
     return [NSString stringWithFormat:@"%@%@%@", indent, prefix, content];
   }];
 }
-
-- (void)toggleChecklist { [self toggleListMarker:@"- [ ] "]; }
 
 - (void)shiftIndent:(BOOL)increase {
   [self transformSelectedLines:^NSString *(NSString *line, NSUInteger index) {

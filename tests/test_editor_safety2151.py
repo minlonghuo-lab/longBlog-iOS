@@ -17,14 +17,19 @@ def method(name):
 
 class EditorSafety(unittest.TestCase):
     def test_heading_labels_match_actual_markdown(self):
+        style_table = EDITOR.split('LBPostParagraphStyles(void) {', 1)[1].split('\n}', 1)[0]
         panel = method('buildFormatPanel')
-        styles = re.findall(r'@\[@"([^"]+)", @"([^"]*)", @\d+\]', panel)
+        styles = re.findall(r'@\[@"([^"]+)", @"([^"]*)"\]', style_table)
         self.assertEqual(styles, [('二级标题', '## '), ('三级标题', '### '), ('四级标题', '#### '), ('正文', '')])
-        self.assertIn('level - 2 : -1', method('refreshFormatPanelState'))
+        menu = method('paragraphStyleMenu')
+        self.assertIn('LBPostParagraphStyles()', menu)
+        self.assertIn('applyHeadingPrefix:prefix', menu)
+        self.assertNotIn('LBPostParagraphStyles()', panel)
 
     def test_code_button_never_inserts_inline_or_objc_by_default(self):
         panel = method('buildFormatPanel')
-        self.assertIn('@"代码块"', panel)
+        self.assertNotIn('@"代码块"', panel)
+        self.assertIn('@"代码块"', method('paragraphStyleMenu'))
         self.assertNotIn('@"等宽"', panel)
         code = method('insertCode')
         self.assertIn('stringWithString:@"```"', code)
