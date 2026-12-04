@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_ENUM(NSUInteger, LBMotionKind) {
   LBMotionList, LBMotionDisclosure, LBMotionSheet, LBMotionPreview,
-  LBMotionTab, LBMotionNavigation, LBMotionToolbar, LBMotionKindCount
+  LBMotionNavigation, LBMotionToolbar, LBMotionKindCount
 };
 
 typedef struct {

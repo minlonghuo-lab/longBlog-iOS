@@ -65,8 +65,11 @@ class DashboardPerformanceContracts(unittest.TestCase):
 
     def test_existing_labels_stats_and_optional_rows_are_reused(self):
         values = method('updateValues')
-        for field in ['_prompt', '_name', '_subtitle', '_deployChip', '_commitMessage']:
-            self.assertIn('label:' + field, values)
+        self.assertIn('[self updateHeroFromSiteData:d host:host]', values)
+        hero = method('updateHeroFromSiteData')
+        for field in ['_prompt', '_name', '_subtitle', '_deployChip']:
+            self.assertIn('label:' + field, hero)
+        self.assertIn('label:_commitMessage', values)
         for index in range(4):
             self.assertIn(f'[self updateStat:{index} ', values)
         for field in ['_commitRow', '_commitMessage', '_headErrorRow', '_setupNotice']:
@@ -167,7 +170,8 @@ class DashboardPerformanceContracts(unittest.TestCase):
         self.assertIn('_enabledFriends = 0', cache)
         self.assertIn('isEqualToString:@"false"', cache)
         self.assertIn('_launchDate = launch.length ?', cache)
-        self.assertIn('[self updateEnvCache:d]', method('updateValues'))
+        self.assertIn('[self updateHeroFromSiteData:d host:host]', method('updateValues'))
+        self.assertIn('[self updateEnvCache:data]', method('updateHeroFromSiteData'))
         # An SHA-only cache would miss local edits and reset-to-nil semantics.
         self.assertNotIn('data.envSha', cache)
 
@@ -175,8 +179,10 @@ class DashboardPerformanceContracts(unittest.TestCase):
         build, values = method('buildDashboard'), method('updateValues')
         for tab in ['posts', 'memos', 'inbox', 'config']:
             self.assertIn(f'[w selectTab:@"{tab}"]', build)
-        for text in ['PUBLIC_SITE_TITLE', 'deployState:&deployColor pending:NULL',
-                     '@max.publishedAt', '@"displayTs"', '@"createdTs"',
+        hero = method('updateHeroFromSiteData')
+        for text in ['PUBLIC_SITE_TITLE', 'deployState:&deployColor pending:NULL']:
+            self.assertIn(text, hero)
+        for text in ['@max.publishedAt', '@"displayTs"', '@"createdTs"',
                      '[LBSync.shared unreadCount]', 'LBSync.shared.sessions.count',
                      '10 * 60 * 1000', '_setupNotice.hidden = LBGitHub.shared.configured',
                      '_deployCard.userInteractionEnabled = d.head[@"url"] != nil']:

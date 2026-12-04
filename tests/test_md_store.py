@@ -50,7 +50,8 @@ class MdStoreContracts(unittest.TestCase):
         self.assertLess(load.index('resumePending:'), load.index('lastSyncHead'))
         self.assertIn('[self.github headCommit:', load)
         self.assertIn('if ([checkedHead isEqual:head[@"sha"]]) return [self finish:nil];', load)
-        self.assertIn('[LBMdStore.shared syncAfterSignIn]', read_src('LBApp.m'))
+        self.assertIn('LBMdStore *store = LBMdStore.shared;', read_src('LBApp.m'))
+        self.assertIn('[store syncAfterSignIn]', read_src('LBApp.m'))
 
     def test_12_character_base62_note_id_generator(self):
         self.assertIn('generateUniqueNoteID', self.store_m)

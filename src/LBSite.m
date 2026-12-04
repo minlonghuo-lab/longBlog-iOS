@@ -638,6 +638,7 @@ static NSString *GHSHA256Hex(NSData *data) {
   NSString *_pendingCommit;
   NSDate *_pendingSince;
   NSUInteger _generation;
+  NSUInteger _postsRefreshRevision;
   long long _headAtMilliseconds, _builtAtMilliseconds;
 }
 + (instancetype)shared {
@@ -729,8 +730,18 @@ static long long msFromDateString(NSString *s) {
 }
 
 - (void)refreshPosts:(void (^)(void))done {
-  self->_posts = [LBMdStore.shared listArticles];
-  [self set:@"posts" error:nil]; [self changed]; if (done) done();
+  NSUInteger generation = _generation, revision = ++_postsRefreshRevision;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    NSArray *posts = [LBMdStore.shared listArticles];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation == self->_generation && revision == self->_postsRefreshRevision) {
+        self->_posts = posts;
+        [self set:@"posts" error:nil];
+        [self changed];
+      }
+      if (done) done();
+    });
+  });
 }
 
 - (void)refreshMemos:(void (^)(void))done {

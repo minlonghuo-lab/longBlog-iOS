@@ -1,4 +1,4 @@
-#import "LBMotion.h"
+#import "LBLaunchTransition.h"
 #import "LBDraftCloud.h"
 #import "LBLayout.h"
 #import "LBAuth.h"
@@ -16,7 +16,6 @@
 @interface LBTabBarController : UITabBarController <UINavigationControllerDelegate, UITabBarControllerDelegate>
 - (void)updateMinimizePolicy;
 - (void)returnFromConfig;
-- (void)cancelTabContentMotion;
 @end
 
 @implementation LBTabBarController {
@@ -27,15 +26,6 @@
   BOOL _applyingPolicy;
   NSUInteger _navigationRevision;
   NSString *_tabBeforeConfig;
-  __weak UITab *_pendingMotionTab;
-  UIView *_pendingTabSnapshot;
-  CGRect _pendingTabFrame;
-  CGFloat _tabMotionDirection;
-  UIViewPropertyAnimator *_tabEnter, *_tabExit;
-  __weak UIView *_movingTabPage;
-  UIView *_leavingTabSnapshot;
-  CGAffineTransform _tabRestingTransform;
-  CGFloat _tabRestingAlpha;
 }
 - (BOOL)shouldHideTabBarForViewController:(UIViewController *)vc {
   return [vc isKindOfClass:LBPostReaderViewController.class] ||
@@ -142,144 +132,23 @@
   self.tabBar.standardAppearance = appearance;
   self.tabBar.scrollEdgeAppearance = appearance;
   self.tabBar.backgroundColor = UIColor.clearColor;
-  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(motionPreferenceChanged)
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateMinimizePolicy)
       name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 
-- (UIViewController *)pageForTab:(UITab *)tab {
-  UIViewController *controller = tab.viewController;
-  return [controller isKindOfClass:UINavigationController.class] ?
-      ((UINavigationController *)controller).topViewController : controller;
-}
-
-- (void)cancelTabContentMotion {
-  _pendingMotionTab = nil;
-  _pendingTabSnapshot = nil;
-  if (_tabEnter.state == UIViewAnimatingStateActive) [_tabEnter stopAnimation:YES];
-  if (_tabExit.state == UIViewAnimatingStateActive) [_tabExit stopAnimation:YES];
-  _tabEnter = nil;
-  _tabExit = nil;
-  [_leavingTabSnapshot removeFromSuperview];
-  _leavingTabSnapshot = nil;
-  UIView *page = _movingTabPage;
-  if (page) {
-    page.alpha = _tabRestingAlpha;
-    page.transform = _tabRestingTransform;
-  }
-  _movingTabPage = nil;
-}
-
-- (void)prepareTabContentFrom:(UITab *)previous to:(UITab *)next {
-  if (!previous || !next || previous == next || _pendingMotionTab == next || !self.viewIfLoaded.window ||
-      self.presentedViewController || _transitionNavigationController) return;
-  UIView *page = [self pageForTab:previous].viewIfLoaded;
-  if (!page.window || !page.superview || CGRectIsEmpty(page.bounds)) return;
-  NSUInteger from = [self.tabs indexOfObjectIdenticalTo:previous], to = [self.tabs indexOfObjectIdenticalTo:next];
-  if (from == NSNotFound || to == NSNotFound) return;
-  // Freeze what is currently on-screen, including any interrupted tab entrance.
-  CALayer *rendered = page.layer.presentationLayer ?: page.layer;
-  CGRect visible = CGRectIntersection(page.superview.bounds, rendered.frame);
-  if (CGRectIsEmpty(visible)) return;
-  UIView *snapshot = [page.superview resizableSnapshotViewFromRect:visible afterScreenUpdates:NO withCapInsets:UIEdgeInsetsZero];
-  CGRect frame = [page.superview convertRect:visible toView:self.view];
-  [self cancelTabContentMotion];
-  _pendingMotionTab = next;
-  _pendingTabSnapshot = snapshot;
-  _pendingTabFrame = frame;
-  BOOL rtl = self.view.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-  _tabMotionDirection = (to > from ? 1 : -1) * (rtl ? -1 : 1);
-}
-
-- (void)playTabContentFor:(UITab *)tab retry:(BOOL)retry {
-  if (!tab || _pendingMotionTab != tab || self.selectedTab != tab) return;
-  UIView *page = [self pageForTab:tab].viewIfLoaded;
-  if (retry && !page.window) {
-    __weak typeof(self) owner = self;
-    dispatch_async(dispatch_get_main_queue(), ^{ [owner playTabContentFor:tab retry:NO]; });
-    return;
-  }
-  UIView *snapshot = _pendingTabSnapshot;
-  _pendingTabSnapshot = nil;
-  _pendingMotionTab = nil;
-  if (!page.window || !page.superview || self.presentedViewController || _transitionNavigationController) return;
-  CGFloat direction = _tabMotionDirection;
-  BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
-  LBMotionValues values = LBMotionValuesForKind(LBMotionTab);
-  CGFloat offset = reduce ? 0 : values.offset * direction;
-  _movingTabPage = page;
-  _tabRestingTransform = page.transform;
-  _tabRestingAlpha = page.alpha;
-  CGAffineTransform end = _tabRestingTransform;
-  CGFloat alpha = _tabRestingAlpha;
-  page.transform = CGAffineTransformTranslate(end, offset, 0);
-  page.alpha = snapshot ? alpha * .78 : alpha * .9;
-  if (snapshot) {
-    snapshot.userInteractionEnabled = NO;
-    snapshot.accessibilityElementsHidden = YES;
-    snapshot.frame = [page.superview convertRect:_pendingTabFrame fromView:self.view];
-    [page.superview insertSubview:snapshot aboveSubview:page];
-    _leavingTabSnapshot = snapshot;
-    _tabExit = [[UIViewPropertyAnimator alloc] initWithDuration:reduce ? .15 : values.duration * .5
-        curve:UIViewAnimationCurveEaseInOut animations:^{
-      snapshot.alpha = 0;
-      snapshot.transform = CGAffineTransformMakeTranslation(-offset, 0);
-    }];
-    [_tabExit addCompletion:^(UIViewAnimatingPosition position) { [snapshot removeFromSuperview]; }];
-    [_tabExit startAnimation];
-  }
-  _tabEnter = [[UIViewPropertyAnimator alloc] initWithDuration:reduce ? .15 : values.duration timingParameters:LBMotionEaseOut()];
-  [_tabEnter addAnimations:^{ page.transform = end; }];
-  [_tabEnter addAnimations:^{ page.alpha = alpha; }];
-  __weak typeof(self) owner = self;
-  __weak UIViewPropertyAnimator *current = _tabEnter;
-  [_tabEnter addCompletion:^(UIViewAnimatingPosition position) {
-    typeof(self) controller = owner;
-    if (controller && controller->_tabEnter == current) [controller cancelTabContentMotion];
-  }];
-#if DEBUG
-  __weak UITab *weakTab = tab;
-  LBRememberMotionReplay(LBMotionTab, ^BOOL{
-    typeof(self) controller = owner;
-    if (!controller.viewIfLoaded.window || controller.selectedTab != weakTab) return NO;
-    [controller cancelTabContentMotion];
-    controller->_pendingMotionTab = weakTab;
-    [controller playTabContentFor:weakTab retry:NO];
-    return controller->_tabEnter != nil;
-  });
-#endif
-  [_tabEnter startAnimation];
-}
-
-- (void)motionPreferenceChanged {
-  [self cancelTabContentMotion];
-  [self updateMinimizePolicy];
-}
-- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
-  [self cancelTabContentMotion];
-  [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
-}
 - (void)setSelectedTab:(UITab *)selectedTab {
   UITab *previous = self.selectedTab;
-  [self prepareTabContentFrom:previous to:selectedTab];
   if (previous != selectedTab && LBShouldAnimate(YES)) {
     UISelectionFeedbackGenerator *feedback = [UISelectionFeedbackGenerator new];
     [feedback selectionChanged];
   }
   [self rememberTabBeforeConfig:previous newTab:selectedTab];
-  [super setSelectedTab:selectedTab];
-  [self playTabContentFor:self.selectedTab retry:YES];
+  [UIView performWithoutAnimation:^{ [super setSelectedTab:selectedTab]; }];
   [self updateMinimizePolicy];
 }
 - (void)setSelectedViewController:(UIViewController *)viewController {
-  if (self.isViewLoaded) {
-    for (UITab *tab in self.tabs) if (tab.viewController == viewController) {
-      [self prepareTabContentFrom:self.selectedTab to:tab];
-      break;
-    }
-  }
-  [super setSelectedViewController:viewController];
-  [self playTabContentFor:self.selectedTab retry:YES];
+  [UIView performWithoutAnimation:^{ [super setSelectedViewController:viewController]; }];
   [self updateMinimizePolicy];
 }
 - (void)rememberTabBeforeConfig:(UITab *)previousTab newTab:(UITab *)newTab {
@@ -298,13 +167,8 @@
   }
   self.selectedTab = self.tabs.firstObject;
 }
-- (BOOL)tabBarController:(UITabBarController *)tabs shouldSelectTab:(UITab *)tab {
-  [self prepareTabContentFrom:tabs.selectedTab to:tab];
-  return YES;
-}
 - (void)tabBarController:(UITabBarController *)tabs didSelectTab:(UITab *)selectedTab previousTab:(UITab *)previousTab {
   [self rememberTabBeforeConfig:previousTab newTab:selectedTab];
-  [self playTabContentFor:selectedTab retry:YES];
   if (selectedTab != previousTab && LBShouldAnimate(YES)) {
     UISelectionFeedbackGenerator *feedback = [UISelectionFeedbackGenerator new];
     [feedback selectionChanged];
@@ -313,7 +177,6 @@
 }
 - (void)navigationController:(UINavigationController *)nav willShowViewController:(UIViewController *)vc animated:(BOOL)animated {
   if (nav != [self activeTabViewController]) return;
-  if (_movingTabPage && _movingTabPage != vc.viewIfLoaded) [self cancelTabContentMotion];
   nav.navigationBar.prefersLargeTitles = NO;
   vc.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
   vc.navigationItem.style = UINavigationItemStyleBrowser;
@@ -546,6 +409,7 @@ UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
   LBInboxViewController *_inbox;
   LBTabBarController *_tabs;
   UITab *_inboxTab;
+  __weak LBLaunchTransition *_launchTransition;
   BOOL _showingWorkspace;
   BOOL _hasRenderedWorkspace;
   BOOL _requestedNotificationPermission;
@@ -612,7 +476,7 @@ static UINavigationController *navFor(UIViewController *vc) {
       _workspaceIdentityEra == identityEra) return;
 
   BOOL replaceRoots = unlocked || _hasRenderedWorkspace || LBAuthSession.shared.reauthenticationRequired;
-  [_tabs cancelTabContentMotion];
+  [_launchTransition finish];
   if (_showingWorkspace) [self dismissWorkspacePresentation];
   _hasRenderedWorkspace = YES;
   _showingWorkspace = unlocked;
@@ -649,7 +513,17 @@ static UINavigationController *navFor(UIViewController *vc) {
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     typeof(self) owner = weakSelf;
     if (!owner || !owner->_showingWorkspace || owner->_workspaceIdentityEra != identityEra) return;
-    if ([LBAuthSession.shared hasCapability:@"github.publish"]) [LBMdStore.shared syncAfterSignIn];
+    if ([LBAuthSession.shared hasCapability:@"github.publish"]) {
+      // Resolving a legacy local workspace can involve disk I/O on first use.
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        LBMdStore *store = LBMdStore.shared;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          typeof(self) activeOwner = weakSelf;
+          if (activeOwner && activeOwner->_showingWorkspace && activeOwner->_workspaceIdentityEra == identityEra)
+            [store syncAfterSignIn];
+        });
+      });
+    }
     [LBPostReaderViewController prewarmReader];
     [LBMemoContentView prewarmMemoEngine];
   });
@@ -665,7 +539,18 @@ static UINavigationController *navFor(UIViewController *vc) {
   [self installTabs];
   [self rebuildTabsForSession];
   self.window.rootViewController = _tabs;
+  self.window.backgroundColor = LBTheme.paper;
   [self.window makeKeyAndVisible];
+  if (!opts.URLContexts.count && !opts.userActivities.count && !opts.notificationResponse && !opts.shortcutItem) {
+    UINavigationController *navigation = (UINavigationController *)_tabs.selectedTab.viewController;
+    UIViewController *page = navigation.topViewController;
+    UILabel *title = [page isKindOfClass:LBDashboardViewController.class]
+        ? [(LBDashboardViewController *)page launchTitleLabel] : nil;
+    LBLaunchTransition *transition = [[LBLaunchTransition alloc] initWithFrame:self.window.bounds dashboardTitle:title];
+    [self.window addSubview:transition];
+    _launchTransition = transition;
+    if (ws.activationState == UISceneActivationStateForegroundActive) [transition play];
+  }
 
   NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
   [center addObserver:self selector:@selector(ownerSessionDidChange:) name:LBAuthSessionDidChangeNotification object:nil];
@@ -673,6 +558,7 @@ static UINavigationController *navFor(UIViewController *vc) {
   _openSessionObserver = [center addObserverForName:LBOpenSessionRequest object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
     typeof(self) owner = weakSelf;
     if (!owner || !LBWorkspaceUnlocked() || !owner->_inbox) return;
+    [owner->_launchTransition finish];
     owner->_tabs.selectedTab = owner->_inboxTab;
     [owner->_inbox openSession:n.userInfo[@"sessionId"] animated:LBShouldAnimate(YES)];
   }];
@@ -702,6 +588,7 @@ static UINavigationController *navFor(UIViewController *vc) {
   if (_syncObserver) [center removeObserver:_syncObserver];
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+  [_launchTransition play];
   [LBDraftCloud.shared setForeground:YES];
   [_tabs updateMinimizePolicy];
   if (!LBWorkspaceUnlocked()) return;
@@ -710,7 +597,10 @@ static UINavigationController *navFor(UIViewController *vc) {
   [self startChatIfActive];
   [LBMemoOutboxManager.shared resumePendingIfNeeded];
 }
-- (void)sceneWillResignActive:(UIScene *)scene { [LBSync.shared stopForegroundPolling]; }
+- (void)sceneWillResignActive:(UIScene *)scene {
+  [_launchTransition finish];
+  [LBSync.shared stopForegroundPolling];
+}
 - (void)sceneDidEnterBackground:(UIScene *)scene {
   [LBDraftCloud.shared setForeground:NO];
   if (!LBWorkspaceUnlocked()) return;

@@ -255,6 +255,7 @@ extern NSString *const LBSiteDataDidChange;
 void LBStyleSwipeActions(UITableView *table);
 
 @interface LBDashboardViewController : UIViewController
+- (nullable UILabel *)launchTitleLabel;
 @end
 @interface LBPostsViewController : UIViewController
 @end

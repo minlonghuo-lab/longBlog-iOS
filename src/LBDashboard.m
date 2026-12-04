@@ -34,6 +34,7 @@
   NSInteger _enabledFriends;
   NSDate *_launchDate;
   BOOL _visible, _transitioning, _needsUpdate, _updateScheduled;
+  BOOL _initialRefreshStarted, _initialRefreshFinished;
   BOOL _refreshInFlight, _refreshNeedsEnding, _refreshSettling;
   CFTimeInterval _settleNotBefore;
   CGPoint _settleOffset;
@@ -122,7 +123,6 @@
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:) name:UIApplicationWillResignActiveNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignedActive:) name:UISceneWillDeactivateNotification object:nil];
   [self requestUpdate];
-  if (LBGitHub.shared.configured) [LBSiteData.shared refreshAll:nil];
 }
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
@@ -182,14 +182,28 @@
     }];
   }
   if (LBGitHub.shared.configured) {
-    if (!LBSiteData.shared.publicArticleStats) [LBSiteData.shared refreshPublicArticles:nil];
-    [LBSiteData.shared refreshDeployOnActivation];
+    if (!_initialRefreshStarted) {
+      [self startInitialRefresh];
+    } else if (_initialRefreshFinished) {
+      if (!LBSiteData.shared.publicArticleStats) [LBSiteData.shared refreshPublicArticles:nil];
+      [LBSiteData.shared refreshDeployOnActivation];
+    }
   }
   [self requestUpdate];
 }
 - (void)resignedActive:(NSNotification *)note {
   if ([note.object isKindOfClass:UIScene.class] && note.object != self.viewIfLoaded.window.windowScene) return;
   [self suspendUpdates];
+}
+- (void)startInitialRefresh {
+  _initialRefreshStarted = YES;
+  __weak typeof(self) weakSelf = self;
+  [LBSiteData.shared refreshAll:^{
+    typeof(self) self = weakSelf;
+    if (!self) return;
+    self->_initialRefreshFinished = YES;
+    [self requestUpdate];
+  }];
 }
 - (void)dealloc {
   [_tick invalidate];
@@ -269,6 +283,11 @@
   if (_scroll.refreshControl.refreshing) return;
   _needsUpdate = NO;
   [UIView performWithoutAnimation:^{ [self updateValues]; }];
+}
+
+- (UILabel *)launchTitleLabel {
+  [self loadViewIfNeeded];
+  return _heroCard.hidden ? nil : _name;
 }
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
   (void)scrollView;
@@ -592,16 +611,16 @@
   NSString *launch = _env[@"PUBLIC_SITE_LAUNCH_DATE"];
   _launchDate = launch.length ? [[NSISO8601DateFormatter new] dateFromString:launch] : nil;
 }
-- (void)updateValues {
-  LBSiteData *d = LBSiteData.shared;
-  [self updateEnvCache:d];
-  NSString *host = [NSURL URLWithString:LBStore.siteURL].host ?: @"huowenlong.com";
+- (UIColor *)updateHeroFromSiteData:(LBSiteData *)data host:(NSString *)host {
+  [self updateEnvCache:data];
   NSString *days = _launchDate ? [NSString stringWithFormat:@"已运行 %ld 天", (long)([NSDate.date timeIntervalSinceDate:_launchDate] / 86400)] : @"";
   [self setText:[NSString stringWithFormat:@"~/%@ $ status", host] label:_prompt];
   [self setText:_env[@"PUBLIC_SITE_TITLE"] ?: @"longBlog" label:_name];
   [self setText:days.length ? [NSString stringWithFormat:@"%@ · %@", host, days] : host label:_subtitle];
   UIColor *deployColor = LBTheme.muted;
-  NSString *deploy = [d deployState:&deployColor pending:NULL];
+  BOOL checkingDeploy = _initialRefreshStarted && !_initialRefreshFinished && !data.head && !data.build &&
+      !data.errors[@"head"] && !data.errors[@"build"];
+  NSString *deploy = checkingDeploy ? @"正在检查部署" : [data deployState:&deployColor pending:NULL];
   [self setText:[NSString stringWithFormat:@"  ● %@  ", deploy] label:_deployChip];
   if (![_deployChip.textColor isEqual:deployColor]) {
     _deployChip.textColor = deployColor;
@@ -609,6 +628,12 @@
     _deployChip.layer.borderColor = [deployColor colorWithAlphaComponent:0.35].CGColor;
     [self updateDeployPulse:deployColor];
   }
+  return deployColor;
+}
+- (void)updateValues {
+  LBSiteData *d = LBSiteData.shared;
+  NSString *host = [NSURL URLWithString:LBStore.siteURL].host ?: @"huowenlong.com";
+  UIColor *deployColor = [self updateHeroFromSiteData:d host:host];
   // Stats
   NSDictionary *publicArticles = d.publicArticleStats;
   NSArray *memos = d.memos;
@@ -622,7 +647,7 @@
   } else if (d.errors[@"publicArticles"]) postsDetail = d.errors[@"publicArticles"].localizedDescription;
   else if (LBGitHub.shared.configured) postsDetail = @"加载中";
   NSString *memosValue = memos ? [NSString stringWithFormat:@"%lu", (unsigned long)memos.count] : @"…";
-  NSString *memosDetail = d.errors[@"memos"] ? d.errors[@"memos"].localizedDescription : @"公开说说";
+  NSString *memosDetail = d.errors[@"memos"] ? d.errors[@"memos"].localizedDescription : (memos ? @"公开说说" : @"加载中");
   if (memos.count) {
     long long ts = 0;
     for (NSDictionary *memo in memos) ts = MAX(ts, [memo[@"displayTs"] longLongValue] ?: [memo[@"createdTs"] longLongValue]);
@@ -632,8 +657,15 @@
   [self updateStat:1 value:memosValue detail:memosDetail];
   NSInteger unread = [LBSync.shared unreadCount];
   NSUInteger live = LBSync.shared.sessions.count;
-  [self updateStat:2 value:LBAPI.shared.configured ? [NSString stringWithFormat:@"%lu", (unsigned long)live] : @"—"
-             detail:!LBAPI.shared.configured ? @"未连接" : unread ? [NSString stringWithFormat:@"%ld 个未读", (long)unread] : @"进行中的会话"];
+  BOOL inboxConfigured = LBAPI.shared.configured;
+  BOOL hasInboxCount = LBSync.shared.lastSync || live;
+  NSString *inboxDetail = @"未连接";
+  if (inboxConfigured) {
+    inboxDetail = LBSync.shared.lastError.localizedDescription ?: (hasInboxCount ? @"进行中的会话" : @"加载中");
+    if (unread) inboxDetail = [NSString stringWithFormat:@"%ld 个未读", (long)unread];
+  }
+  [self updateStat:2 value:inboxConfigured && hasInboxCount ? [NSString stringWithFormat:@"%lu", (unsigned long)live] : @"—"
+             detail:inboxDetail];
   UIColor *inboxColor = unread ? UIColor.systemRedColor : UIColor.systemIndigoColor;
   if (![_statIcons[2].tintColor isEqual:inboxColor]) {
     _statIcons[2].tintColor = inboxColor;
@@ -641,8 +673,10 @@
     effect.interactive = YES; effect.tintColor = [inboxColor colorWithAlphaComponent:0.10];
     _statCards[2].effect = effect;
   }
+  NSString *friendsDetail = d.errors[@"env"].localizedDescription ?: (LBGitHub.shared.configured ? @"加载中" : @"需登录站长账号");
+  if (_friendIndexes) friendsDetail = [NSString stringWithFormat:@"共 %lu 个，%ld 个展示", (unsigned long)_friendIndexes.count, (long)_enabledFriends];
   [self updateStat:3 value:_friendIndexes ? [NSString stringWithFormat:@"%ld", (long)_enabledFriends] : @"—"
-             detail:_friendIndexes ? [NSString stringWithFormat:@"共 %lu 个，%ld 个展示", (unsigned long)_friendIndexes.count, (long)_enabledFriends] : @"需登录站长账号"];
+             detail:friendsDetail];
 
   // Optional deployment rows remain installed, even while hidden.
   _commitRow.hidden = !d.head;

@@ -7,7 +7,6 @@ static const LBMotionValues LBMotionDefaults[LBMotionKindCount] = {
   [LBMotionDisclosure] = { .28, 6, .040, 0 },
   [LBMotionSheet] = { .36, 8, .025, 0 },
   [LBMotionPreview] = { .52, .78, .060, .78 },
-  [LBMotionTab] = { .24, 8, 0, 0 },
   [LBMotionNavigation] = { .58, 8, .026, .90 },
   [LBMotionToolbar] = { .26, 10, .030, 0 },
 };
