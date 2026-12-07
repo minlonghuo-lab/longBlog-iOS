@@ -18,6 +18,7 @@ typedef NS_ENUM(NSInteger, LBSettingsPage) {
   LBSettingsPageMonitoring,
   LBSettingsPageGateway,
   LBSettingsPageConnections,
+  LBSettingsPageLJH,
   LBSettingsPageAbout,
 };
 
@@ -280,6 +281,13 @@ static NSString *LBSettingsTrim(NSString *text) {
   _content = LBSettingsContent(self);
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:)
       name:LBAuthSessionDidChangeNotification object:LBAuthSession.shared];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fontModeDidChange:)
+      name:LBFontModeDidChange object:nil];
+}
+
+- (void)fontModeDidChange:(NSNotification *)notification {
+  (void)notification;
+  [self refreshStatus];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -408,6 +416,11 @@ static NSString *LBSettingsTrim(NSString *text) {
     LBSettingsRow(@"管理网关", nil, @"network", LBTheme.accent, YES,
       ^{ [weakSelf openPage:LBSettingsPageGateway]; }),
   ])];
+  [_content addArrangedSubview:LBSettingsGroup(@"LJH专属", @[
+    LBSettingsRow(@"LJH专属", LBTheme.usesSystemFont ? @"系统默认字体已开启" : @"默认手稿字体",
+      @"heart.fill", LBTheme.accent, YES,
+      ^{ [weakSelf openPage:LBSettingsPageLJH]; }),
+  ])];
   [_content addArrangedSubview:about];
   UIButton *signOut = LBSettingsRow(@"退出本机", nil, @"rectangle.portrait.and.arrow.right",
       UIColor.systemRedColor, NO, ^{ [weakSelf signOutPressed]; });
@@ -484,6 +497,8 @@ static NSString *LBSettingsTrim(NSString *text) {
   LBTransferProgressView *_cloudProgress;
   UIButton *_cloudFolderButton;
   UISwitch *_cloudSwitch;
+  UISwitch *_ljhFontSwitch;
+  UILabel *_ljhFontStateLabel;
   NSUInteger _requestGeneration;
   BOOL _dirty, _testing, _popGestureWasEnabled, _openedAsOwner, _changingGateway;
 }
@@ -606,6 +621,10 @@ static NSString *LBSettingsTrim(NSString *text) {
       [_content addArrangedSubview:_action];
       break;
     }
+    case LBSettingsPageLJH: {
+      [self buildLJHPage];
+      break;
+    }
   }
   [_content addArrangedSubview:_feedback];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:)
@@ -724,6 +743,56 @@ static NSString *LBSettingsTrim(NSString *text) {
   UIButtonConfiguration *config = _action.configuration;
   config.showsActivityIndicator = cloud.syncing;
   _action.configuration = config;
+}
+
+- (void)buildLJHPage {
+  self.title = @"LJH专属";
+
+  UIImageView *badge = LBSettingsSymbol(@"heart.fill", LBTheme.accent, 54, 24);
+  UILabel *heroTitle = LBSettingsLabel(@"LJH 专属空间", [LBTheme rounded:22 weight:UIFontWeightBold], LBTheme.ink);
+  UILabel *heroSubtitle = LBSettingsLabel(@"为最特别的人准备的专属定制设置。", [LBTheme rounded:14 weight:UIFontWeightRegular], LBTheme.muted);
+  heroTitle.textAlignment = NSTextAlignmentCenter;
+  heroSubtitle.textAlignment = NSTextAlignmentCenter;
+  UIStackView *heroStack = LBSettingsStack(@[ badge, heroTitle, heroSubtitle ], 8);
+  heroStack.alignment = UIStackViewAlignmentCenter;
+  [_content addArrangedSubview:LBSettingsPanel(heroStack, 20, YES)];
+
+  UILabel *titleLabel = LBSettingsLabel(@"使用系统默认字体", [LBTheme rounded:16 weight:UIFontWeightSemibold], LBTheme.ink);
+  _ljhFontStateLabel = LBSettingsLabel(LBTheme.usesSystemFont ? @"当前：系统默认字体" : @"当前：手稿字体",
+      [LBTheme rounded:12 weight:UIFontWeightMedium], LBTheme.accent);
+  UIStackView *titleStack = LBSettingsStack(@[ titleLabel, _ljhFontStateLabel ], 3);
+
+  _ljhFontSwitch = [UISwitch new];
+  _ljhFontSwitch.onTintColor = LBTheme.accent;
+  _ljhFontSwitch.on = LBTheme.usesSystemFont;
+  _ljhFontSwitch.accessibilityLabel = @"使用系统默认字体";
+  [_ljhFontSwitch addTarget:self action:@selector(ljhSystemFontToggled:) forControlEvents:UIControlEventValueChanged];
+  [_ljhFontSwitch setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+  UIStackView *toggleRow = [[UIStackView alloc] initWithArrangedSubviews:@[ titleStack, _ljhFontSwitch ]];
+  toggleRow.alignment = UIStackViewAlignmentCenter;
+  toggleRow.spacing = 14;
+
+  UILabel *desc = LBSettingsLabel(@"开启后，应用内所有界面、文章正文与说说排版均切换为清爽的系统默认字体；退出并重新进入应用后依然保持。",
+      [LBTheme rounded:13 weight:UIFontWeightRegular], LBTheme.muted);
+  desc.lineBreakMode = NSLineBreakByWordWrapping;
+
+  [_content addArrangedSubview:LBSettingsPanel(LBSettingsStack(@[ toggleRow, desc ], 10), 16, NO)];
+
+  UILabel *previewHeading = LBSettingsLabel(@"字体实时预览", [LBTheme rounded:13 weight:UIFontWeightSemibold], LBTheme.muted);
+  UILabel *previewBody = LBSettingsLabel(@"你好，愿每一次打开这里的阅读都舒心顺眼。",
+      [LBTheme wenkai:16 weight:UIFontWeightRegular], LBTheme.ink);
+  [_content addArrangedSubview:LBSettingsPanel(LBSettingsStack(@[ previewHeading, previewBody ], 8), 16, NO)];
+}
+
+- (void)ljhSystemFontToggled:(UISwitch *)sender {
+  if (!LBSettingsOwnerActive()) return;
+  if (LBShouldAnimate(YES)) {
+    UISelectionFeedbackGenerator *feedback = [UISelectionFeedbackGenerator new];
+    [feedback selectionChanged];
+  }
+  [LBTheme setUsesSystemFont:sender.isOn];
+  _ljhFontStateLabel.text = sender.isOn ? @"当前：系统默认字体" : @"当前：手稿字体";
 }
 
 - (void)viewWillDisappear:(BOOL)animated {

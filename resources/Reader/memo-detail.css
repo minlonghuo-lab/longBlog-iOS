@@ -3,6 +3,8 @@
 @media(prefers-color-scheme:dark){:root{--paper:#1e1c19;--ink:#efe8dc;--muted:#b6ab9c;--accent:#d5a182;--line:#494238;--code:#2b2823;--surface:#28241f}}
 html,body{background:transparent!important;min-width:0;width:100%;max-width:100%;overflow-x:hidden;overflow-y:hidden;font-family:"LXGW WenKai Screen","LXGW WenKai","Kaiti SC","STKaiti",sans-serif}
 #content,#content h1,#content h2,#content h3,#content h4,#content h5,#content h6,#content p,#content li,#content blockquote,#content pre,#content code,button{font-family:"LXGW WenKai Screen","LXGW WenKai","Kaiti SC","STKaiti",sans-serif}
+html[data-font='system'],html[data-font='system'] body,html[data-font='system'] #content,html[data-font='system'] #content h1,html[data-font='system'] #content h2,html[data-font='system'] #content h3,html[data-font='system'] #content h4,html[data-font='system'] #content h5,html[data-font='system'] #content h6,html[data-font='system'] #content p,html[data-font='system'] #content li,html[data-font='system'] #content blockquote,html[data-font='system'] button{font-family:-apple-system,system-ui,'PingFang SC',sans-serif}
+html[data-font='system'] #content pre,html[data-font='system'] #content code{font-family:ui-monospace,'SFMono-Regular',-apple-system,'PingFang SC',monospace}
 #reader{width:100%;max-width:none;min-width:0;padding:0!important;margin:0;display:flow-root}
 #title,#meta,#status:empty{display:none}
 #content{min-width:0;max-width:100%;overflow-wrap:anywhere;display:flow-root}

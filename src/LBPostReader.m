@@ -668,6 +668,7 @@ static NSDictionary *LBReaderBuildPayload(NSDictionary *post, NSURL *site, LBRea
     @"previewRatio":@(editorPreview ? MIN(1.0, MAX(0.0, [post[@"previewRatio"] doubleValue])) : 0.0),
     @"resourceBase":resources ? [NSString stringWithFormat:@"lbreader-resource://%@/", resources.host] : @"",
     @"memoSiteStyle":@(memoPreview),
+    @"systemFont":@(LBTheme.usesSystemFont),
     @"allowDataImages":@(allowDataImages),
     @"markdown":LBReaderString(post[@"markdown"]), @"isMemo":@(memoPreview)};
 }
@@ -1068,10 +1069,12 @@ NSString *const LBArticleNavigationActionsIdentifier = @"longBlog.article.action
 + (void)prewarmReader {
   static dispatch_once_t appearOnce;
   dispatch_once(&appearOnce, ^{
-    [NSNotificationCenter.defaultCenter addObserverForName:LBAppearanceDidChange object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-      (void)n;
-      [self invalidatePrewarmedCache];
-    }];
+    for (NSString *noteName in @[ LBAppearanceDidChange, LBFontModeDidChange ]) {
+      [NSNotificationCenter.defaultCenter addObserverForName:noteName object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        (void)n;
+        [self invalidatePrewarmedCache];
+      }];
+    }
   });
   LBReplenishWarmStandby();
 }
@@ -1200,6 +1203,7 @@ NSString *const LBArticleNavigationActionsIdentifier = @"longBlog.article.action
     [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ] withAction:@selector(applySurfaceVeilColor)];
   }
   if ([self memoPreview]) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(memosConnectionChanged:) name:LBMemosDidChange object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fontModeDidChange:) name:LBFontModeDidChange object:nil];
   // Article title belongs to the site-styled document header, never duplicated in chrome.
   self.navigationItem.title = [self memoPreview] ? ([self hasPublishedDate] ? @"说说预览" : @"草稿预览") : @"";
   self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
@@ -1480,6 +1484,14 @@ NSString *const LBArticleNavigationActionsIdentifier = @"longBlog.article.action
   [_web loadHTMLString:@"<html><body></body></html>" baseURL:nil];
   [_web removeFromSuperview]; _web = nil;
   [self showFailure:@"Memos账户已变更，已清除此私密预览。请返回说说列表。"];
+}
+- (void)fontModeDidChange:(NSNotification *)note {
+  (void)note;
+  if (!_web || !_world || !_ready) return;
+  NSString *js = LBTheme.usesSystemFont
+      ? @"document.documentElement.dataset.font='system';"
+      : @"delete document.documentElement.dataset.font;";
+  [_web evaluateJavaScript:js inFrame:nil inContentWorld:_world completionHandler:nil];
 }
 - (NSString *)currentMetaText {
   NSString *created = LBReaderDateText(_post[@"createdAt"], _post[@"createdAtString"]);

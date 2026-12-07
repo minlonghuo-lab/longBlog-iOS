@@ -252,6 +252,8 @@ function render(data, doc, send) {
   doc.documentElement.classList.toggle('lb-article-reader',article);
   doc.getElementById('reader')?.classList.toggle('site-reader',article);
   content.classList.toggle('site-content',article);
+  if (data.systemFont === true) doc.documentElement.dataset.font = 'system';
+  else delete doc.documentElement.dataset.font;
   if (article && root.matchMedia) {
     const media = root.matchMedia('(prefers-color-scheme: dark)');
     const syncTheme = () => { if (doc.documentElement.classList.contains('lb-article-reader')) doc.documentElement.dataset.theme = media.matches ? 'dark' : 'light'; };
