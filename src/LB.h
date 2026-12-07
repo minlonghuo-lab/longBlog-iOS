@@ -9,6 +9,7 @@ extern NSString *const LBRefreshTaskID;
 extern NSString *const LBSyncDidChange;        // posted on main queue after every sync
 extern NSString *const LBOpenSessionRequest;   // userInfo[@"sessionId"]
 extern NSString *const LBAppearanceDidChange;  // posted on main queue when light/dark/system mode changes
+extern NSString *const LBFontModeDidChange;    // posted on main queue when LJH system-font mode changes
 
 typedef NS_ENUM(NSInteger, LBAppearanceMode) {
   LBAppearanceSystem = 0,
@@ -29,6 +30,8 @@ typedef NS_ENUM(NSInteger, LBAppearanceMode) {
 + (UIFont *)wenkai:(CGFloat)size weight:(UIFontWeight)w;
 + (UIFont *)textStyle:(UIFontTextStyle)style;
 + (void)registerAppFonts;
++ (BOOL)usesSystemFont;
++ (void)setUsesSystemFont:(BOOL)usesSystemFont;
 + (LBAppearanceMode)appearanceMode;
 + (void)setAppearanceMode:(LBAppearanceMode)mode;
 + (UIUserInterfaceStyle)resolvedInterfaceStyle;

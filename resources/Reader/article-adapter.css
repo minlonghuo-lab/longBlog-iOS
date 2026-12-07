@@ -2,6 +2,7 @@
    Do not add approximate replacements for the website's typography here. */
 @font-face{font-family:boxicons;src:url('vendor/site-fonts/boxicons-subset.woff') format('woff');font-display:block}
 html.lb-article-reader{font-size:16px;--paper:var(--surface);--ink:var(--foreground);--line:var(--border);--code:var(--muted);--article-radius:.65rem;--font-serif:"LXGW WenKai Screen","LXGW WenKai","Kaiti SC","STKaiti",sans-serif;--font-sans:"LXGW WenKai Screen","LXGW WenKai","Kaiti SC","STKaiti",sans-serif;--font-mono:"LXGW WenKai Screen","LXGW WenKai",ui-monospace,monospace;scroll-behavior:auto;overflow-anchor:none}
+html.lb-article-reader[data-font='system']{--font-sans:-apple-system,system-ui,'PingFang SC',sans-serif;--font-serif:var(--font-sans);--font-mono:ui-monospace,'SFMono-Regular',-apple-system,'PingFang SC',monospace}
 html.lb-article-reader,html.lb-article-reader body{background:transparent;color:var(--foreground)}
 html.lb-article-reader,html.lb-article-reader body{margin:0;max-width:100%;-webkit-text-size-adjust:100%;color-scheme:light}
 html.lb-article-reader[data-theme='dark']{color-scheme:dark}

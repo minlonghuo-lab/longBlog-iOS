@@ -7,7 +7,9 @@
 #import <CoreText/CoreText.h>
 
 NSString *const LBAppearanceDidChange = @"LBAppearanceDidChange";
+NSString *const LBFontModeDidChange = @"LBFontModeDidChange";
 static NSString *const LBAppearanceModeKey = @"lb_appearance_mode";
+static NSString *const LBLJHSystemFontKey = @"lb_ljh_system_font";
 
 @interface LBGlassCardView : UIVisualEffectView
 @end
@@ -45,6 +47,119 @@ static UIColor *dyn(UInt32 light, UInt32 dark) {
 + (UIColor *)surface { return dyn(0xfcfaf6, 0x2b2823); }
 + (UIColor *)ink { return dyn(0x302b25, 0xefe8dc); }
 + (UIColor *)muted { return dyn(0x80766a, 0xa69c8e); }
+static UIFontWeight LBResolvedFontWeight(UIFont *font) {
+  NSDictionary *traits = font.fontDescriptor.fontAttributes[UIFontDescriptorTraitsAttribute];
+  NSNumber *weightValue = [traits isKindOfClass:NSDictionary.class] ? traits[UIFontWeightTrait] : nil;
+  if (weightValue) return (UIFontWeight)weightValue.doubleValue;
+  NSString *name = font.fontName ?: @"";
+  if ([name localizedCaseInsensitiveContainsString:@"Bold"]) return UIFontWeightBold;
+  if ([name localizedCaseInsensitiveContainsString:@"Semibold"]) return UIFontWeightSemibold;
+  if ([name localizedCaseInsensitiveContainsString:@"Medium"]) return UIFontWeightMedium;
+  return UIFontWeightRegular;
+}
+
+static UIFont *LBRemappedFont(UIFont *font) {
+  if (!font) return nil;
+  CGFloat size = font.pointSize > 0 ? font.pointSize : 16.0;
+  return [LBTheme wenkai:size weight:LBResolvedFontWeight(font)];
+}
+
+static NSAttributedString *LBRemappedAttributedText(NSAttributedString *attributed) {
+  if (!attributed.length) return attributed;
+  NSMutableAttributedString *copy = [attributed mutableCopy];
+  __block BOOL mutated = NO;
+  [attributed enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0, attributed.length) options:0
+                      usingBlock:^(id value, NSRange range, BOOL *stop) {
+    (void)stop;
+    if (![value isKindOfClass:UIFont.class]) return;
+    UIFont *mapped = LBRemappedFont((UIFont *)value);
+    if (mapped && ![mapped isEqual:value]) {
+      [copy addAttribute:NSFontAttributeName value:mapped range:range];
+      mutated = YES;
+    }
+  }];
+  return mutated ? copy : attributed;
+}
+
+static void LBRefreshFontsInViewTree(UIView *view) {
+  if (!view) return;
+  if ([view isKindOfClass:UINavigationBar.class]) {
+    UINavigationBar *bar = (UINavigationBar *)view;
+    for (NSString *key in @[ @"standardAppearance", @"compactAppearance" ]) {
+      UINavigationBarAppearance *existing = [bar valueForKey:key];
+      if (!existing) continue;
+      UINavigationBarAppearance *updated = [existing copy];
+      updated.titleTextAttributes = @{
+        NSFontAttributeName: [LBTheme wenkai:17 weight:UIFontWeightSemibold],
+        NSForegroundColorAttributeName: LBTheme.ink
+      };
+      updated.largeTitleTextAttributes = @{
+        NSFontAttributeName: [LBTheme wenkai:28 weight:UIFontWeightBold],
+        NSForegroundColorAttributeName: LBTheme.ink
+      };
+      updated.buttonAppearance.normal.titleTextAttributes = @{
+        NSFontAttributeName: [LBTheme wenkai:16 weight:UIFontWeightRegular]
+      };
+      updated.prominentButtonAppearance.normal.titleTextAttributes = @{
+        NSFontAttributeName: [LBTheme wenkai:16 weight:UIFontWeightSemibold]
+      };
+      [bar setValue:updated forKey:key];
+    }
+    [bar setNeedsLayout];
+  } else if ([view isKindOfClass:UITabBar.class]) {
+    UITabBar *tabBar = (UITabBar *)view;
+    NSDictionary *tabNormal = @{
+      NSFontAttributeName: [LBTheme wenkai:10 weight:UIFontWeightMedium],
+      NSForegroundColorAttributeName: LBTheme.ink
+    };
+    NSDictionary *tabSelected = @{
+      NSFontAttributeName: [LBTheme wenkai:10 weight:UIFontWeightSemibold],
+      NSForegroundColorAttributeName: LBTheme.accent
+    };
+    for (NSString *key in @[ @"standardAppearance", @"scrollEdgeAppearance" ]) {
+      UITabBarAppearance *existing = [tabBar valueForKey:key];
+      if (!existing) continue;
+      UITabBarAppearance *updated = [existing copy];
+      for (UITabBarItemAppearance *layout in @[ updated.stackedLayoutAppearance, updated.inlineLayoutAppearance, updated.compactInlineLayoutAppearance ]) {
+        layout.normal.titleTextAttributes = tabNormal;
+        layout.selected.titleTextAttributes = tabSelected;
+      }
+      [tabBar setValue:updated forKey:key];
+    }
+    [tabBar setNeedsLayout];
+  } else if ([view isKindOfClass:UISegmentedControl.class]) {
+    UISegmentedControl *seg = (UISegmentedControl *)view;
+    [seg setTitleTextAttributes:@{ NSFontAttributeName: [LBTheme wenkai:13 weight:UIFontWeightMedium] } forState:UIControlStateNormal];
+    [seg setNeedsLayout];
+  } else if ([view isKindOfClass:UILabel.class]) {
+    UILabel *label = (UILabel *)view;
+    if (label.attributedText.length) {
+      label.attributedText = LBRemappedAttributedText(label.attributedText);
+    }
+    if (label.font) {
+      label.font = LBRemappedFont(label.font);
+    }
+    [label invalidateIntrinsicContentSize];
+  } else if ([view isKindOfClass:UITextField.class]) {
+    UITextField *field = (UITextField *)view;
+    if (field.font) field.font = LBRemappedFont(field.font);
+  } else if ([view isKindOfClass:UITextView.class]) {
+    UITextView *tv = (UITextView *)view;
+    if (!tv.editable && tv.attributedText.length) {
+      tv.attributedText = LBRemappedAttributedText(tv.attributedText);
+    } else if (tv.font) {
+      tv.font = LBRemappedFont(tv.font);
+    }
+  }
+  if ([view isKindOfClass:UITableView.class]) {
+    UITableView *table = (UITableView *)view;
+    [UIView performWithoutAnimation:^{ [table reloadData]; }];
+  }
+  for (UIView *subview in view.subviews) {
+    LBRefreshFontsInViewTree(subview);
+  }
+}
+
 + (void)ensureFontsRegistered {
   static dispatch_once_t fontOnce;
   dispatch_once(&fontOnce, ^{
@@ -57,25 +172,45 @@ static UIColor *dyn(UInt32 light, UInt32 dark) {
     }
   });
 }
++ (void)applyGlobalFontAppearance {
+  UIFont *navTitle = [self wenkai:17 weight:UIFontWeightSemibold];
+  UIFont *barBtn = [self wenkai:16 weight:UIFontWeightRegular];
+  UIFont *tabItem = [self wenkai:10 weight:UIFontWeightMedium];
+  UIFont *searchFont = [self wenkai:15 weight:UIFontWeightRegular];
+  UINavigationBar.appearance.titleTextAttributes = @{ NSFontAttributeName: navTitle, NSForegroundColorAttributeName: self.ink };
+  [UIBarButtonItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: barBtn } forState:UIControlStateNormal];
+  [UIBarButtonItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: barBtn } forState:UIControlStateHighlighted];
+  [UITabBarItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: tabItem } forState:UIControlStateNormal];
+  [UITabBarItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: [self wenkai:10 weight:UIFontWeightSemibold] } forState:UIControlStateSelected];
+  [UISegmentedControl.appearance setTitleTextAttributes:@{ NSFontAttributeName: [self wenkai:13 weight:UIFontWeightMedium] } forState:UIControlStateNormal];
+  UITextField *searchField = [UITextField appearanceWhenContainedInInstancesOfClasses:@[ UISearchBar.class ]];
+  searchField.font = searchFont;
+}
 + (void)registerAppFonts {
   [self ensureFontsRegistered];
-  static dispatch_once_t appearanceOnce;
-  dispatch_once(&appearanceOnce, ^{
-    UIFont *navTitle = [self wenkai:17 weight:UIFontWeightSemibold];
-    UIFont *barBtn = [self wenkai:16 weight:UIFontWeightRegular];
-    UIFont *tabItem = [self wenkai:10 weight:UIFontWeightMedium];
-    UIFont *searchFont = [self wenkai:15 weight:UIFontWeightRegular];
-    UINavigationBar.appearance.titleTextAttributes = @{ NSFontAttributeName: navTitle, NSForegroundColorAttributeName: self.ink };
-    [UIBarButtonItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: barBtn } forState:UIControlStateNormal];
-    [UIBarButtonItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: barBtn } forState:UIControlStateHighlighted];
-    [UITabBarItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: tabItem } forState:UIControlStateNormal];
-    [UITabBarItem.appearance setTitleTextAttributes:@{ NSFontAttributeName: [self wenkai:10 weight:UIFontWeightSemibold] } forState:UIControlStateSelected];
-    [UISegmentedControl.appearance setTitleTextAttributes:@{ NSFontAttributeName: [self wenkai:13 weight:UIFontWeightMedium] } forState:UIControlStateNormal];
-    UITextField *searchField = [UITextField appearanceWhenContainedInInstancesOfClasses:@[ UISearchBar.class ]];
-    searchField.font = searchFont;
-  });
+  [self applyGlobalFontAppearance];
+}
++ (BOOL)usesSystemFont {
+  return [NSUserDefaults.standardUserDefaults boolForKey:LBLJHSystemFontKey];
+}
++ (void)setUsesSystemFont:(BOOL)usesSystemFont {
+  if ([self usesSystemFont] == usesSystemFont) return;
+  [NSUserDefaults.standardUserDefaults setBool:usesSystemFont forKey:LBLJHSystemFontKey];
+  [NSUserDefaults.standardUserDefaults synchronize];
+  [self applyGlobalFontAppearance];
+  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+    if (![scene isKindOfClass:UIWindowScene.class]) continue;
+    for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+      LBRefreshFontsInViewTree(window);
+      [window setNeedsLayout];
+    }
+  }
+  [NSNotificationCenter.defaultCenter postNotificationName:LBFontModeDidChange object:nil];
 }
 + (UIFont *)wenkai:(CGFloat)s weight:(UIFontWeight)w {
+  if ([self usesSystemFont]) {
+    return [UIFont systemFontOfSize:s weight:w];
+  }
   [self ensureFontsRegistered];
   NSString *name = (w >= UIFontWeightMedium) ? @"LXGWWenKaiLite-Medium" : @"LXGWWenKaiLite-Regular";
   UIFont *f = [UIFont fontWithName:name size:s];
@@ -83,6 +218,9 @@ static UIColor *dyn(UInt32 light, UInt32 dark) {
   return f ?: [UIFont systemFontOfSize:s weight:w];
 }
 + (UIFont *)textStyle:(UIFontTextStyle)style {
+  if ([self usesSystemFont]) {
+    return [UIFont preferredFontForTextStyle:style];
+  }
   UIFontDescriptor *desc = [UIFontDescriptor preferredFontDescriptorWithTextStyle:style];
   CGFloat size = desc.pointSize > 0 ? desc.pointSize : 17.0;
   BOOL boldish = [style isEqualToString:UIFontTextStyleHeadline] ||

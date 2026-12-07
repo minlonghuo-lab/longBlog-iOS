@@ -271,16 +271,18 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
 + (void)prewarmMemoEngine {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    [NSNotificationCenter.defaultCenter addObserverForName:LBAppearanceDidChange object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-      (void)n;
-      if (LBMemoSharedWarmWeb) {
-        LBMemoSharedWarmWeb.bridge.target = nil;
-        [LBMemoSharedWarmWeb.webView stopLoading];
-        [LBMemoSharedWarmWeb.webView.configuration.userContentController removeScriptMessageHandlerForName:@"memoDetail" contentWorld:LBMemoSharedWarmWeb.world];
-        LBMemoSharedWarmWeb = nil;
-        LBMemoScheduleWarmReplenish();
-      }
-    }];
+    for (NSString *noteName in @[ LBAppearanceDidChange, LBFontModeDidChange ]) {
+      [NSNotificationCenter.defaultCenter addObserverForName:noteName object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        (void)n;
+        if (LBMemoSharedWarmWeb) {
+          LBMemoSharedWarmWeb.bridge.target = nil;
+          [LBMemoSharedWarmWeb.webView stopLoading];
+          [LBMemoSharedWarmWeb.webView.configuration.userContentController removeScriptMessageHandlerForName:@"memoDetail" contentWorld:LBMemoSharedWarmWeb.world];
+          LBMemoSharedWarmWeb = nil;
+          LBMemoScheduleWarmReplenish();
+        }
+      }];
+    }
   });
   LBMemoReplenishWarmWeb();
 }
@@ -335,7 +337,12 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
     _attachments = [UIStackView new]; _attachments.axis = UILayoutConstraintAxisVertical; _attachments.spacing = 20;
     [_stack addArrangedSubview:_attachments];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cacheBecameAvailable:) name:LBMemosCacheDidChange object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(fontModeDidChange:) name:LBFontModeDidChange object:nil];
   } return self;
+}
+- (void)fontModeDidChange:(NSNotification *)note {
+  (void)note;
+  if (_ready && !_invalidated && _memo) [self renderMarkdown];
 }
 - (void)prepareWebView {
   if (_web || _preparing || _invalidated || ![self currentRevision:_revision]) return;
@@ -496,7 +503,7 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
   if (!_ready || ![self currentRevision:_revision]) return;
   // Dummy HTTPS base is only for URL parsing. CSP blocks ALL network loads;
   // attachment dictionaries, URLs and account credentials are never passed here.
-  NSDictionary *payload = @{ @"isMemo":@YES, @"markdown":_memo[@"content"] ?: @"", @"title":@"", @"meta":@"", @"site":@"https://memo.invalid/", @"posts":@[] };
+  NSDictionary *payload = @{ @"isMemo":@YES, @"systemFont":@(LBTheme.usesSystemFont), @"markdown":_memo[@"content"] ?: @"", @"title":@"", @"meta":@"", @"site":@"https://memo.invalid/", @"posts":@[] };
   NSUInteger revision = _revision; __weak typeof(self) weakSelf = self;
   [_web callAsyncJavaScript:@"return window.LBMemoDetail.render(payload, revision);" arguments:@{@"payload":payload, @"revision":@(revision)} inFrame:nil inContentWorld:_world completionHandler:^(id result, NSError *error) {
     (void)result; typeof(self) self = weakSelf; if (!self || ![self currentRevision:revision]) return;
