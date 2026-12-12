@@ -647,10 +647,19 @@ static UIView *LBChatTitleRow(UILabel *label) {
   for (LBMessage *message in list) {
     if (message.fromVisitor) maxVisitor = MAX(maxVisitor, message.sequence);
     LBMessage *old = known[message.mid];
-    if (!old) [_messages addObject:message];
+    if (!old) { [_messages addObject:message]; known[message.mid] = message; }
     else { old.sequence = message.sequence; old.createdAt = message.createdAt; old.pending = NO; old.failed = NO; }
   }
-  [_messages sortUsingComparator:^NSComparisonResult(LBMessage *a, LBMessage *b) {
+  // Normal deltas append in order. An acknowledged local echo or a
+  // pending reply can still require reordering, so check the merged list.
+  BOOL needsSort = NO;
+  NSInteger previous = 0;
+  for (LBMessage *message in _messages) {
+    NSInteger current = message.sequence ?: NSIntegerMax;
+    if (current < previous) { needsSort = YES; break; }
+    previous = current;
+  }
+  if (needsSort) [_messages sortUsingComparator:^NSComparisonResult(LBMessage *a, LBMessage *b) {
     NSInteger x = a.sequence ?: NSIntegerMax, y = b.sequence ?: NSIntegerMax;
     return x < y ? NSOrderedAscending : x > y ? NSOrderedDescending : NSOrderedSame;
   }];

@@ -232,9 +232,12 @@ static NSArray *LBInboxReadList(NSArray *rows) {
     NSString *key = LBInboxThreadKey(sessionID, archived);
     LBInboxMessageResult waiter = ^(NSArray<LBMessage *> *history, NSInteger latest, NSError *error) {
       if (error) { done(nil, cursor, error); return; }
-      NSMutableArray *delta = [NSMutableArray array];
-      for (LBMessage *message in history) if (message.sequence > cursor) [delta addObject:message];
-      done(delta.copy, latest, nil);
+      // Validated histories are ascending, including archives with gaps.
+      // An idle poll only needs to check the last item.
+      NSUInteger start = history.count;
+      while (start && history[start - 1].sequence > cursor) start--;
+      if (start == history.count) { done(@[], latest, nil); return; }
+      done([history subarrayWithRange:NSMakeRange(start, history.count - start)], latest, nil);
     };
     NSMutableArray *waiters = self->_requests[key];
     if (waiters) { [waiters addObject:[waiter copy]]; return; }
@@ -248,7 +251,7 @@ static NSArray *LBInboxReadList(NSArray *rows) {
       if (self->_revision != revision || self->_requests[key] != flight) return;
       NSArray *callbacks = flight.copy;
       [self->_requests removeObjectForKey:key];
-      NSArray<LBMessage *> *history = [cached ?: @[] arrayByAddingObjectsFromArray:delta ?: @[]];
+      NSArray<LBMessage *> *history = delta.count ? [(cached ?: @[]) arrayByAddingObjectsFromArray:delta] : (cached ?: @[]);
       NSArray<LBMessage *> *updated = self->_decoded[key];
       if (!error && updated.lastObject.sequence > latest) {
         history = updated;

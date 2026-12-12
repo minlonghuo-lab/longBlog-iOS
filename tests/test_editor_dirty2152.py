@@ -178,8 +178,16 @@ class DirtySourceContracts(unittest.TestCase):
         for expected in ('attachmentData[att.key] = att.data', 'mediaSnapshot = [attachmentData copy]',
                          'fileExistsAtPath:file', '[mediaSnapshot[key] writeToFile:file atomically:YES]'):
             self.assertIn(expected, write)
-        self.assertLess(write.index('dispatch_async(LBDraftQueue()'), write.index('writeToFile:file'))
-        self.assertLess(write.index('writeToFile:file'), write.index('dataWithJSONObject:snapshot'))
+        self.assertIn('payload[@"attachments"] = attachments', write)
+        queued = write.split('dispatch_async(LBDraftQueue()', 1)[1]
+        self.assertNotIn('_textView', queued)
+        self.assertNotIn('_localAttachments', queued)
+        self.assertLess(queued.index('containsString:LBEditorAssetReference'), queued.index('writeToFile:file'))
+        compare = method(POST, 'hasContentChanges')
+        self.assertLess(compare.index('_textView.textStorage.length != original.length'),
+                        compare.index('changed ||'))
+        self.assertLess(compare.index('changed ||'), compare.index('[self contentSnapshot]'))
+        self.assertLess(write.index('writeToFile:file'), write.index('dataWithJSONObject:payload'))
 
     def test_memo_compares_actual_content_and_all_unuploaded_rows(self):
         compare = method(MEMO, 'hasContentChanges')

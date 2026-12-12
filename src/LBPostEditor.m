@@ -661,7 +661,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
       [self updateSummaryToggle];
     }
   }
-  _placeholder.hidden = _textView.text.length > 0;
+  _placeholder.hidden = _textView.textStorage.length > 0;
   // Capture displayed content, including the manual-summary fallback, before
   // offering recovery. Caret, selection, keyboard and preview are not content.
   _contentBaseline = [self contentSnapshot];
@@ -683,7 +683,15 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 }
 
 - (BOOL)hasContentChanges {
-  _dirty = _contentBaseline && ![[self contentSnapshot] isEqual:_contentBaseline];
+  // A different UTF-16 length already proves a change. Only compare
+  // attachment bytes if all text (including same-length edits) still matches.
+  NSString *original = _contentBaseline[@"markdown"];
+  BOOL changed = _contentBaseline && (_textView.textStorage.length != original.length ||
+      _published != [_contentBaseline[@"publish"] boolValue] ||
+      ![(_titleField.text ?: @"") isEqual:_contentBaseline[@"title"]] ||
+      ![(_summaryView.text ?: @"") isEqual:_contentBaseline[@"summary"]] ||
+      ![(_textView.text ?: @"") isEqual:original]);
+  _dirty = changed || (_contentBaseline && ![[self contentSnapshot] isEqual:_contentBaseline]);
   return _dirty;
 }
 
@@ -804,24 +812,26 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   draft[@"summary"] = _summaryView.text ?: @"";
   draft[@"publish"] = @(_published);
   if (_noteId.length) draft[@"noteId"] = _noteId;
-  NSMutableArray *attachments = [NSMutableArray array];
-  NSMutableDictionary *attachmentData = [NSMutableDictionary dictionary];
-  for (LBLocalAttachment *att in _localAttachments.allValues) {
-    if (![_textView.text containsString:LBEditorAssetReference(_noteId, att.filename)]) continue;
-    if (att.data.length) attachmentData[att.key] = att.data;
-    [attachments addObject:@{@"key":att.key, @"filename":att.filename,
-      @"mime":att.mime, @"isImage":@(att.isImage)}];
-  }
-  draft[@"attachments"] = attachments;
   draft[@"savedAt"] = [NSDate.date description];
   draft[@"savedAtMs"] = @((long long)(NSDate.date.timeIntervalSince1970 * 1000));
 
-  // Snapshot on main (cheap), serialize + write off main: long articles no
-  // longer stall typing every half second.
+  // Attachment records are immutable after registration. Capture membership
+  // now so Undo/Redo cannot change a queued snapshot. Never read UIKit here.
+  NSArray<LBLocalAttachment *> *candidates = _localAttachments.allValues;
   NSString *path = [_draftPath copy];
   NSDictionary *snapshot = [draft copy];
-  NSDictionary *mediaSnapshot = [attachmentData copy];
   dispatch_async(LBDraftQueue(), ^{
+    NSMutableArray *attachments = [NSMutableArray array];
+    NSMutableDictionary *attachmentData = [NSMutableDictionary dictionary];
+    for (LBLocalAttachment *att in candidates) {
+      if (![snapshot[@"markdown"] containsString:LBEditorAssetReference(snapshot[@"noteId"], att.filename)]) continue;
+      if (att.data.length) attachmentData[att.key] = att.data;
+      [attachments addObject:@{@"key":att.key, @"filename":att.filename,
+        @"mime":att.mime, @"isImage":@(att.isImage)}];
+    }
+    NSMutableDictionary *payload = [snapshot mutableCopy];
+    payload[@"attachments"] = attachments;
+    NSDictionary *mediaSnapshot = [attachmentData copy];
     // Undo-to-clean removes recovery files; Redo must recreate the referenced
     // copies. Existing immutable keys are not rewritten on every keystroke.
     NSString *mediaDir = [path stringByDeletingPathExtension];
@@ -830,7 +840,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
       NSString *file = [mediaDir stringByAppendingPathComponent:key];
       if (![NSFileManager.defaultManager fileExistsAtPath:file]) [mediaSnapshot[key] writeToFile:file atomically:YES];
     }
-    NSData *data = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     [data writeToFile:path atomically:YES];
   });
 }
@@ -844,7 +854,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 }
 
 - (void)contentChanged {
-  _placeholder.hidden = _textView.text.length > 0;
+  _placeholder.hidden = _textView.textStorage.length > 0;
   [_draftTimer invalidate];
   _draftTimer = nil;
   if (![self hasContentChanges]) { [self clearUnchangedDraft]; return; }
