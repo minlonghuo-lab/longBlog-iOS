@@ -752,7 +752,23 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     // through its callback, avoiding a recursive block/self-release lifetime hazard.
     __weak LBMdStore *weakStore = self;
     __weak LBArticleTask *weakTask = task;
+    dispatch_block_t endTask = nil;
+    if ([operation isEqual:@"publish"]) {
+      __block UIBackgroundTaskIdentifier token = UIBackgroundTaskInvalid;
+      endTask = ^{
+        if (token == UIBackgroundTaskInvalid) return;
+        UIBackgroundTaskIdentifier current = token;
+        token = UIBackgroundTaskInvalid;
+        [UIApplication.sharedApplication endBackgroundTask:current];
+      };
+      token = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"更新文章" expirationHandler:endTask];
+      task.github.articleUploadProgress = ^(NSUInteger completed, NSUInteger total) {
+        if (completed < total) [weakTask reportPhase:@"上传文章与附件" completed:completed total:total];
+        else [weakTask reportPhase:@"提交云端更新" completed:0 total:0];
+      };
+    }
     task.done = ^(NSError *error) {
+      if (endTask) endTask();
       LBArticleTask *task = weakTask;
       LBMdStore *store = weakStore; NSArray *callbacks = [store.syncCallbacks copy];
       store.articleTask = nil; store.syncCallbacks = nil;
@@ -765,6 +781,7 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
     };
     NSString *phase = [operation isEqual:@"revert"] ? @"检查撤销基线" :
       ([operation hasSuffix:@"Sync"] || [operation isEqual:@"sync"] ? @"检查文章版本" : @"核对并提交文章");
+    if ([operation isEqual:@"publish"]) phase = @"核对文章版本";
     [task reportPhase:phase completed:0 total:0];
     [task start];
   });
@@ -1109,6 +1126,11 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
                   publish:(BOOL)publish
                      tags:(NSArray<NSString *> *)tags
                     error:(NSError **)outError {
+  LBArticleTask *active = self.articleTask;
+  if ([active.operation isEqual:@"publish"] && [active.note isEqual:noteId]) {
+    if (outError) *outError = MDError(409, @"这篇文章仍在同步，请完成后再保存。当前编辑已保留在恢复草稿中。");
+    return NO;
+  }
   if (self.revertInstalling) { if (outError) *outError = MDError(409, @"正在安装本地撤销，暂不能保存文章"); return NO; }
   if (!MDID(noteId)) {
     if (outError) *outError = [NSError errorWithDomain:@"LBMdStore" code:400 userInfo:@{NSLocalizedDescriptionKey:@"文章 ID 不能为空"}];
@@ -1360,6 +1382,11 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
 }
 
 - (BOOL)stageUnpublishArticle:(NSString *)noteId error:(NSError **)outError {
+  LBArticleTask *active = self.articleTask;
+  if ([active.operation isEqual:@"publish"] && [active.note isEqual:noteId]) {
+    if (outError) *outError = MDError(409, @"请等待这篇文章同步完成后再下架。");
+    return NO;
+  }
   if (self.revertInstalling) { if (outError) *outError = MDError(409, @"正在安装本地撤销，暂不能修改文章或目录"); return NO; }
   if (!MDID(noteId)) return NO;
   NSURL *dir = self.articlesFolderURL;
@@ -1532,7 +1559,7 @@ static BOOL MDRevertJournalClear(NSURL *root, NSError **error) {
   if ([self.lastProgressPhase isEqual:phase] && completed < total && now - self.lastProgressTime < .08) return;
   self.lastProgressTime = now;
   self.lastProgressPhase = phase;
-  NSDictionary *progress = @{@"phase":phase, @"completed":@(MIN(completed, total)), @"total":@(total), @"initial":@(self.checkpoint != nil && total > 0)};
+  NSDictionary *progress = @{@"publishing":@([self.operation isEqual:@"publish"]), @"phase":phase, @"completed":@(MIN(completed, total)), @"total":@(total), @"initial":@(self.checkpoint != nil && total > 0)};
   dispatch_block_t publish = ^{
     if (self.store.articleTask == self && self.initialIdentityEra == LBAuthSession.shared.identityEra) [self.store updateArticleOperationProgress:progress];
   };

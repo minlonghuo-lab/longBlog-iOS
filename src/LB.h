@@ -173,6 +173,8 @@ extern NSString *const LBSiteDataDidChange;
 /// Capture the bound repository and active session identity for an asynchronous operation.
 - (instancetype)initWithRepository:(NSString *)repository;
 @property (nonatomic, readonly) NSString *repository;
+/// On a transaction-scoped client, count only files verified against the gateway digest.
+@property (nonatomic, copy, nullable) void (^articleUploadProgress)(NSUInteger completed, NSUInteger total);
 - (void)getArticleDataAtPath:(NSString *)path head:(NSString *)head expectedSHA:(nullable NSString *)expectedSHA
                         done:(void (^)(NSData *_Nullable data, NSString *_Nullable sha, NSError *_Nullable e))done;
 /// Immutable main snapshot: head, treeSHA, files (path -> Git tree entry). Truncation is an error.
@@ -286,8 +288,8 @@ void LBPresentSettings(UIViewController *from);
 void LBPresentSettingsFromBarButton(UIViewController *from, UIBarButtonItem *_Nullable sourceItem);
 UIBarButtonItem *LBAccountBarButton(UIViewController *controller);
 
-NS_ASSUME_NONNULL_END
-
 BOOL LBNavigationDeletionActive(UIViewController *controller);
 dispatch_block_t LBBeginNavigationDeletion(UIViewController *controller, dispatch_block_t _Nullable refreshHeader);
 void LBSetNavigationActivitySymbol(UIImageView *icon, NSString *symbol, BOOL rotating, BOOL bounce);
+
+NS_ASSUME_NONNULL_END

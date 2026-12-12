@@ -457,6 +457,7 @@
 - (void)openVisibleConversation:(LBSession *)session {
   UINavigationController *navigation = self.navigationController;
   if (navigation.topViewController != self) return;
+  ++_openRevision; // A manual selection supersedes an outstanding notification refresh.
   LBChatViewController *chat = [[LBChatViewController alloc] initWithSession:session];
   NSString *sessionID = [session.sessionId copy];
   __weak typeof(self) weakSelf = self;
@@ -513,9 +514,15 @@
 
 - (void)openSession:(NSString *)sid animated:(BOOL)animated {
   NSUInteger request = ++_openRevision;
-  if (!self.viewIfLoaded.window) { _pendingOpen = [sid copy]; return; }
   UINavigationController *nav = self.navigationController;
-  if (self.presentedViewController) [self dismissViewControllerAnimated:NO completion:nil];
+  // Only a newly selected inbox can drain the queue in viewDidAppear.
+  // While a chat covers it, UIKit removes the inbox view from the window.
+  if (!nav || (nav.topViewController == self && !self.viewIfLoaded.window)) {
+    _pendingOpen = [sid copy];
+    return;
+  }
+  _pendingOpen = nil;
+  if (nav.presentedViewController) [nav dismissViewControllerAnimated:NO completion:nil];
   if ([nav.topViewController isKindOfClass:LBChatViewController.class]
       && [((LBChatViewController *)nav.topViewController).sessionId isEqualToString:sid]) return;
   LBSession *found = nil;
@@ -528,16 +535,21 @@
       if (!owner || request != owner->_openRevision || era != LBAPI.shared.connectionRevision ||
           !LBAPI.shared.configured || nav.viewControllers.firstObject != owner || !nav.viewIfLoaded.window) return;
       for (LBSession *s in LBSync.shared.sessions) if ([s.sessionId isEqualToString:sid]) {
-        [nav popToRootViewControllerAnimated:NO];
-        [nav pushViewController:[[LBChatViewController alloc] initWithSession:s] animated:animated];
+        [owner showNotificationSession:s animated:animated];
+        break;
       }
     }];
     return;
   }
-  [nav popToRootViewControllerAnimated:NO];
-  [nav pushViewController:[[LBChatViewController alloc] initWithSession:found] animated:animated];
+  [self showNotificationSession:found animated:animated];
+}
+- (void)showNotificationSession:(LBSession *)session animated:(BOOL)animated {
+  UINavigationController *nav = self.navigationController;
+  LBChatViewController *chat = [[LBChatViewController alloc] initWithSession:session];
+  [nav setViewControllers:@[self, chat] animated:animated && nav.viewIfLoaded.window != nil];
 }
 - (void)openArchive {
+  ++_openRevision;
   LBArchiveViewController *archive = [LBArchiveViewController new];
   LBEnableLeftSwipeForPush(archive, self, YES);
   [self.navigationController pushViewController:archive animated:LBShouldAnimate(YES)];

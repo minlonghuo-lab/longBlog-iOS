@@ -488,6 +488,8 @@ static NSString *GHSHA256Hex(NSData *data) {
 }
 - (void)uploadNextUnifiedItem {
   if (![self.github identityCurrent]) return [self finish:nil error:httpErr(-999, @"站长账号或仓库已变更，操作已停止")];
+  if (self.github.articleUploadProgress)
+    self.github.articleUploadProgress(self.uploadIndex, self.pendingUploadItems.count);
   if (self.uploadIndex < self.pendingUploadItems.count) {
     NSDictionary *item = dict(self.pendingUploadItems[self.uploadIndex++]);
     NSString *itemId = str(item[@"item_id"]);

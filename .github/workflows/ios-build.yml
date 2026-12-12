@@ -7,6 +7,7 @@ on:
       - 'project.yaml'
       - 'tools/build_xcode.py'
       - 'tools/ios_sdk.py'
+      - 'tools/create_simulator.sh'
       - 'tests/*.swift'
       - 'tests/SimulatorSmoke.m'
       - 'tests/run_simulator.sh'

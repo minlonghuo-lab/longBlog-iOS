@@ -2,6 +2,7 @@
 #import "LBMotion.h"
 #import "LBDraftCloud.h"
 #import "LBPostEditor.h"
+#import "LBAuth.h"
 #import "LBMdStore.h"
 #import "LBMarkdown.h"
 #import "LBLayout.h"
@@ -509,7 +510,7 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
   __weak typeof(self) weakSelf = self;
   UIAction *save = [UIAction actionWithTitle:saveTitle image:[UIImage systemImageNamed:@"square.and.arrow.down"] identifier:nil
       handler:^(UIAction *a) { [weakSelf savePressed]; }];
-  save.subtitle = _published ? @"立即同步更新线上文章" : @"仅保存在本地";
+  save.subtitle = _published ? @"本地保存后在后台同步，进度见文章列表" : @"仅保存在本地";
   UIAction *publication;
   if (action == LBEditorPublicationUnpublish) {
     publication = [UIAction actionWithTitle:@"下架文章" image:[UIImage systemImageNamed:@"archivebox"] identifier:nil
@@ -1721,6 +1722,24 @@ static NSString *LBStripHeading(NSString *line) {
   if (![self persistCurrentArticle]) return;
   BOOL unpublishing = !targetPublish;
   BOOL updating = _published && targetPublish;
+  if (updating) {
+    // The store owns the transaction. Its completion must outlive this sheet.
+    NSUInteger era = LBAuthSession.shared.identityEra;
+    NSString *repo = LBStore.repo.lowercaseString;
+    NSURL *folder = LBMdStore.shared.articlesFolderURL;
+    _completionMessage = @"已保存到本地";
+    [LBMdStore.shared publishArticle:_noteId done:^(NSError *error) {
+      if (era != LBAuthSession.shared.identityEra || ![repo isEqual:LBStore.repo.lowercaseString] ||
+          ![folder isEqual:LBMdStore.shared.articlesFolderURL]) return;
+      NSString *message = error ? @"更新文章失败 · 已保留本地修改" : @"文章更新成功";
+      NSMutableDictionary *info = [@{@"message":message} mutableCopy];
+      if (error) info[@"error"] = error;
+      [NSNotificationCenter.defaultCenter postNotificationName:LBPostEditorDidFinish object:LBMdStore.shared userInfo:info];
+      UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message);
+    }];
+    [self finishSuccessfulSave];
+    return;
+  }
   _saving = YES;
   [self.view endEditing:YES];
   _titleField.enabled = NO;
@@ -1728,7 +1747,7 @@ static NSString *LBStripHeading(NSString *line) {
   _summaryView.editable = NO;
   _dock.userInteractionEnabled = NO;
   [self updatePublicationActions];
-  NSString *progressTitle = unpublishing ? @"正在下架…" : (updating ? @"正在更新…" : @"正在发布…");
+  NSString *progressTitle = unpublishing ? @"正在下架…" : @"正在发布…";
   UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
   [spinner startAnimating];
   self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:spinner];
@@ -1757,7 +1776,7 @@ static NSString *LBStripHeading(NSString *line) {
       if (error) {
         [editor updatePublicationActions];
         [editor saveDraftToDisk];
-        NSString *failure = unpublishing ? @"下架文章失败" : (updating ? @"更新文章失败" : @"发布文章失败");
+        NSString *failure = unpublishing ? @"下架文章失败" : @"发布文章失败";
         editor.navigationItem.subtitle = failure;
         editor->_operationStatusLabel.textColor = UIColor.systemRedColor;
         editor->_operationStatusLabel.text = [NSString stringWithFormat:@"%@：%@\n编辑已保存在本地。", failure, error.localizedDescription ?: @"请检查网络和 GitHub 配置。"];
@@ -1765,7 +1784,7 @@ static NSString *LBStripHeading(NSString *line) {
         return;
       }
       editor->_published = targetPublish;
-      editor->_completionMessage = unpublishing ? @"下架文章成功，本地草稿已保留" : (updating ? @"文章更新成功" : @"文章发布成功");
+      editor->_completionMessage = unpublishing ? @"下架文章成功，本地草稿已保留" : @"文章发布成功";
       [editor updatePublicationActions];
       [editor finishSuccessfulSave];
     });

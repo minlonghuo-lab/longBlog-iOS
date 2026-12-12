@@ -41,7 +41,15 @@ class ArticleSyncContracts(unittest.TestCase):
         self.assertIn('self.syncCallbacks addObject', entry)
         self.assertIn('active.root isEqual:self.articlesFolderURL', entry)
         self.assertIn('MDError(409', entry)
-        self.assertNotIn('__block', entry)
+        # The expiration handler and completion share a scalar UIKit token.
+        # No object or recursive callback may be held by a mutable capture.
+        token = '__block UIBackgroundTaskIdentifier token = UIBackgroundTaskInvalid;'
+        self.assertEqual(entry.count(token), 1)
+        self.assertNotIn('__block', entry.replace(token, ''))
+        self.assertIn('expirationHandler:endTask', entry)
+        self.assertIn('if (token == UIBackgroundTaskInvalid) return;', entry)
+        self.assertIn('token = UIBackgroundTaskInvalid;\n        [UIApplication.sharedApplication endBackgroundTask:current]', entry)
+        self.assertIn('if (endTask) endTask();', entry)
         self.assertIn('@interface LBArticleTask : NSObject', MD)
         self.assertIn('@interface LBGitCommitTask : NSObject', SITE)
 

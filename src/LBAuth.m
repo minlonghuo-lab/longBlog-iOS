@@ -1061,6 +1061,7 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
 
 @implementation LBDevicesViewController {
   UITableView *_table;
+  UILabel *_footerNotice;
   NSArray<NSDictionary *> *_devices;
   NSString *_revocationNotice;
   NSError *_loadError;
@@ -1087,31 +1088,28 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
 }
 
 - (void)buildFooterNotice {
-  UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 118)];
-  UIVisualEffectView *glass = [LBTheme glassWithTint:[LBTheme.accentSoft colorWithAlphaComponent:0.55] interactive:NO];
-  glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:18]];
-  glass.translatesAutoresizingMaskIntoConstraints = NO;
-  [wrap addSubview:glass];
+  UILabel *notice = [UILabel new];
+  notice.numberOfLines = 0;
+  notice.font = [LBTheme textStyle:UIFontTextStyleFootnote];
+  notice.textColor = UIColor.secondaryLabelColor;
+  notice.text = @"撤销后，该设备将无法管理站点、续期或获取新票据。已签发的终端票据最长在 5 分 30 秒后失效。";
+  _footerNotice = notice;
+  UIView *footer = [UIView new];
+  [footer addSubview:notice];
+  _table.tableFooterView = footer;
+}
 
-  UILabel *text = [UILabel new];
-  text.translatesAutoresizingMaskIntoConstraints = NO;
-  text.numberOfLines = 0;
-  text.font = [LBTheme wenkai:12.5 weight:UIFontWeightRegular];
-  text.textColor = LBTheme.muted;
-  text.text = @"撤销说明：撤销某台设备后，网关会立即拒绝该设备的管理请求、会话续期与新票据签发。为兼顾大陆直连上海 CloudBase 的低延迟本地验签，该设备已持有的终端短期票据最长在 5 分 30 秒内自动失效。";
-  [glass.contentView addSubview:text];
-
-  [NSLayoutConstraint activateConstraints:@[
-    [glass.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:8],
-    [glass.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-12],
-    [glass.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:16],
-    [glass.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-16],
-    [text.topAnchor constraintEqualToAnchor:glass.contentView.topAnchor constant:12],
-    [text.bottomAnchor constraintEqualToAnchor:glass.contentView.bottomAnchor constant:-12],
-    [text.leadingAnchor constraintEqualToAnchor:glass.contentView.leadingAnchor constant:14],
-    [text.trailingAnchor constraintEqualToAnchor:glass.contentView.trailingAnchor constant:-14],
-  ]];
-  _table.tableFooterView = wrap;
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  UIView *footer = _table.tableFooterView;
+  CGFloat width = CGRectGetWidth(_table.bounds);
+  if (!footer || width <= 48) return;
+  CGFloat height = ceil([_footerNotice sizeThatFits:CGSizeMake(width - 48, CGFLOAT_MAX)].height);
+  _footerNotice.frame = CGRectMake(24, 10, width - 48, height);
+  if (CGRectGetHeight(footer.frame) != height + 20) {
+    footer.frame = CGRectMake(0, 0, width, height + 20);
+    _table.tableFooterView = footer;
+  }
 }
 
 - (void)closeSheet {
@@ -1165,20 +1163,19 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   long long createdSec = [d[@"created_at"] longLongValue];
 
   cell.titleLabel.text = name;
-  cell.titleLabel.font = [LBTheme rounded:15 weight:UIFontWeightSemibold];
+  cell.titleLabel.font = [LBTheme rounded:17 weight:UIFontWeightSemibold];
   cell.metaLabel.text = lastUsedSec > 0 ? [NSString stringWithFormat:@"最近活跃：%@", LBRelativeTime(lastUsedSec * 1000)] : @"刚刚登录";
   cell.metaLabel.font = [LBTheme wenkai:12 weight:UIFontWeightRegular];
   cell.bodyLabel.text = createdSec > 0 ? [NSString stringWithFormat:@"首次授权：%@", LBDateText([NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)createdSec])] : nil;
-  cell.bodyLabel.font = [LBTheme mono:11 weight:UIFontWeightRegular];
+  cell.bodyLabel.numberOfLines = 1;
+  cell.bodyLabel.font = cell.metaLabel.font;
   cell.bodyLabel.textColor = LBTheme.muted;
 
   if (isCurrent) {
     [cell setCardTint:LBTheme.accentSoft];
     [cell.extraStack addArrangedSubview:LBChip(@"本机当前会话", UIColor.systemGreenColor)];
-  } else {
-    [cell.extraStack addArrangedSubview:LBChip(@"支持左滑或点按撤销", LBTheme.muted)];
+    [cell.extraStack addArrangedSubview:[UIView new]];
   }
-  [cell.extraStack addArrangedSubview:[UIView new]];
 
   UIButtonConfiguration *btnCfg = [UIButtonConfiguration glassButtonConfiguration];
   btnCfg.title = isCurrent ? @"退出" : @"撤销";
@@ -1189,6 +1186,8 @@ completionHandler:^(NSURL *callbackURL, NSError *error) {
   UIButton *revokeBtn = [LBHitButton buttonWithConfiguration:btnCfg primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
     [weakSelf confirmRevokeSessionID:sid deviceName:name isCurrent:isCurrent];
   }]];
+  revokeBtn.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", btnCfg.title, name];
+  [revokeBtn.widthAnchor constraintEqualToConstant:72].active = YES;
   cell.trailingView = revokeBtn;
   [cell finishConfiguration];
   return cell;

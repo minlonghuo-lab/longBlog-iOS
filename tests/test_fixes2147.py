@@ -13,7 +13,10 @@ HEADER = (SRC / 'LB.h').read_text()
 class Fixes2147(unittest.TestCase):
     def test_memo_swipe_has_edit_with_detail_page_gate(self):
         self.assertIn('title:@"编辑" handler:', MEMOS)
-        self.assertIn('configurationWithActions:@[edit, action]', MEMOS)
+        self.assertIn('configurationWithActions:@[edit, archive, del]', MEMOS)
+        self.assertIn('del.image = [UIImage systemImageNamed:@"trash"]', MEMOS)
+        self.assertIn('leadingSwipeActionsConfigurationForRowAtIndexPath:', MEMOS)
+        self.assertIn('fields:@{@"pinned":@(!pinned)}', MEMOS)
         self.assertIn('- (void)editMemo:(NSDictionary *)memo', MEMOS)
         self.assertIn('[[LBMemosEditor alloc] initWithMemo:memo saved:nil]', MEMOS)
         self.assertIn('client.authenticationRequired', MEMOS)
