@@ -28,6 +28,11 @@ class BuildTests(unittest.TestCase):
 
     @patch.dict(os.environ, IOS_SDK='')
     def test_latest_complete_numeric_sdk(self):
+        old = self.install('18.4')
+        self.assertEqual(select_sdk(self.root / 'iPhoneOS27.2.sdk'), self.sdk)
+        with patch.dict(os.environ, IOS_SDK=str(old)):
+            with self.assertRaises(SystemExit):
+                select_sdk(self.sdk)
         self.install('27.2')
         latest = self.install('27.10')
         self.install('28.0-beta')

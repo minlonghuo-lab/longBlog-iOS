@@ -163,7 +163,7 @@ flowchart TD
 
 ### Xcode 混编版（3.5 起）
 
-使用带有 iOS 26 或更新设备 SDK 的稳定版完整 Xcode、Python 3 和 PyYAML，在仓库根目录执行：
+推荐使用带 iOS 27.2 设备 SDK 的 Xcode 27.2，也可使用带 iOS 26 SDK 的完整 Xcode、Python 3 和 PyYAML，在仓库根目录执行：
 
 ```sh
 python3 tools/build_xcode.py
@@ -171,11 +171,13 @@ python3 tools/build_xcode.py
 
 脚本用 `xcrun --sdk iphoneos --show-sdk-path` 选择当前 Xcode 的设备 SDK，也接受显式 `IOS_SDK`。只会使用已安装的 SDK。最低系统保持 iOS 26.0。Swift 生成 `LongBlogCore-Swift.h`，clang 通过 `LB_SWIFT_TERMINAL=1` 编译调用方并排除重复实现，最后由 swiftc 链接。输出为临时签名的 `build/xcode/longBlog.ipa`，安装前仍需对应设备的有效签名。与 Minis 共用 `project.yaml` 中的版本、应用标识、资源和 Info.plist 配置。
 
+运行 `python3 tools/build_xcode.py --objc-only` 可用 Apple clang 验证纯 Objective-C 代码路径，输出在 `build/xcode/objc/`。这项检查不包含 Minis 自身的链接器。CI 会打印实际 SDK，并保留混编 IPA 构建产物 7 天。
+
 ### Minis 兼容版（Objective-C）
 
 - App 包与 IPA 文件的名称使用 `longBlog`。
 - 目标最低版本：**iOS 26.0**，arm64。
-- Minis 自动选择 `~/.ios-sdk/` 下版本号最高且包含 UIKit、libSystem 的数字版本 iPhoneOS SDK。可用 `IOS_SDK` 指定路径，`project.yaml` 保留旧工具链的 26.5 回退路径。
+- Minis 自动选择 `~/.ios-sdk/` 下版本号最高且包含 UIKit、libSystem 的数字版本 iPhoneOS SDK。可用 `IOS_SDK` 指定路径。直接调用外部 mk.py 会使用 `project.yaml` 的 27.2 路径，只有 26.5 时请使用 build_local.py。
 - 原生编译器为 clang，链接/打包依赖外部 **Minis ios-dev buildkit**；需要 Python 3、PyYAML、相应工具链和 Apple SDK。
 - `ios-dev` 工具链、SDK、签名证书、描述文件及配对材料**不随本仓库分发**。请先按工具链文档完成安装与自检。
 

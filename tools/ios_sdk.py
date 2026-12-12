@@ -17,12 +17,15 @@ def select_sdk(fallback, *, xcode=False):
         installed = {}
         for path in sdk.parent.glob("iPhoneOS*.sdk"):
             match = re.fullmatch(r"iPhoneOS(\d+(?:\.\d+)+)\.sdk", path.name)
-            if match and valid_sdk(path):
+            if match and int(match[1].split(".")[0]) >= 26 and valid_sdk(path):
                 installed[tuple(map(int, match[1].split(".")))] = path
         if installed:
             sdk = installed[max(installed)]
     if not valid_sdk(sdk):
         raise SystemExit(f"Missing iPhoneOS SDK at {sdk}. Set IOS_SDK to a device SDK.")
+    version = re.fullmatch(r"iPhoneOS(\d+)(?:\.\d+)*\.sdk", sdk.resolve().name)
+    if version and int(version[1]) < 26:
+        raise SystemExit("longBlog needs iPhoneOS SDK 26 or later")
     return sdk.absolute()
 
 
