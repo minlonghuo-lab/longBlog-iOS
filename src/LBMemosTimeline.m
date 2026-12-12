@@ -626,34 +626,69 @@
     [client deleteArchived:row done:report];
   }];
 }
-- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
-  if (path.row < (NSInteger)_outboxJobs.count) return nil;
-  NSInteger memoIndex = path.row - (NSInteger)_outboxJobs.count;
-  if (memoIndex < 0 || memoIndex >= (NSInteger)_display.count) return nil;
-  NSDictionary *memo = _display[memoIndex]; BOOL archived = [memo[@"rowStatus"] isEqual:@"ARCHIVED"];
+- (void)confirmDeletionOfMemo:(NSDictionary *)memo {
+  NSUInteger generation = _context;
+  UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"永久删除说说？" message:@"正文无法恢复。不会自动删除可能被其他说说引用的附件文件。" preferredStyle:UIAlertControllerStyleAlert];
+  [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+  [confirm addAction:[UIAlertAction actionWithTitle:@"永久删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
+    if (generation != LBMemosClient.shared.generation) return;
+    [self deleteMemo:memo permanently:YES];
+  }]];
+  [self presentViewController:confirm animated:YES completion:nil];
+}
+- (NSDictionary *)swipeMemoAtPath:(NSIndexPath *)path {
+  NSInteger index = path.row - (NSInteger)_outboxJobs.count;
+  if (_context != LBMemosClient.shared.generation || index < 0 || index >= (NSInteger)_display.count) return nil;
+  return _display[index];
+}
+- (UIContextualAction *)stateActionForMemo:(NSDictionary *)memo title:(NSString *)title icon:(NSString *)icon fields:(NSDictionary *)fields {
+  NSUInteger generation = _context;
   __weak typeof(self) weakSelf = self;
-  UIContextualAction *action = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:archived ? @"永久删除" : @"删除" handler:^(UIContextualAction *action, UIView *view, void (^finish)(BOOL)) {
-    typeof(self) self = weakSelf; if (!self) { finish(NO); return; }
-    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:archived ? @"永久删除说说？" : @"将说说移至归档？" message:archived ? @"正文无法恢复。不会自动删除可能被其他说说引用的附件文件。" : @"删除先移至归档，可恢复；在归档中可再次确认永久删除。" preferredStyle:UIAlertControllerStyleAlert];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { finish(NO); }]];
-    [confirm addAction:[UIAlertAction actionWithTitle:archived ? @"永久删除" : @"移至归档" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-      finish(NO);
-      [self deleteMemo:memo permanently:archived];
-    }]];
-    if (!archived) [confirm addAction:[UIAlertAction actionWithTitle:@"永久删除（不可恢复）" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-      finish(NO);
-      [self deleteMemo:memo permanently:YES];
-    }]];
-    [self presentViewController:confirm animated:YES completion:nil];
+  UIContextualAction *action = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:title handler:^(UIContextualAction *a, UIView *view, void (^finish)(BOOL)) {
+    if (!weakSelf || generation != LBMemosClient.shared.generation) { finish(NO); return; }
+    finish(YES);
+    [LBMemosClient.shared updateMemo:memo fields:fields done:^(NSDictionary *row, NSError *error) {
+      if (error && weakSelf && generation == LBMemosClient.shared.generation) LBMemosShowError(weakSelf, error);
+    }];
   }];
-  action.image = [UIImage systemImageNamed:archived ? @"trash" : @"archivebox"];
+  action.image = [UIImage systemImageNamed:icon];
+  return action;
+}
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
+  NSDictionary *memo = [self swipeMemoAtPath:path];
+  if (!memo || [memo[@"rowStatus"] isEqual:@"ARCHIVED"]) return nil;
+  BOOL pinned = [memo[@"pinned"] boolValue];
+  UIContextualAction *pin = [self stateActionForMemo:memo title:pinned ? @"取消置顶" : @"置顶"
+      icon:pinned ? @"pin.slash" : @"pin" fields:@{@"pinned":@(!pinned)}];
+  pin.backgroundColor = UIColor.systemBlueColor;
+  UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:@[pin]];
+  actions.performsFirstActionWithFullSwipe = YES;
+  return actions;
+}
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
+  NSDictionary *memo = [self swipeMemoAtPath:path];
+  if (!memo) return nil;
+  BOOL archived = [memo[@"rowStatus"] isEqual:@"ARCHIVED"];
+  NSUInteger generation = _context;
+  __weak typeof(self) weakSelf = self;
+  UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:archived ? @"永久删除" : @"删除" handler:^(UIContextualAction *a, UIView *view, void (^finish)(BOOL)) {
+    finish(NO);
+    if (generation == LBMemosClient.shared.generation) [weakSelf confirmDeletionOfMemo:memo];
+  }];
+  del.image = [UIImage systemImageNamed:@"trash"];
+  UIContextualAction *archive = [self stateActionForMemo:memo title:archived ? @"恢复" : @"归档"
+      icon:archived ? @"arrow.uturn.backward" : @"archivebox" fields:@{@"rowStatus":archived ? @"NORMAL" : @"ARCHIVED"}];
+  archive.backgroundColor = UIColor.systemOrangeColor;
   UIContextualAction *edit = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"编辑" handler:^(UIContextualAction *a, UIView *view, void (^finish)(BOOL)) {
+    if (generation != LBMemosClient.shared.generation) { finish(NO); return; }
     finish(YES);
     [weakSelf editMemo:memo];
   }];
   edit.image = [UIImage systemImageNamed:@"square.and.pencil"];
   edit.backgroundColor = LBTheme.accent;
-  UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:@[edit, action]]; actions.performsFirstActionWithFullSwipe = NO; return actions;
+  UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:@[edit, archive, del]];
+  actions.performsFirstActionWithFullSwipe = NO;
+  return actions;
 }
 - (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)path point:(CGPoint)point {
   if (path.row < (NSInteger)_outboxJobs.count) return nil;
@@ -697,13 +732,7 @@
     }]];
     UIAction *del = [UIAction actionWithTitle:@"永久删除…" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
       if (generation != LBMemosClient.shared.generation) return;
-      UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"永久删除说说？" message:@"正文无法恢复。不会自动删除可能被其他说说引用的附件文件。" preferredStyle:UIAlertControllerStyleAlert];
-      [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-      [confirm addAction:[UIAlertAction actionWithTitle:@"永久删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
-        if (generation != LBMemosClient.shared.generation) return;
-        [self deleteMemo:memo permanently:YES];
-      }]];
-      [self presentViewController:confirm animated:YES completion:nil];
+      [self confirmDeletionOfMemo:memo];
     }];
     del.attributes = UIMenuElementAttributesDestructive;
     UIMenu *openGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ open, edit, copy ]];

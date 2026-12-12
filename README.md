@@ -208,7 +208,19 @@ python3 -m unittest discover -s tests -p 'test_polling41.py'
 python3 -m unittest discover -s tests -p 'test_reader_resources41.py'
 ```
 
-在 Apple 芯片 Mac 上安装 iOS 26 或更新的模拟器运行时后，执行以下命令检查首次启动、五个未登录标签和三个 SwiftUI 组件。测试会创建、使用并删除一个全新的模拟器，示例数据来自本地。只在模拟器测试版中编译 `tests/SimulatorSmoke.m`。
+### 在 Mac 上运行模拟器
+
+Apple 芯片 Mac 需要完整 Xcode、iPhone 17 设备类型和 iOS 26 或更新的模拟器运行时。首次运行请在仓库根目录准备 Python 环境。
+
+```sh
+python3 -m venv build/venv
+build/venv/bin/python -m pip install PyYAML==6.0.3
+bash tools/run_simulator.sh
+```
+
+之后重复执行 `bash tools/run_simulator.sh` 即可。脚本用 `--simulator` 编译 `com.longblog.localdev`，将设备标识保存在 `build/xcode/interactive/udid`，在同一设备上覆盖安装。若 Device Hub 打开的是其他设备，请在侧栏选择 **longBlogDev**。如已手动删除该设备，移走对应的 udid 文件后再运行。独立包名仅隔离本机数据，登录后仍会连接实际服务。
+
+以下命令检查首次启动、五个未登录标签、三个 SwiftUI 组件和离线会话切换。测试会创建、使用并删除一个全新的模拟器，示例数据来自本地。只在模拟器测试版中编译 `tests/SimulatorSmoke.m`。
 
 ```sh
 python3 tools/build_xcode.py --simulator-smoke

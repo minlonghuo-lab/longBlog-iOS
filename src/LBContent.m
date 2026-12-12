@@ -394,6 +394,9 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   }
   _articleSyncMessage = notification.userInfo[@"message"];
   [self updateArticleFeedback];
+  NSError *error = notification.userInfo[@"error"];
+  if (error && _visible && !self.presentedViewController && self.navigationController.topViewController == self)
+    [self showArticleError:error];
 }
 
 - (void)loadArticles {
@@ -447,7 +450,7 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   BOOL firstPull = [progress[@"initial"] boolValue] && total > 0;
   if (firstPull) message = [NSString stringWithFormat:@"%@ · %lu%%", phase, (unsigned long)(completed * 100 / total)];
   if (deleting) message = @"正在删除中";
-  _navProgress.hidden = !firstPull || deleting;
+  _navProgress.hidden = !(firstPull || [progress[@"publishing"] boolValue]) || deleting;
   [_navProgress setCompleted:completed total:total];
   [self updateRightBarButtons:NO];
   // Sync feedback belongs to the navigation header, never a duplicate footer.
@@ -472,6 +475,10 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
 }
 
 - (void)checkRemoteCommitAndSyncIfNeeded:(UIRefreshControl *)refresh {
+  if ([LBMdStore.shared.articleOperationProgress[@"publishing"] boolValue]) {
+    [refresh endRefreshing];
+    return;
+  }
   if (_checkingRemoteHead || _syncingArticles) return;
   if (_articleOperation || !LBGitHub.shared.configured) {
     [refresh endRefreshing];
@@ -670,8 +677,9 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   }
   BOOL hasStaged = _stagedArticles.count > 0 && configured;
   BOOL busy = _syncingArticles || _articleOperation != nil;
-  _reviewItem.enabled = !busy;
-  _revertItem.enabled = !busy;
+  BOOL publishing = [LBMdStore.shared.articleOperationProgress[@"publishing"] boolValue];
+  _reviewItem.enabled = !busy && !publishing;
+  _revertItem.enabled = !busy && !publishing;
   _composeItem.enabled = !busy;
   _filterItem.enabled = !busy;
   NSArray<UIBarButtonItem *> *targetItems = !configured

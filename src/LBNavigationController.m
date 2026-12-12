@@ -294,6 +294,7 @@ static BOOL LBAllowsBackAlongsideScroll(UIGestureRecognizer *other) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+  if (gesture == _cardReturnPan && [self.topViewController isKindOfClass:LBSiteConfigViewController.class]) return NO;
   return (gesture == _cardReturnPan || gesture == _archiveBackEdge) &&
       [self handlesLeftSwipeForController:self.topViewController] && LBAllowsBackAlongsideScroll(other);
 }
@@ -304,6 +305,11 @@ static BOOL LBAllowsBackAlongsideScroll(UIGestureRecognizer *other) {
     // Give the reserved screen edge priority, even while those actions are open.
     return other.view.window == gesture.view && !LBAllowsBackAlongsideScroll(other);
   }
+  // Let the direction test decide first. Once a horizontal return starts,
+  // the settings table must not track the vertical component of the same drag.
+  if (gesture == _cardReturnPan && [self.topViewController isKindOfClass:LBSiteConfigViewController.class] &&
+      [self handlesLeftSwipeForController:self.topViewController] && LBAllowsBackAlongsideScroll(other) &&
+      [other.view isDescendantOfView:self.topViewController.view]) return YES;
   if (gesture != _cardReturnPan || other == _archiveBackEdge || !_reservedBackEdge ||
       ![self handlesLeftSwipeForController:self.topViewController]) return NO;
   return [other.view isDescendantOfView:self.topViewController.view] &&

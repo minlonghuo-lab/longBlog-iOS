@@ -3,7 +3,7 @@ name: longBlog
 display_name: longBlog
 bundle_id: longBlog
 version: "4.1.0"
-build: "100"
+build: "101"
 min_ios: "26.0"
 # Preferred stable SDK. build_local.py can also use installed iOS 26 SDKs.
 sdk: ~/.ios-sdk/iPhoneOS27.2.sdk
