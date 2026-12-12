@@ -26,24 +26,79 @@ public final class LBTerminalTransport: NSObject {
     }
 
     #if canImport(ObjectiveC)
-    @objc(sendRequest:session:completion:)
+    @objc(sendRequest:session:revision:completion:)
     #endif
-    public static func send(_ request: URLRequest, session: URLSession,
+    public static func send(_ request: URLRequest, session: URLSession, revision: UInt,
                             completion: @escaping @Sendable (NSDictionary?, NSError?) -> Void) {
         Task {
-            let result: (Data, URLResponse)
-            do {
-                result = try await session.data(for: request)
-            } catch {
-                completion(nil, failure(-1, "网络不可用，稍后自动重试"))
+            await TerminalRequests.shared.enqueue(request, session: session, revision: revision,
+                                                   completion: completion)
+        }
+    }
+
+    // Run JSON decoding and model construction outside the request actor.
+    // Subscribers receive immutable JSON and each builds its own UI models.
+    fileprivate static func deliver(_ response: (Data, URLResponse)?,
+                                    to subscribers: [TerminalRequests.Completion]) async {
+        guard let (data, response) = response else {
+            let error = failure(-1, "网络不可用，稍后自动重试")
+            for notify in subscribers { notify(nil, error) }
+            return
+        }
+        do {
+            let json = try decode(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+            for notify in subscribers { notify(json, nil) }
+        } catch {
+            for notify in subscribers { notify(nil, error as NSError) }
+        }
+    }
+}
+
+// Only simultaneous reads share work. A ticket change, a new account or either
+// edge of a write prevents subsequent reads from joining an old request.
+actor TerminalRequests {
+    typealias Completion = @Sendable (NSDictionary?, NSError?) -> Void
+    static let shared = TerminalRequests()
+
+    private struct ReadKey: Hashable {
+        let session: ObjectIdentifier
+        let revision: UInt
+        let epoch: UInt
+        let url: URL
+        let headers: [String: String]
+    }
+
+    private var epoch: UInt = 0
+    private var pending: [ReadKey: [Completion]] = [:]
+
+    func enqueue(_ request: URLRequest, session: URLSession, revision: UInt,
+                 completion: @escaping Completion) {
+        let key: ReadKey?
+        if request.httpMethod == "GET", request.httpBody == nil, request.httpBodyStream == nil,
+           let url = request.url {
+            let read = ReadKey(session: ObjectIdentifier(session), revision: revision, epoch: epoch,
+                               url: url, headers: request.allHTTPHeaderFields ?? [:])
+            if pending[read] != nil {
+                pending[read]?.append(completion)
                 return
             }
-            let status = (result.1 as? HTTPURLResponse)?.statusCode ?? 0
-            do {
-                completion(try decode(result.0, status: status), nil)
-            } catch {
-                completion(nil, error as NSError)
+            pending[read] = [completion]
+            key = read
+        } else {
+            epoch &+= 1
+            key = nil
+        }
+
+        Task {
+            let response = try? await session.data(for: request)
+            let subscribers: [Completion]
+            if let key {
+                subscribers = pending.removeValue(forKey: key) ?? [completion]
+            } else {
+                epoch &+= 1
+                subscribers = [completion]
             }
+            await LBTerminalTransport.deliver(response, to: subscribers)
         }
     }
 }

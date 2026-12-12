@@ -31,7 +31,7 @@ def build(*, objc_only=False):
     swift = ["xcrun", "swiftc", "-target", target, "-sdk", str(sdk)]
     clang_driver = ["xcrun", "clang", "-target", target, "-isysroot", str(sdk)]
     clang = [*clang_driver,
-             "-fobjc-arc", "-fmodules", "-O2", f"-DLB_SWIFT_TERMINAL={int(not objc_only)}",
+             "-fobjc-arc", "-fmodules", "-O2", f"-DLB_SWIFT_CORE={int(not objc_only)}",
              "-I", str(ROOT / "src"), *config["cflags"]]
     with tempfile.TemporaryDirectory(dir=output) as directory:
         temp = Path(directory)

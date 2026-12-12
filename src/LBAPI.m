@@ -6,7 +6,11 @@
 NSString *const LBDefaultAPIBase = @"https://shuoshuo.huowenlong.com/terminal-chat";
 
 static BOOL LBID(id value) {
-  return [value isKindOfClass:NSString.class] && [value rangeOfString:@"^[a-f0-9]{32}$" options:NSRegularExpressionSearch].location != NSNotFound;
+  if (![value isKindOfClass:NSString.class] || [value length] != 32) return NO;
+  static NSCharacterSet *invalid;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ invalid = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet; });
+  return [value rangeOfCharacterFromSet:invalid].location == NSNotFound;
 }
 static BOOL LBInteger(id value, long long minimum, long long maximum) {
   if (![value isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return NO;
@@ -14,7 +18,7 @@ static BOOL LBInteger(id value, long long minimum, long long maximum) {
   return isfinite(d) && floor(d) == d && d >= minimum && d <= maximum;
 }
 
-#if !LB_SWIFT_TERMINAL
+#if !LB_SWIFT_CORE
 @implementation LBMessage
 + (instancetype)fromJSON:(NSDictionary *)d {
   if (![d isKindOfClass:NSDictionary.class]) return nil;
@@ -90,6 +94,49 @@ static BOOL LBInteger(id value, long long minimum, long long maximum) {
 static NSError *LBErr(NSInteger code, NSString *msg) {
   return [NSError errorWithDomain:@"LBAPI" code:code userInfo:@{ NSLocalizedDescriptionKey : msg }];
 }
+
+// Both transports invoke this on a worker. Each subscriber gets independent
+// mutable models. Only pagination, cache side effects and UI delivery run on main.
+static NSDictionary *LBModelPage(NSString *path, NSDictionary *json, NSError **error) {
+  BOOL archived = [path isEqualToString:@"/owner/archives"];
+  BOOL sessions = archived || [path isEqualToString:@"/owner/sessions"];
+  if (!sessions && ![path isEqualToString:@"/owner/archive-messages"] &&
+      ![path isEqualToString:@"/owner/messages"]) return json;
+
+  NSString *key = sessions ? @"sessions" : @"messages";
+  NSArray *rows = json[key];
+  NSUInteger limit = sessions && !archived ? 100 : 50;
+  if (![rows isKindOfClass:NSArray.class] || rows.count > limit) {
+    *error = LBErr(500, !sessions ? @"消息响应格式异常" : archived ? @"归档列表格式异常" : @"会话列表格式异常");
+    return nil;
+  }
+  NSMutableArray *models = [NSMutableArray arrayWithCapacity:rows.count];
+  if (sessions) {
+    NSMutableSet *ids = [NSMutableSet setWithCapacity:rows.count];
+    for (id row in rows) {
+      LBSession *session = [LBSession fromJSON:row];
+      if (!session || session.archived != archived || [ids containsObject:session.sessionId]) {
+        *error = LBErr(500, archived ? @"归档列表无法验证" : @"会话列表无法验证");
+        return nil;
+      }
+      [models addObject:session];
+      [ids addObject:session.sessionId];
+    }
+  } else {
+    for (id row in rows) {
+      LBMessage *message = [LBMessage fromJSON:row];
+      if (!message) {
+        *error = LBErr(500, @"消息顺序无法验证，请刷新重试");
+        return nil;
+      }
+      [models addObject:message];
+    }
+  }
+  NSMutableDictionary *page = [json mutableCopy];
+  page[key] = models.copy;
+  return page;
+}
+
 - (void)call:(NSString *)method path:(NSString *)path query:(NSDictionary *)query body:(NSDictionary *)body
         done:(void (^)(NSDictionary *json, NSError *e))done {
   [self callInternal:method path:path query:query body:body allowTicketRetry:[method isEqualToString:@"GET"] done:done];
@@ -119,9 +166,10 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
     }
     if (query.count) {
       NSMutableArray *items = [NSMutableArray array];
-      [query enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
-        [items addObject:[NSURLQueryItem queryItemWithName:k value:[v description]]];
-      }];
+      // Stable query ordering lets equivalent pages share one request.
+      for (NSString *key in [query.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        [items addObject:[NSURLQueryItem queryItemWithName:key value:[query[key] description]]];
+      }
       c.queryItems = items;
     }
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:c.URL];
@@ -147,10 +195,13 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
         });
         return;
       }
-      finish(json, failure);
+      if (failure) return finish(nil, failure);
+      NSError *validation = nil;
+      NSDictionary *page = LBModelPage(path, json, &validation);
+      finish(page, validation);
     };
-#if LB_SWIFT_TERMINAL
-    [LBTerminalTransport sendRequest:r session:self->_session completion:received];
+#if LB_SWIFT_CORE
+    [LBTerminalTransport sendRequest:r session:self->_session revision:revision completion:received];
 #else
     [[self->_session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
       if (error) return received(nil, LBErr(-1, @"网络不可用，稍后自动重试"));
@@ -186,28 +237,13 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
 - (void)fetchSessions:(void (^)(NSArray<LBSession *> *, NSError *))done {
   [self call:@"GET" path:@"/owner/sessions" query:nil body:nil done:^(NSDictionary *j, NSError *e) {
     if (e) return done(nil, e);
-    if (![j[@"sessions"] isKindOfClass:NSArray.class] || [j[@"sessions"] count] > 100) return done(nil, LBErr(500, @"会话列表格式异常"));
-    NSMutableArray *out = [NSMutableArray array];
-    NSMutableSet *ids = [NSMutableSet set];
-    for (id d in j[@"sessions"]) {
-      LBSession *s = [LBSession fromJSON:d];
-      if (!s || s.archived || [ids containsObject:s.sessionId]) return done(nil, LBErr(500, @"会话列表无法验证"));
-      [out addObject:s]; [ids addObject:s.sessionId];
-    }
-    done(out, nil);
+    done(j[@"sessions"], nil);
   }];
 }
 - (void)fetchArchivedSessions:(NSString *)cursor done:(void (^)(NSArray<LBSession *> *, NSString *, NSError *))done {
   [self call:@"GET" path:@"/owner/archives" query:cursor.length ? @{ @"cursor" : cursor } : nil body:nil done:^(NSDictionary *j, NSError *e) {
     if (e) return done(nil, nil, e);
-    if (![j[@"sessions"] isKindOfClass:NSArray.class] || [j[@"sessions"] count] > 50) return done(nil, nil, LBErr(500, @"归档列表格式异常"));
-    NSMutableArray *out = [NSMutableArray array];
-    NSMutableSet *ids = [NSMutableSet set];
-    for (id d in j[@"sessions"]) {
-      LBSession *s = [LBSession fromJSON:d];
-      if (!s || !s.archived || [ids containsObject:s.sessionId]) return done(nil, nil, LBErr(500, @"归档列表无法验证"));
-      [out addObject:s]; [ids addObject:s.sessionId];
-    }
+    NSArray<LBSession *> *out = j[@"sessions"];
     id next = j[@"nextCursor"];
     if (next == NSNull.null) next = nil;
     if (next && (![next isKindOfClass:NSString.class] || [next length] == 0 || [next length] > 2048 || [next isEqual:cursor]
@@ -253,18 +289,16 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
   [self call:@"GET" path:archived ? @"/owner/archive-messages" : @"/owner/messages" query:@{ @"sessionId" : sid, @"cursor" : @(from) } body:nil
         done:^(NSDictionary *j, NSError *e) {
     if (e) return done(nil, from, e);
-    if (![j[@"messages"] isKindOfClass:NSArray.class] || [j[@"messages"] count] > 50
-        || !LBInteger(j[@"cursor"], from, 200) || ![j[@"hasMore"] isKindOfClass:NSNumber.class])
+    if (!LBInteger(j[@"cursor"], from, 200) || ![j[@"hasMore"] isKindOfClass:NSNumber.class])
       return done(nil, from, LBErr(500, @"消息响应格式异常"));
     NSInteger expected = from;
-    NSMutableArray *page = [NSMutableArray array];
+    NSArray<LBMessage *> *page = j[@"messages"];
     NSMutableSet *ids = [NSMutableSet setWithArray:[all valueForKey:@"mid"]];
-    for (id d in j[@"messages"]) {
-      LBMessage *m = [LBMessage fromJSON:d];
+    for (LBMessage *m in page) {
       BOOL ordered = m && (archived ? m.sequence > expected : m.sequence == expected + 1);
       if (!ordered || [ids containsObject:m.mid]) return done(nil, from, LBErr(500, @"消息顺序无法验证，请刷新重试"));
       expected = m.sequence;
-      [page addObject:m]; [ids addObject:m.mid];
+      [ids addObject:m.mid];
     }
     NSInteger next = [j[@"cursor"] integerValue];
     BOOL more = [j[@"hasMore"] boolValue];

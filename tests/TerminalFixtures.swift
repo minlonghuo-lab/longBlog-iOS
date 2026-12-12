@@ -9,7 +9,8 @@ private final class FixtureProtocol: URLProtocol {
 
     override func startLoading() {
         guard let url = request.url,
-              request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture" else {
+              let authorization = request.value(forHTTPHeaderField: "Authorization"),
+              ["Bearer fixture", "Bearer refreshed"].contains(authorization) else {
             fatalError("request headers changed")
         }
         if url.path == "/offline" {
@@ -19,7 +20,8 @@ private final class FixtureProtocol: URLProtocol {
         let status = Int(url.lastPathComponent)!
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(#"{"success":true,"error":"fixture"}"#.utf8))
+        let body = #"{"success":true,"error":"fixture","id":"\#(UUID().uuidString)"}"#
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
@@ -27,6 +29,34 @@ private final class FixtureProtocol: URLProtocol {
 
 @main
 enum TerminalFixtures {
+    // Submit one batch in a single actor turn so the test never depends on
+    // whether a particular machine can race a URLProtocol response.
+    static func batch(on queue: isolated TerminalRequests, client: URLSession,
+                      other: URLSession) -> AsyncStream<(Int, String)> {
+        let events = AsyncStream<(Int, String)>.makeStream()
+        func submit(_ index: Int, url: String = "https://unit.invalid/200", method: String = "GET",
+                    ticket: String = "fixture", revision: UInt = 1, session: URLSession? = nil) {
+            var request = URLRequest(url: URL(string: url)!)
+            request.setValue("Bearer " + ticket, forHTTPHeaderField: "Authorization")
+            request.httpMethod = method
+            queue.enqueue(request, session: session ?? client, revision: revision) { json, error in
+                precondition(error == nil)
+                events.continuation.yield((index, json?["id"] as! String))
+            }
+        }
+        submit(0)
+        submit(1)
+        submit(2, revision: 2)
+        submit(3, ticket: "refreshed")
+        submit(4, session: other)
+        submit(5, url: "https://unit.invalid/200?cursor=10")
+        submit(6, method: "POST")
+        submit(7, method: "POST")
+        submit(8)
+        submit(9)
+        return events.stream
+    }
+
     static func main() async throws {
         let id = String(repeating: "a1", count: 16)
         let message: [String: Any] = ["id": id, "sequence": 2, "createdAt": 11, "sender": "user", "text": "你好"]
@@ -84,7 +114,7 @@ enum TerminalFixtures {
             var request = URLRequest(url: URL(string: "https://unit.invalid/" + path)!)
             request.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
             let code: Int = await withCheckedContinuation { continuation in
-                LBTerminalTransport.send(request, session: client) { json, error in
+                LBTerminalTransport.send(request, session: client, revision: 1) { json, error in
                     if error == nil { precondition(json?["success"] as? Bool == true) }
                     if error?.code == 503 { precondition(error?.localizedDescription == "fixture") }
                     continuation.resume(returning: error?.code ?? 0)
@@ -92,6 +122,22 @@ enum TerminalFixtures {
             }
             precondition(code == expected)
         }
-        print("Terminal model, cache and async transport fixtures passed")
+        let other = URLSession(configuration: config)
+        defer { other.invalidateAndCancel() }
+        let queue = TerminalRequests()
+        var prior = Set<String>()
+        for _ in 0..<2 {
+            var responses = [Int: String]()
+            for await (index, id) in await batch(on: queue, client: client, other: other) {
+                precondition(responses[index] == nil)
+                responses[index] = id
+                if responses.count == 10 { break }
+            }
+            let unique = Set(responses.values)
+            precondition(responses[0] == responses[1] && responses[8] == responses[9])
+            precondition(unique.count == 8 && prior.isDisjoint(with: unique))
+            prior = unique
+        }
+        print("Terminal model, cache, async transport and request isolation fixtures passed")
     }
 }

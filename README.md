@@ -169,7 +169,7 @@ flowchart TD
 python3 tools/build_xcode.py
 ```
 
-脚本用 `xcrun --sdk iphoneos --show-sdk-path` 选择当前 Xcode 的设备 SDK，也接受显式 `IOS_SDK`。只会使用已安装的 SDK。最低系统保持 iOS 26.0。Swift 生成 `LongBlogCore-Swift.h`，clang 通过 `LB_SWIFT_TERMINAL=1` 编译调用方并排除重复实现，最后由 swiftc 链接。输出为临时签名的 `build/xcode/longBlog.ipa`，安装前仍需对应设备的有效签名。与 Minis 共用 `project.yaml` 中的版本、应用标识、资源和 Info.plist 配置。
+脚本用 `xcrun --sdk iphoneos --show-sdk-path` 选择当前 Xcode 的设备 SDK，也接受显式 `IOS_SDK`。只会使用已安装的 SDK。最低系统保持 iOS 26.0。Swift 生成 `LongBlogCore-Swift.h`，clang 通过 `LB_SWIFT_CORE=1` 编译调用方并排除重复实现，最后由 swiftc 链接。输出为临时签名的 `build/xcode/longBlog.ipa`，安装前仍需对应设备的有效签名。与 Minis 共用 `project.yaml` 中的版本、应用标识、资源和 Info.plist 配置。
 
 运行 `python3 tools/build_xcode.py --objc-only` 可用 Apple clang 验证纯 Objective-C 代码路径，输出在 `build/xcode/objc/`。这项检查不包含 Minis 自身的链接器。CI 会打印实际 SDK，并保留混编 IPA 构建产物 7 天。
 

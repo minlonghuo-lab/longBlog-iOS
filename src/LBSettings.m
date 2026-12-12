@@ -489,6 +489,9 @@ static NSString *LBSettingsTrim(NSString *text) {
 
 @implementation LBSettingsDetailViewController {
   LBSettingsPage _page;
+#if LB_SWIFT_CORE
+  LBPreferences *_preferences;
+#endif
   UIStackView *_content;
   UILabel *_feedback;
   UITextField *_site, *_hosts, *_gateway, *_aiBase, *_aiModel, *_aiKey;
@@ -513,10 +516,6 @@ static NSString *LBSettingsTrim(NSString *text) {
 
 - (void)viewDidLoad {
   [super viewDidLoad];
-  _content = LBSettingsContent(self);
-  _feedback = LBSettingsLabel(nil, [LBTheme rounded:13 weight:UIFontWeightMedium], LBTheme.muted);
-  _feedback.hidden = YES;
-  _feedback.accessibilityTraits |= UIAccessibilityTraitUpdatesFrequently;
   __weak typeof(self) weakSelf = self;
 
   LBInstallLeftSwipeBack(self, ^BOOL{
@@ -529,6 +528,19 @@ static NSString *LBSettingsTrim(NSString *text) {
     if (self && self->_dirty) [self backPressed];
     else [self.navigationController popViewControllerAnimated:LBShouldAnimate(YES)];
   });
+
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:)
+      name:LBAuthSessionDidChangeNotification object:LBAuthSession.shared];
+#if LB_SWIFT_CORE
+  if (_page == LBSettingsPageAppearance || _page == LBSettingsPageLJH) {
+    [self buildPreferencePage];
+    return;
+  }
+#endif
+  _content = LBSettingsContent(self);
+  _feedback = LBSettingsLabel(nil, [LBTheme rounded:13 weight:UIFontWeightMedium], LBTheme.muted);
+  _feedback.hidden = YES;
+  _feedback.accessibilityTraits |= UIAccessibilityTraitUpdatesFrequently;
 
   switch (_page) {
     case LBSettingsPageAbout: {
@@ -627,10 +639,49 @@ static NSString *LBSettingsTrim(NSString *text) {
     }
   }
   [_content addArrangedSubview:_feedback];
-  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(authSessionDidChange:)
-      name:LBAuthSessionDidChangeNotification object:LBAuthSession.shared];
 }
 
+#if LB_SWIFT_CORE
+- (void)buildPreferencePage {
+  BOOL fontPage = _page == LBSettingsPageLJH;
+  self.title = fontPage ? @"LJH专属" : @"外观";
+  self.view.backgroundColor = LBTheme.paper;
+  __weak typeof(self) weakSelf = self;
+  _preferences = [[LBPreferences alloc] initWithFontPage:fontPage accent:LBTheme.accent
+      surface:LBTheme.surface ink:LBTheme.ink muted:LBTheme.muted onAppearance:^(NSInteger value) {
+    typeof(self) owner = weakSelf;
+    if (!owner || owner.navigationController.topViewController != owner || !LBSettingsOwnerActive()) return;
+    [LBTheme setAppearanceMode:(LBAppearanceMode)value];
+  } onFont:^(BOOL enabled) {
+    typeof(self) owner = weakSelf;
+    if (!owner || owner.navigationController.topViewController != owner || !LBSettingsOwnerActive()) return;
+    if (LBShouldAnimate(YES)) [[UISelectionFeedbackGenerator new] selectionChanged];
+    [LBTheme setUsesSystemFont:enabled];
+  }];
+
+  // LBTheme owns persistence and updates every window, including WebKit readers.
+  for (NSString *name in @[LBAppearanceDidChange, LBFontModeDidChange]) {
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshPreferences:)
+        name:name object:nil];
+  }
+  [self refreshPreferences:nil];
+  UIViewController *host = _preferences.controller;
+  [self addChildViewController:host];
+  host.view.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.view addSubview:host.view];
+  [NSLayoutConstraint activateConstraints:@[
+    [host.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+    [host.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    [host.view.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+    [host.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+  ]];
+  [host didMoveToParentViewController:self];
+}
+
+- (void)refreshPreferences:(NSNotification *)notification {
+  [_preferences updateAppearance:LBTheme.appearanceMode systemFont:LBTheme.usesSystemFont];
+}
+#endif
 
 - (void)buildDraftCloudPage {
   self.title = @"iCloud 同步";
@@ -810,6 +861,9 @@ static NSString *LBSettingsTrim(NSString *text) {
   [self setDirty:NO];
   [self.view endEditing:YES];
   _content.hidden = YES;
+#if LB_SWIFT_CORE
+  _preferences.controller.view.hidden = YES;
+#endif
   if (self.presentedViewController) [self.presentedViewController dismissViewControllerAnimated:NO completion:nil];
   [self.navigationController popToRootViewControllerAnimated:NO];
 }

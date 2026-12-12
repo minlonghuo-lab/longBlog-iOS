@@ -16,7 +16,9 @@ class WorkspaceGateTests(unittest.TestCase):
         self.assertEqual(lock.count('addSubview:'), 1)
         self.assertIn('打开个人账户', lock)
         rebuild = APP.split('- (void)rebuildTabsForSession {', 1)[1].split('- (void)scene:', 1)[0]
-        unlocked = rebuild.split('if (unlocked) {', 1)[1].split('if (replaceRoots)', 1)[0]
+        factory = APP.split('- (UIViewController *)rootForTab:', 1)[1].split('- (UINavigationController *)stackForTab:', 1)[0]
+        self.assertIn('_showingWorkspace && _workspaceIdentityEra == LBAuthSession.shared.identityEra && LBWorkspaceUnlocked()', factory)
+        unlocked = factory.split('LBWorkspaceUnlocked()) {', 1)[1].split('return [self lockedRootForTabID:', 1)[0]
         for kind in ('LBInboxViewController', 'LBDashboardViewController', 'LBPostsViewController',
                      'LBMemosTimelineController', 'LBSiteConfigViewController'):
             self.assertIn(kind, unlocked)
@@ -39,7 +41,10 @@ class WorkspaceGateTests(unittest.TestCase):
         self.assertIn('[presented dismissViewControllerAnimated:NO completion:nil]', APP)
         self.assertIn('[navigation setViewControllers:@[ root ] animated:NO]', APP)
         self.assertIn('name:LBAuthSessionDidChangeNotification', APP)
-        self.assertIn('!owner || !LBWorkspaceUnlocked() || !owner->_inbox', APP)
+        route = APP.split('- (void)openSession:', 1)[1].split('- (void)ownerSessionDidChange:', 1)[0]
+        for check in ['!LBWorkspaceUnlocked()', '_workspaceIdentityEra != LBAuthSession.shared.identityEra', '!LBAPI.shared.configured']:
+            self.assertLess(route.index(check), route.index('_tabs.selectedTab = _inboxTab'))
+        self.assertIn('isKindOfClass:LBInboxViewController.class', route)
 
     def test_config_can_return_to_previous_tab_with_or_without_a_session(self):
         self.assertIn('[self rememberTabBeforeConfig:previousTab newTab:selectedTab]', APP)
