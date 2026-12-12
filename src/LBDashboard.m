@@ -1,3 +1,4 @@
+#import "LBResourcePolicy.h"
 #import "LBLayout.h"
 #import "LBAuth.h"
 #import <objc/runtime.h>
@@ -180,6 +181,7 @@
       else [LBSiteData.shared monitorDeploy];
     }];
   }
+  _tick.tolerance = 4;
   if (!_pendingTick) {
     __weak typeof(self) w = self;
     // Default run-loop mode deliberately pauses during touch tracking.
@@ -188,9 +190,10 @@
       LBDashboardViewController *s = w;
       if (!s || ![s isActiveDashboard] || !LBGitHub.shared.configured || s->_scroll.tracking || s->_scroll.dragging ||
           s->_scroll.decelerating || s->_refreshInFlight || s->_refreshSettling) return;
-      if ([LBSiteData.shared wantsFastDeployChecks]) [LBSiteData.shared monitorDeploy];
+      if (LBAllowsExtraWork() && [LBSiteData.shared wantsFastDeployChecks]) [LBSiteData.shared monitorDeploy];
     }];
   }
+  _pendingTick.tolerance = .6;
   if (LBGitHub.shared.configured) {
     if (!_initialRefreshStarted) {
       [self startInitialRefresh];
@@ -400,7 +403,7 @@
 #endif
 - (void)updateDeployPulse:(UIColor *)color {
   CALayer *l = _deployChip.layer;
-  if (!LBShouldAnimate(YES) || [color isEqual:LBTheme.muted]) {
+  if (!LBShouldAnimate(YES) || !LBAllowsExtraWork() || [color isEqual:LBTheme.muted]) {
     [l removeAnimationForKey:@"deployBreathe"];
     l.transform = CATransform3DIdentity;
     return;

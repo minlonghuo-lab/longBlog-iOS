@@ -1,3 +1,4 @@
+#import "LBPolling.h"
 #import "LBMotion.h"
 #import "LBLayout.h"
 #import "LBChatTransition.h"
@@ -356,6 +357,8 @@ static UIView *LBChatTitleRow(UILabel *label) {
   UIButton *_send;
   NSLayoutConstraint *_inputH;
   NSTimer *_poll;
+  LBPollState _pollState;
+  BOOL _appeared, _resumePending, _removed;
   BOOL _followBottom, _needsBottomScroll;
   CGSize _lastTableSize;
   CGFloat _lastTopInset;
@@ -431,6 +434,10 @@ static UIView *LBChatTitleRow(UILabel *label) {
   self.navigationItem.rightBarButtonItem = email;
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ownerAuthenticationChanged:)
       name:LBAuthSessionDidChangeNotification object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(chatDidActivate:)
+      name:UIApplicationDidBecomeActiveNotification object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(chatWillResign:)
+      name:UIApplicationWillResignActiveNotification object:nil];
   [self load:YES];
 }
 - (void)updateReturnGesture:(NSNotification *)notification {
@@ -604,26 +611,57 @@ static UIView *LBChatTitleRow(UILabel *label) {
       _table.contentSize.height - _table.bounds.size.height + _table.adjustedContentInset.bottom);
   _followBottom = bottom - _table.contentOffset.y <= 44;
 }
+- (void)scheduleNextPoll {
+  [_poll invalidate];
+  _poll = nil;
+  if (!_visible || _loading || _removed || _session.archived ||
+      UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+      !LBAPI.shared.configured || _connectionRevision != LBAPI.shared.connectionRevision) return;
+  NSTimeInterval delay = LBPollDelay(_pollState, 5, NSProcessInfo.processInfo.lowPowerModeEnabled);
+  // Do not stretch the last poll past the point when the composer must lock.
+  NSTimeInterval remaining = _session.expiresAt / 1000.0 - NSDate.date.timeIntervalSince1970;
+  delay = MAX(.05, MIN(delay, remaining));
+  __weak typeof(self) weakSelf = self;
+  _poll = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer *timer) {
+    [weakSelf load:NO];
+  }];
+  _poll.tolerance = MAX(0, MIN(delay * .1, remaining - delay));
+}
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
+  _appeared = YES;
+  [self chatDidActivate:nil];
+}
+- (void)chatDidActivate:(NSNotification *)notification {
+  if (!_appeared || _visible || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+  if (_connectionRevision != LBAPI.shared.connectionRevision || !LBAPI.shared.configured) { [self load:NO]; return; }
   _visible = YES;
   if (_pendingTableUpdate) [self reloadScrolling:NO];
-  if (_pendingReadSequence > 0 && !_session.archived && LBAPI.shared.configured && _connectionRevision == LBAPI.shared.connectionRevision) {
+  if (_followBottom) [self scrollToBottom:NO];
+  if (_removed) return;
+  if (_pendingReadSequence > 0 && !_session.archived) {
     [LBSync.shared markRead:_session.sessionId upTo:_pendingReadSequence];
   }
   _pendingReadSequence = 0;
   if (!_session.archived) LBSync.shared.activeSession = _session.sessionId;
-  [_poll invalidate];
-  if (_connectionRevision != LBAPI.shared.connectionRevision) { [self load:NO]; return; }
-  if (_session.archived) { if (_followBottom) [self scrollToBottom:NO]; return; }
-  __weak typeof(self) weakSelf = self;
-  _poll = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *t) { [weakSelf load:NO]; }];
-  if (_followBottom) [self scrollToBottom:NO];
+  if (_resumePending || !_didReadCache) {
+    _resumePending = NO;
+    _pollState = (LBPollState){0};
+    if (!_session.archived || !_didReadCache) [self load:!_didReadCache];
+  } else {
+    [self scheduleNextPoll];
+  }
 }
 - (void)viewWillDisappear:(BOOL)animated {
   [super viewWillDisappear:animated];
+  _appeared = NO;
+  [self chatWillResign:nil];
+}
+- (void)chatWillResign:(NSNotification *)notification {
+  if (!_visible) return;
   LBClearListMotion(_table);
   _visible = NO;
+  _resumePending = YES;
   if ([LBSync.shared.activeSession isEqualToString:_session.sessionId]) LBSync.shared.activeSession = nil;
   [_poll invalidate];
   _poll = nil;
@@ -693,7 +731,9 @@ static UIView *LBChatTitleRow(UILabel *label) {
     _input.editable = NO; _send.enabled = NO;
     return;
   }
-  if (_loading || (UIApplication.sharedApplication.applicationState != UIApplicationStateActive && !first)) return;
+  if (_loading || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+  [_poll invalidate];
+  _poll = nil;
   if (!_session.archived && _session.expiresAt <= (long long)(NSDate.date.timeIntervalSince1970 * 1000)) {
     _session.archived = YES;
     _didReadCache = NO; _cursor = 0; _pendingReadSequence = 0;
@@ -709,14 +749,22 @@ static UIView *LBChatTitleRow(UILabel *label) {
   dispatch_block_t refresh = ^{
     typeof(self) owner = weakSelf;
     if (!owner) return;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+      owner->_loading = NO;
+      owner->_didReadCache = NO;
+      return;
+    }
     [cache refreshMessagesForSession:owner->_session.sessionId archived:owner->_session.archived after:owner->_cursor
         done:^(NSArray<LBMessage *> *list, NSInteger cursor, NSError *error) {
       typeof(self) owner = weakSelf;
       if (!owner) return;
       owner->_loading = NO;
       if (owner->_connectionRevision != LBAPI.shared.connectionRevision || !LBAPI.shared.configured) { [owner load:NO]; return; }
+      LBRecordPoll(&owner->_pollState, error != nil, !list.count);
+      owner->_removed = error.code == 404 || error.code == 410;
+      [owner scheduleNextPoll];
       if (error) {
-        BOOL removed = error.code == 404 || error.code == 410;
+        BOOL removed = owner->_removed;
         owner.navigationItem.prompt = removed && owner->_session.archived ? @"归档不存在或已被删除" : error.localizedDescription;
         if (removed) {
           [owner->_messages removeAllObjects]; [owner reloadScrolling:NO];
@@ -846,6 +894,7 @@ static UIView *LBChatTitleRow(UILabel *label) {
       self.navigationItem.prompt = nil;
       m.sequence = saved.sequence;
       m.createdAt = saved.createdAt;
+      self->_pollState = (LBPollState){0};
       [self load:NO];
       [LBSync.shared refresh:nil];
     }

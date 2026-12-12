@@ -596,6 +596,7 @@ static NSArray<NSString *> *LBArticleRowIDs(NSArray<NSDictionary *> *items) {
   [super viewDidAppear:animated];
   LBClearListMotion(_table);
   _visible = YES;
+  [LBPostReaderViewController prewarmReader];
   if ([LBMdStore.shared.articleOperationProgress[@"paused"] boolValue]) [self checkRemoteCommitAndSyncIfNeeded:nil];
   if (_articlesDirty || !_articles) {
     [self loadArticles];

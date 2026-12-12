@@ -1,3 +1,4 @@
+#import "LBResourcePolicy.h"
 #import "LBPerformance.h"
 #import "LBLaunchTransition.h"
 #import "LBDraftCloud.h"
@@ -7,7 +8,6 @@
 #import "LBNavigationController.h"
 #import "LBPostReader.h"
 #import "LBMemos.h"
-#import "LBMemoContentView.h"
 #import "LBMemosOutbox.h"
 #import <WebKit/WebKit.h>
 #import <BackgroundTasks/BackgroundTasks.h>
@@ -323,7 +323,8 @@ UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
 
   [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:LBRefreshTaskID usingQueue:nil
                                                    launchHandler:^(BGTask *task) { [self handleRefresh:(BGAppRefreshTask *)task]; }];
-  if (LBWorkspaceUnlocked()) [LBMemoOutboxManager.shared resumePendingIfNeeded];
+  if (app.applicationState == UIApplicationStateBackground && LBWorkspaceUnlocked())
+    [LBMemoOutboxManager.shared resumePendingIfNeeded];
   return YES;
 }
 - (UISceneConfiguration *)application:(UIApplication *)app configurationForConnectingSceneSession:(UISceneSession *)s
@@ -538,8 +539,6 @@ static UINavigationController *navFor(UIViewController *vc) {
         });
       });
     }
-    [LBPostReaderViewController prewarmReader];
-    [LBMemoContentView prewarmMemoEngine];
   });
 }
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)opts {
@@ -556,7 +555,8 @@ static UINavigationController *navFor(UIViewController *vc) {
   self.window.backgroundColor = LBTheme.paper;
   [self.window makeKeyAndVisible];
   LBMeasureEnd("Scene setup");
-  if (!opts.URLContexts.count && !opts.userActivities.count && !opts.notificationResponse && !opts.shortcutItem) {
+  if (_showingWorkspace && LBAllowsExtraWork() && !UIAccessibilityIsReduceMotionEnabled() &&
+      !UIAccessibilityIsVoiceOverRunning() && !opts.URLContexts.count && !opts.userActivities.count && !opts.notificationResponse && !opts.shortcutItem) {
     UINavigationController *navigation = (UINavigationController *)_tabs.selectedTab.viewController;
     UIViewController *page = navigation.topViewController;
     UILabel *title = [page isKindOfClass:LBDashboardViewController.class]

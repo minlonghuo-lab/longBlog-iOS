@@ -1,3 +1,4 @@
+#import "LBResourcePolicy.h"
 #import "LBMotion.h"
 #import <objc/runtime.h>
 #import <Symbols/NSSymbolEffect.h>
@@ -165,6 +166,9 @@ static void LBRefreshFontsInViewTree(UIView *view) {
   dispatch_once(&fontOnce, ^{
     NSURL *fontsDir = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Fonts" isDirectory:YES];
     for (NSString *file in @[ @"LXGWWenKaiLite-Regular.ttf", @"LXGWWenKaiLite-Medium.ttf" ]) {
+      // UIAppFonts registers bundled fonts on iOS. Only invoke Core Text
+      // if that registration is missing (for example in a host fixture).
+      if ([UIFont fontWithName:file.stringByDeletingPathExtension size:16]) continue;
       NSURL *url = [fontsDir URLByAppendingPathComponent:file];
       if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) {
         CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, NULL);
@@ -187,7 +191,7 @@ static void LBRefreshFontsInViewTree(UIView *view) {
   searchField.font = searchFont;
 }
 + (void)registerAppFonts {
-  [self ensureFontsRegistered];
+  if (![self usesSystemFont]) [self ensureFontsRegistered];
   [self applyGlobalFontAppearance];
 }
 + (BOOL)usesSystemFont {
@@ -196,7 +200,6 @@ static void LBRefreshFontsInViewTree(UIView *view) {
 + (void)setUsesSystemFont:(BOOL)usesSystemFont {
   if ([self usesSystemFont] == usesSystemFont) return;
   [NSUserDefaults.standardUserDefaults setBool:usesSystemFont forKey:LBLJHSystemFontKey];
-  [NSUserDefaults.standardUserDefaults synchronize];
   [self applyGlobalFontAppearance];
   for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
     if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -309,6 +312,7 @@ static CFTimeInterval LBAuroraDriftOrigin(void) {
 @implementation LBAuroraView {
   NSArray<CALayer *> *_blobs;
   BOOL _driftSuspended;
+  NSMutableArray *_powerObservers;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
   if ((self = [super initWithFrame:frame])) {
@@ -329,11 +333,18 @@ static CFTimeInterval LBAuroraDriftOrigin(void) {
       [a addObject:l];
     }
     _blobs = a;
+    _powerObservers = [NSMutableArray array];
     [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ] withAction:@selector(applyAppearance)];
     for (NSString *name in @[ UIApplicationWillResignActiveNotification, UISceneWillDeactivateNotification ])
       [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(suspendDrift:) name:name object:nil];
     for (NSString *name in @[ UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification, UIAccessibilityReduceMotionStatusDidChangeNotification ])
       [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resumeDrift:) name:name object:nil];
+    for (NSString *name in @[ NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification ]) {
+      __weak typeof(self) weakSelf = self;
+      id observer = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+          usingBlock:^(NSNotification *note) { [weakSelf setNeedsLayout]; }];
+      [_powerObservers addObject:observer];
+    }
   }
   return self;
 }
@@ -351,10 +362,13 @@ static CFTimeInterval LBAuroraDriftOrigin(void) {
   if (UIAccessibilityIsReduceMotionEnabled()) [self stopDrift];
   [self setNeedsLayout];
 }
-- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)dealloc {
+  [NSNotificationCenter.defaultCenter removeObserver:self];
+  for (id observer in _powerObservers) [NSNotificationCenter.defaultCenter removeObserver:observer];
+}
 - (void)layoutSubviews {
   [super layoutSubviews];
-  BOOL animate = self.window && !_driftSuspended && !UIAccessibilityIsReduceMotionEnabled() &&
+  BOOL animate = self.window && !_driftSuspended && LBAllowsExtraWork() && !UIAccessibilityIsReduceMotionEnabled() &&
     UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
     self.window.windowScene.activationState == UISceneActivationStateForegroundActive;
   if (!animate) [self stopDrift];

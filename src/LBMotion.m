@@ -1,3 +1,4 @@
+#import "LBResourcePolicy.h"
 #import "LBMotion.h"
 #import "LB.h"
 #import <objc/runtime.h>
@@ -214,7 +215,24 @@ BOOL LBApplyListMotion(UITableView *table, NSArray<NSString *> *oldIDs, NSArray<
   NSSet<NSString *> *newSet = [NSSet setWithArray:newIDs];
   if (newSet.count != newIDs.count || [NSSet setWithArray:oldIDs].count != oldIDs.count) return NO;
   BOOL structureChanged = ![newIDs isEqualToArray:oldIDs];
-  BOOL animateChange = animated && structureChanged;
+  // Identical order needs neither snapshots nor a second lookup table. Keep
+  // the model callback even when signatures match (metadata may have changed).
+  if (!structureChanged) {
+    NSMutableArray<NSIndexPath *> *rows = [NSMutableArray array];
+    for (NSUInteger i = 0; i < newIDs.count; i++) {
+      if (![oldSignatures[i] isEqual:newSignatures[i]]) [rows addObject:LBRowPath(i)];
+    }
+    [UIView performWithoutAnimation:^{
+      update();
+      if (rows.count) {
+        [table reconfigureRowsAtIndexPaths:rows];
+        [table layoutIfNeeded];
+      }
+      LBRestoreListPosition(table, newIDs, nil, 0, scroll);
+    }];
+    return YES;
+  }
+  BOOL animateChange = animated && LBAllowsExtraWork();
   BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
   UIView *viewport = table.superview;
   NSMutableDictionary<NSString *, NSValue *> *frames = [NSMutableDictionary dictionary];
@@ -235,7 +253,7 @@ BOOL LBApplyListMotion(UITableView *table, NSArray<NSString *> *oldIDs, NSArray<
     NSString *identifier = oldIDs[path.row];
     UITableViewCell *cell = [table cellForRowAtIndexPath:path];
     if (!cell) continue;
-    if (structureChanged && scroll == LBListKeepVisibleRow && !anchor && [newSet containsObject:identifier]) {
+    if (scroll == LBListKeepVisibleRow && !anchor && [newSet containsObject:identifier]) {
       anchor = identifier;
       anchorDistance = CGRectGetMinY([table rectForRowAtIndexPath:path]) - table.contentOffset.y;
     }
@@ -247,7 +265,7 @@ BOOL LBApplyListMotion(UITableView *table, NSArray<NSString *> *oldIDs, NSArray<
       if (snapshot) snapshots[identifier] = snapshot;
     }
   }
-  if (structureChanged) LBClearListMotion(table);
+  LBClearListMotion(table);
 
   NSMutableDictionary<NSString *, id> *before = [NSMutableDictionary dictionaryWithCapacity:oldIDs.count];
   [oldIDs enumerateObjectsUsingBlock:^(NSString *identifier, NSUInteger index, BOOL *stop) {
@@ -260,25 +278,21 @@ BOOL LBApplyListMotion(UITableView *table, NSArray<NSString *> *oldIDs, NSArray<
   }];
 
   [UIView performWithoutAnimation:^{
-    if (structureChanged) {
-      NSOrderedCollectionDifference<NSString *> *difference = [newIDs differenceFromArray:oldIDs
-          withOptions:NSOrderedCollectionDifferenceCalculationInferMoves];
-      [table performBatchUpdates:^{
-        update();
-        for (NSOrderedCollectionChange<NSString *> *change in difference.removals) {
-          NSIndexPath *source = LBRowPath(change.index);
-          if (change.associatedIndex == NSNotFound) [table deleteRowsAtIndexPaths:@[source] withRowAnimation:UITableViewRowAnimationNone];
-          else [table moveRowAtIndexPath:source toIndexPath:LBRowPath(change.associatedIndex)];
-        }
-        for (NSOrderedCollectionChange<NSString *> *change in difference.insertions) {
-          if (change.associatedIndex == NSNotFound) [table insertRowsAtIndexPaths:@[LBRowPath(change.index)] withRowAnimation:UITableViewRowAnimationNone];
-        }
-      } completion:nil];
-    } else {
+    NSOrderedCollectionDifference<NSString *> *difference = [newIDs differenceFromArray:oldIDs
+        withOptions:NSOrderedCollectionDifferenceCalculationInferMoves];
+    [table performBatchUpdates:^{
       update();
-    }
+      for (NSOrderedCollectionChange<NSString *> *change in difference.removals) {
+        NSIndexPath *source = LBRowPath(change.index);
+        if (change.associatedIndex == NSNotFound) [table deleteRowsAtIndexPaths:@[source] withRowAnimation:UITableViewRowAnimationNone];
+        else [table moveRowAtIndexPath:source toIndexPath:LBRowPath(change.associatedIndex)];
+      }
+      for (NSOrderedCollectionChange<NSString *> *change in difference.insertions) {
+        if (change.associatedIndex == NSNotFound) [table insertRowsAtIndexPaths:@[LBRowPath(change.index)] withRowAnimation:UITableViewRowAnimationNone];
+      }
+    } completion:nil];
     if (changed.count) [table reconfigureRowsAtIndexPaths:changed];
-    if (structureChanged || changed.count) [table layoutIfNeeded];
+    [table layoutIfNeeded];
     LBRestoreListPosition(table, newIDs, anchor, anchorDistance, scroll);
   }];
   if (!animateChange) return YES;

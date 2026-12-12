@@ -272,6 +272,7 @@
   __weak typeof(self) weakSelf = self;
   _relativeTimer = [NSTimer scheduledTimerWithTimeInterval:30 repeats:YES block:^(NSTimer *t) { [weakSelf reload]; }];
   [self reload];
+  _relativeTimer.tolerance = 4;
   LBSync *sync = LBSync.shared;
   if ([LBAPI.shared configured] && !sync.lastSync && !sync.lastError && !sync.isSyncing) [sync refresh:nil];
   if (_returnToInitialPage) {

@@ -22,7 +22,11 @@ class WorkspaceGateTests(unittest.TestCase):
         for kind in ('LBInboxViewController', 'LBDashboardViewController', 'LBPostsViewController',
                      'LBMemosTimelineController', 'LBSiteConfigViewController'):
             self.assertIn(kind, unlocked)
-        self.assertLess(rebuild.index('if (!unlocked) {'), rebuild.index('prewarmReader'))
+        self.assertLess(rebuild.index('if (!unlocked) {'), rebuild.index('[self startChatIfActive]'))
+        self.assertNotIn('prewarmReader', APP)
+        self.assertNotIn('prewarmMemoEngine', APP)
+        self.assertIn('[LBPostReaderViewController prewarmReader]', (SRC / 'LBContent.m').read_text())
+        self.assertIn('[LBMemoContentView prewarmMemoEngine]', (SRC / 'LBMemosTimeline.m').read_text())
         self.assertIn('auth.signedIn && !auth.reauthenticationRequired', APP)
 
     def test_account_stays_accessible_as_private_stacks_are_replaced(self):
