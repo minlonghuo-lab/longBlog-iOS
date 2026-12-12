@@ -87,6 +87,8 @@ static BOOL LBMemoPlayable(NSDictionary *resource) {
 
 static LBMemoWarmWeb *LBMemoSharedWarmWeb = nil;
 static BOOL LBMemoWarmScheduled = NO;
+static BOOL LBMemoWarmPreparing = NO;
+static NSUInteger LBMemoWarmEpoch = 0;
 static NSUInteger LBMemoGlobalRevision = 0;
 static void LBMemoReplenishWarmWeb(void);
 static void LBMemoScheduleWarmReplenish(void);
@@ -111,15 +113,17 @@ static void LBMemoReplenishWarmWeb(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ LBMemoReplenishWarmWeb(); });
     return;
   }
-  if (LBMemoSharedWarmWeb) return;
+  if (LBMemoSharedWarmWeb || LBMemoWarmPreparing || !LBReaderMayPrewarm()) return;
   NSURL *directory = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"Reader" isDirectory:YES];
   NSURL *entry = [directory URLByAppendingPathComponent:@"memo-detail.html"];
   if (![NSFileManager.defaultManager fileExistsAtPath:entry.path]) return;
+  LBMemoWarmPreparing = YES;
+  NSUInteger epoch = LBMemoWarmEpoch;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     NSString *core = LBMemoCachedCoreScript(directory);
-    if (!core.length) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (LBMemoSharedWarmWeb) return;
+      LBMemoWarmPreparing = NO;
+      if (!core.length || epoch != LBMemoWarmEpoch || LBMemoSharedWarmWeb || !LBReaderMayPrewarm()) return;
       LBMemoWarmWeb *warm = [LBMemoWarmWeb new];
       warm.entry = entry;
       warm.world = [WKContentWorld worldWithName:@"LongBlogMemoDetail"];
@@ -151,11 +155,12 @@ static void LBMemoReplenishWarmWeb(void) {
 }
 
 static void LBMemoScheduleWarmReplenish(void) {
-  if (LBMemoWarmScheduled) return;
+  if (LBMemoWarmScheduled || LBMemoWarmPreparing || !LBReaderMayPrewarm()) return;
+  NSUInteger epoch = LBMemoWarmEpoch;
   LBMemoWarmScheduled = YES;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     LBMemoWarmScheduled = NO;
-    LBMemoReplenishWarmWeb();
+    if (epoch == LBMemoWarmEpoch) LBMemoReplenishWarmWeb();
   });
 }
 
@@ -271,23 +276,28 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
 + (void)prewarmMemoEngine {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    for (NSString *noteName in @[ LBAppearanceDidChange, LBFontModeDidChange ]) {
+    for (NSString *noteName in @[ LBAppearanceDidChange, LBFontModeDidChange,
+          UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification,
+          NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification ]) {
       [NSNotificationCenter.defaultCenter addObserverForName:noteName object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-        (void)n;
-        if (LBMemoSharedWarmWeb) {
-          LBMemoSharedWarmWeb.bridge.target = nil;
-          [LBMemoSharedWarmWeb.webView stopLoading];
-          [LBMemoSharedWarmWeb.webView.configuration.userContentController removeScriptMessageHandlerForName:@"memoDetail" contentWorld:LBMemoSharedWarmWeb.world];
-          LBMemoSharedWarmWeb = nil;
-          LBMemoScheduleWarmReplenish();
-        }
+        BOOL restyle = [n.name isEqual:LBAppearanceDidChange] || [n.name isEqual:LBFontModeDidChange];
+        if (!restyle && ![n.name isEqual:UIApplicationDidEnterBackgroundNotification] &&
+            ![n.name isEqual:UIApplicationDidReceiveMemoryWarningNotification] && LBReaderMayPrewarm()) return;
+        LBMemoWarmEpoch++;
+        if (!restyle) [LBMemoDetailImageCache() removeAllObjects];
+        LBMemoWarmWeb *idle = LBMemoSharedWarmWeb;
+        LBMemoSharedWarmWeb = nil;
+        idle.bridge.target = nil;
+        [idle.webView stopLoading];
+        [idle.webView.configuration.userContentController removeScriptMessageHandlerForName:@"memoDetail" contentWorld:idle.world];
+        if (restyle && idle) LBMemoScheduleWarmReplenish();
       }];
     }
   });
   LBMemoReplenishWarmWeb();
 }
 + (void)prewarmMemoImages:(NSDictionary *)memo generation:(NSUInteger)generation {
-  if (![memo isKindOfClass:NSDictionary.class] || generation != LBMemosClient.shared.generation) return;
+  if (!LBReaderMayPrewarm() || ![memo isKindOfClass:NSDictionary.class] || generation != LBMemosClient.shared.generation) return;
   NSArray *resources = [memo[@"resourceList"] isKindOfClass:NSArray.class] ? memo[@"resourceList"] : nil;
   if (!resources.count) return;
   NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
@@ -376,14 +386,10 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
   __weak typeof(self) weakSelf = self;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSString *cachedCore = LBMemoCachedCoreScript(directory);
-    static NSString *cachedMermaid = nil;
     NSMutableString *source = [NSMutableString string];
     BOOL complete = cachedCore.length > 0;
     if (complete && needsMermaid) {
-      static dispatch_once_t mermaidOnce;
-      dispatch_once(&mermaidOnce, ^{
-        cachedMermaid = [NSString stringWithContentsOfURL:[directory URLByAppendingPathComponent:@"vendor/mermaid.min.js"] encoding:NSUTF8StringEncoding error:NULL];
-      });
+      NSString *cachedMermaid = LBReaderMermaidScript(directory);
       if (cachedMermaid.length) [source appendFormat:@"\n%@\n;", cachedMermaid];
       else complete = NO;
     }
@@ -690,7 +696,7 @@ static UIImage *LBMemoThumbnail(NSURL *file) {
   for (NSURLSessionTask *task in _tasks) [task cancel];
   // Client owns disk cache lifetime; dropping this view must not redownload.
   [_files removeAllObjects];
-  if (_ready && !_usedMermaidWeb && !_invalidated && _web && _bridge && _world && _entry && _nonce.length && !LBMemoSharedWarmWeb) {
+  if (NSThread.isMainThread && LBReaderMayPrewarm() && _ready && !_usedMermaidWeb && !_invalidated && _web && _bridge && _world && _entry && _nonce.length && !LBMemoSharedWarmWeb) {
     NSUInteger clearRev = ++LBMemoGlobalRevision;
     [_web callAsyncJavaScript:@"window.LBMemoDetail.clear(revision);" arguments:@{@"revision":@(clearRev)} inFrame:nil inContentWorld:_world completionHandler:nil];
     _webHeight.active = NO;

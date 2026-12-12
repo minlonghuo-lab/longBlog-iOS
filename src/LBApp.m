@@ -1,3 +1,4 @@
+#import "LBResourcePolicy.h"
 #import "LBPerformance.h"
 #import "LBLaunchTransition.h"
 #import "LBDraftCloud.h"
@@ -7,7 +8,6 @@
 #import "LBNavigationController.h"
 #import "LBPostReader.h"
 #import "LBMemos.h"
-#import "LBMemoContentView.h"
 #import "LBMemosOutbox.h"
 #import <WebKit/WebKit.h>
 #import <BackgroundTasks/BackgroundTasks.h>
@@ -33,18 +33,12 @@
          [vc isKindOfClass:LBMemosDetailController.class];
 }
 - (UITabBarMinimizeBehavior)desiredMinimizePolicyForViewController:(UIViewController *)vc {
-  // Bottom bar strictly hides on detail push and shows on list return; never
-  // shrink/collapse into a floating circle.
-  BOOL isReader = [vc isKindOfClass:LBPostReaderViewController.class];
-  BOOL reader = isReader;
-  if (reader && [(LBPostReaderViewController *)vc memoPreview]) reader = NO;
-  (void)reader;
+  // List/detail transitions use explicit visibility rather than minimization.
   return UITabBarMinimizeBehaviorNever;
 }
 - (void)applyPolicyForViewController:(UIViewController *)vc {
-  if (self.tabBarMinimizeBehavior != UITabBarMinimizeBehaviorNever) {
-    self.tabBarMinimizeBehavior = UITabBarMinimizeBehaviorNever;
-  }
+  UITabBarMinimizeBehavior desired = [self desiredMinimizePolicyForViewController:vc];
+  if (self.tabBarMinimizeBehavior != desired) self.tabBarMinimizeBehavior = desired;
   BOOL hideTabBar = [self shouldHideTabBarForViewController:vc];
   if (self.isTabBarHidden != hideTabBar) {
     [self setTabBarHidden:hideTabBar animated:LBShouldAnimate(YES)];
@@ -329,7 +323,8 @@ UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
 
   [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:LBRefreshTaskID usingQueue:nil
                                                    launchHandler:^(BGTask *task) { [self handleRefresh:(BGAppRefreshTask *)task]; }];
-  if (LBWorkspaceUnlocked()) [LBMemoOutboxManager.shared resumePendingIfNeeded];
+  if (app.applicationState == UIApplicationStateBackground && LBWorkspaceUnlocked())
+    [LBMemoOutboxManager.shared resumePendingIfNeeded];
   return YES;
 }
 - (UISceneConfiguration *)application:(UIApplication *)app configurationForConnectingSceneSession:(UISceneSession *)s
@@ -407,7 +402,9 @@ UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
 @end
 
 @implementation LBSceneDelegate {
-  LBInboxViewController *_inbox;
+  // UITab may request its provider more than once. Keep only materialized
+  // stacks, so changing accounts never needs to ask UIKit for inactive tabs.
+  NSMutableDictionary<NSString *, UINavigationController *> *_stacks;
   LBTabBarController *_tabs;
   UITab *_inboxTab;
   __weak LBLaunchTransition *_launchTransition;
@@ -420,9 +417,6 @@ UIBarButtonItem *LBAccountBarButton(UIViewController *controller) {
 }
 static UINavigationController *navFor(UIViewController *vc) {
   LBNavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:vc];
-  // Keep the stable title/search geometry from 1.4. Background blending belongs
-  // to LBNavigationController, not an abruptly ending navigation-bar rectangle.
-  nav.navigationBar.prefersLargeTitles = NO;
   return nav;
 }
 - (UIViewController *)lockedRootForTabID:(NSString *)identifier title:(NSString *)title {
@@ -435,6 +429,33 @@ static UINavigationController *navFor(UIViewController *vc) {
   return locked;
 }
 
+- (UIViewController *)rootForTab:(UITab *)tab {
+  NSString *identifier = tab.identifier;
+  if (_showingWorkspace && _workspaceIdentityEra == LBAuthSession.shared.identityEra && LBWorkspaceUnlocked()) {
+    if ([identifier isEqualToString:@"dashboard"]) return [LBDashboardViewController new];
+    if ([identifier isEqualToString:@"inbox"]) return [LBInboxViewController new];
+    if ([identifier isEqualToString:@"posts"]) return [LBPostsViewController new];
+    if ([identifier isEqualToString:@"memos"]) return [[LBMemosTimelineController alloc] initWithArchived:NO];
+    if ([identifier isEqualToString:@"config"]) {
+      LBSiteConfigViewController *config = [LBSiteConfigViewController new];
+      __weak LBTabBarController *tabs = _tabs;
+      config.returnToPreviousTab = ^{ [tabs returnFromConfig]; };
+      return config;
+    }
+  }
+  return [self lockedRootForTabID:identifier title:tab.title];
+}
+
+- (UINavigationController *)stackForTab:(UITab *)tab {
+  UINavigationController *navigation = _stacks[tab.identifier];
+  if (!navigation) {
+    navigation = navFor([self rootForTab:tab]);
+    _stacks[tab.identifier] = navigation;
+    navigation.delegate = _tabs;
+  }
+  return navigation;
+}
+
 - (void)installTabs {
   NSArray *specs = @[
     @[ @"dashboard", @"仪表盘", @"gauge.with.dots.needle.67percent" ],
@@ -444,12 +465,13 @@ static UINavigationController *navFor(UIViewController *vc) {
     @[ @"config", @"配置", @"slider.horizontal.3" ],
   ];
   NSMutableArray<UITab *> *tabs = [NSMutableArray arrayWithCapacity:specs.count];
+  _stacks = [NSMutableDictionary dictionaryWithCapacity:specs.count];
+  __weak typeof(self) weakSelf = self;
   for (NSArray<NSString *> *spec in specs) {
-    UIViewController *locked = [self lockedRootForTabID:spec[0] title:spec[1]];
-    UINavigationController *navigation = navFor(locked);
-    navigation.delegate = _tabs;
     UITab *tab = [[UITab alloc] initWithTitle:spec[1] image:[UIImage systemImageNamed:spec[2]] identifier:spec[0]
-                     viewControllerProvider:^UIViewController *(UITab *item) { return navigation; }];
+                     viewControllerProvider:^UIViewController *(UITab *item) {
+      return [weakSelf stackForTab:item] ?: [UIViewController new];
+    }];
     if ([tab.identifier isEqualToString:@"inbox"]) _inboxTab = tab;
     [tabs addObject:tab];
   }
@@ -476,29 +498,21 @@ static UINavigationController *navFor(UIViewController *vc) {
   if (_hasRenderedWorkspace && _showingWorkspace == unlocked &&
       _workspaceIdentityEra == identityEra) return;
 
-  BOOL replaceRoots = unlocked || _hasRenderedWorkspace || LBAuthSession.shared.reauthenticationRequired;
   [_launchTransition finish];
   if (_showingWorkspace) [self dismissWorkspacePresentation];
   _hasRenderedWorkspace = YES;
   _showingWorkspace = unlocked;
   _workspaceIdentityEra = identityEra;
-  _inbox = nil;
   _inboxTab.badgeValue = nil;
-  NSDictionary<NSString *, UIViewController *> *workspace = @{};
-  if (unlocked) {
-    _inbox = [LBInboxViewController new];
-    LBSiteConfigViewController *config = [LBSiteConfigViewController new];
-    __weak LBTabBarController *tabs = _tabs;
-    config.returnToPreviousTab = ^{ [tabs returnFromConfig]; };
-    workspace = @{
-      @"dashboard": [LBDashboardViewController new], @"inbox": _inbox, @"posts": [LBPostsViewController new],
-      @"memos": [[LBMemosTimelineController alloc] initWithArchived:NO], @"config": config
-    };
-  }
-  if (replaceRoots) {
+  // UIKit may synchronously load the selected tab while installing it.
+  // Publish the new identity above before allowing any factory to run.
+  if (!_stacks) {
+    [self installTabs];
+  } else {
     for (UITab *tab in _tabs.tabs) {
-      UINavigationController *navigation = (UINavigationController *)tab.viewController;
-      UIViewController *root = workspace[tab.identifier] ?: [self lockedRootForTabID:tab.identifier title:tab.title];
+      UINavigationController *navigation = _stacks[tab.identifier];
+      if (!navigation) continue;
+      UIViewController *root = [self rootForTab:tab];
       [navigation setViewControllers:@[ root ] animated:NO];
     }
   }
@@ -525,8 +539,6 @@ static UINavigationController *navFor(UIViewController *vc) {
         });
       });
     }
-    [LBPostReaderViewController prewarmReader];
-    [LBMemoContentView prewarmMemoEngine];
   });
 }
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)opts {
@@ -538,13 +550,13 @@ static UINavigationController *navFor(UIViewController *vc) {
   self.window.tintColor = LBTheme.accent;
   _tabs = [LBTabBarController new];
   _tabs.tabBarMinimizeBehavior = UITabBarMinimizeBehaviorNever;
-  [self installTabs];
   [self rebuildTabsForSession];
   self.window.rootViewController = _tabs;
   self.window.backgroundColor = LBTheme.paper;
   [self.window makeKeyAndVisible];
   LBMeasureEnd("Scene setup");
-  if (!opts.URLContexts.count && !opts.userActivities.count && !opts.notificationResponse && !opts.shortcutItem) {
+  if (_showingWorkspace && LBAllowsExtraWork() && !UIAccessibilityIsReduceMotionEnabled() &&
+      !UIAccessibilityIsVoiceOverRunning() && !opts.URLContexts.count && !opts.userActivities.count && !opts.notificationResponse && !opts.shortcutItem) {
     UINavigationController *navigation = (UINavigationController *)_tabs.selectedTab.viewController;
     UIViewController *page = navigation.topViewController;
     UILabel *title = [page isKindOfClass:LBDashboardViewController.class]
@@ -559,11 +571,7 @@ static UINavigationController *navFor(UIViewController *vc) {
   [center addObserver:self selector:@selector(ownerSessionDidChange:) name:LBAuthSessionDidChangeNotification object:nil];
   __weak typeof(self) weakSelf = self;
   _openSessionObserver = [center addObserverForName:LBOpenSessionRequest object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-    typeof(self) owner = weakSelf;
-    if (!owner || !LBWorkspaceUnlocked() || !owner->_inbox) return;
-    [owner->_launchTransition finish];
-    owner->_tabs.selectedTab = owner->_inboxTab;
-    [owner->_inbox openSession:n.userInfo[@"sessionId"] animated:LBShouldAnimate(YES)];
+    [weakSelf openSession:n.userInfo[@"sessionId"]];
   }];
   _syncObserver = [center addObserverForName:LBSyncDidChange object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
     typeof(self) owner = weakSelf;
@@ -571,6 +579,21 @@ static UINavigationController *navFor(UIViewController *vc) {
     NSInteger unread = LBWorkspaceUnlocked() && LBAPI.shared.configured ? LBSync.shared.unreadCount : 0;
     owner->_inboxTab.badgeValue = unread > 0 ? [NSString stringWithFormat:@"%ld", (long)unread] : nil;
   }];
+  UNNotificationResponse *response = opts.notificationResponse;
+  if ([response.actionIdentifier isEqual:UNNotificationDefaultActionIdentifier]) {
+    [self openSession:response.notification.request.content.userInfo[@"sessionId"]];
+  }
+}
+- (void)openSession:(NSString *)sid {
+  if (![sid isKindOfClass:NSString.class] || sid.length != 32 || !LBWorkspaceUnlocked() ||
+      !_showingWorkspace || _workspaceIdentityEra != LBAuthSession.shared.identityEra || !LBAPI.shared.configured) return;
+  [_launchTransition finish];
+  _tabs.selectedTab = _inboxTab;
+  UINavigationController *navigation = [self stackForTab:_inboxTab];
+  UIViewController *root = navigation.viewControllers.firstObject;
+  if ([root isKindOfClass:LBInboxViewController.class]) {
+    [(LBInboxViewController *)root openSession:sid animated:LBShouldAnimate(YES)];
+  }
 }
 - (void)ownerSessionDidChange:(NSNotification *)notification {
   [self rebuildTabsForSession];
@@ -584,12 +607,26 @@ static UINavigationController *navFor(UIViewController *vc) {
   [UNUserNotificationCenter.currentNotificationCenter requestAuthorizationWithOptions:
       UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge completionHandler:^(BOOL ok, NSError *e) {}];
 }
-- (void)dealloc {
+- (void)removeSceneObservers {
   NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
   [center removeObserver:self];
   if (_openSessionObserver) [center removeObserver:_openSessionObserver];
   if (_syncObserver) [center removeObserver:_syncObserver];
+  _openSessionObserver = nil;
+  _syncObserver = nil;
 }
+- (void)sceneDidDisconnect:(UIScene *)scene {
+  [self removeSceneObservers];
+  [_launchTransition finish];
+  [LBSync.shared stopForegroundPolling];
+  _hasRenderedWorkspace = NO;
+  _showingWorkspace = NO;
+  _stacks = nil;
+  _inboxTab = nil;
+  _tabs = nil;
+  self.window = nil;
+}
+- (void)dealloc { [self removeSceneObservers]; }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
   [_launchTransition play];
   [LBDraftCloud.shared setForeground:YES];

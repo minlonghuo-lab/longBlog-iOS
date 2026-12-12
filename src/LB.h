@@ -2,7 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
-#if LB_SWIFT_TERMINAL
+#if LB_SWIFT_CORE
 #import "LongBlogCore-Swift.h"
 #endif
 
@@ -60,7 +60,7 @@ typedef NS_ENUM(NSInteger, LBAppearanceMode) {
 @end
 
 #pragma mark - Data
-#if !LB_SWIFT_TERMINAL
+#if !LB_SWIFT_CORE
 @interface LBMessage : NSObject
 @property (nonatomic, copy) NSString *mid, *sender, *text;
 @property (nonatomic) long long createdAt;

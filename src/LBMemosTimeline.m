@@ -1,3 +1,4 @@
+#import "LBResourcePolicy.h"
 #import "LBImageLightbox.h"
 #import "LBMotion.h"
 #import "LBTransferProgressView.h"
@@ -241,6 +242,7 @@
 }
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated]; _visible = YES; _openingDetail = NO;
+  [LBMemoContentView prewarmMemoEngine];
   [self updateNavigationActionsAnimated:YES];
   // Avoid redundant full array diff + menu reconstruction when popping back
   // from memo detail untouched; keeps zoom-back locked at 120Hz.
@@ -842,6 +844,7 @@
   if (waiters) { if (iv) [waiters addObject:iv]; return; }
   if (!iv) {
     // Reserve capacity for visible rows and avoid disk lookup on cache hits.
+    if (!LBAllowsExtraWork()) return;
     if (_thumbnailQueue.operationCount >= 4) return;
     local = [LBMemosClient.shared cachedResource:resource];
     if (!local.isFileURL) return;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline dashboard source contracts, not UIKit/device timing or FPS evidence.
+"""Dashboard source contracts and Swift Observation fixtures. No UIKit timing or FPS evidence.
 
 Run: python3 -m unittest discover -s tests -p test_dashboard_performance.py -v
 These deliberately separate one-time construction, value-only updates, and the
@@ -7,9 +7,15 @@ host-configuration-only reconciliation exception. No API/network is exercised.
 """
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 
-SOURCE = (Path(__file__).resolve().parents[1] / 'src' / 'LBDashboard.m').read_text()
+SRC = Path(__file__).resolve().parents[1] / 'src'
+SOURCE = (SRC / 'LBDashboard.m').read_text()
+SWIFT = (SRC / 'Swift' / 'Dashboard.swift').read_text()
 
 
 def method(name, source=SOURCE):
@@ -182,17 +188,52 @@ class DashboardPerformanceContracts(unittest.TestCase):
         hero = method('updateHeroFromSiteData')
         for text in ['PUBLIC_SITE_TITLE', 'deployState:&deployColor pending:NULL']:
             self.assertIn(text, hero)
-        for text in ['@max.publishedAt', '@"displayTs"', '@"createdTs"',
+        # The dashboard reads the public RSS snapshot and full public memo
+        # list. The old deployment heartbeat and local-post count are gone.
+        for text in ['d.publicArticleStats', 'publicArticles[@"latest"]', 'publicArticles[@"count"]',
+                     'memos.count', '@"displayTs"', '@"createdTs"',
                      '[LBSync.shared unreadCount]', 'LBSync.shared.sessions.count',
-                     '10 * 60 * 1000', '_setupNotice.hidden = LBGitHub.shared.configured',
+                     '_setupNotice.hidden = LBGitHub.shared.configured',
                      '_deployCard.userInteractionEnabled = d.head[@"url"] != nil']:
             self.assertIn(text, values)
         self.assertIn('@selector(openCommit)', build)
         self.assertIn('LBSiteData.shared.head[@"url"]', method('openCommit'))
-        self.assertIn('LBStore.siteURL', method('openSite'))
-        self.assertIn('LBPresentSettings(self)', method('openSettings'))
+        self.assertIn('LBStore.siteURL', values)
+        self.assertIn('LBAccountBarButton(self)', method('viewDidLoad'))
+        self.assertIn('LBPresentSettingsFromBarButton(source, weakItem)', (SRC / 'LBApp.m').read_text())
         self.assertIn('LBNotice(', build)
-        self.assertIn('[w openSettings]', build)
+        self.assertIn('LBStartUnifiedSignIn(w)', build)
+
+    def test_mixed_stats_uses_one_child_and_the_same_visible_workspace(self):
+        build, values = method('buildDashboard'), method('updateValues')
+        self.assertIn('return _heroCard.hidden ? nil : _name', method('launchTitleLabel'))
+        self.assertEqual(SOURCE.count('[[LBDashboardStats alloc]'), 1)
+        self.assertLess(build.index('[self addChildViewController:host]'),
+                        build.index('[_stack addArrangedSubview:host.view]'))
+        self.assertLess(build.index('[_stack addArrangedSubview:host.view]'),
+                        build.index('[host didMoveToParentViewController:self]'))
+        self.assertIn('host.view.hidden = !authed', build)
+        self.assertIn('_stats.controller.view.hidden = !authed', values)
+        self.assertIn('[w isActiveDashboard] && LBGitHub.shared.configured', build)
+        self.assertIn('[w selectTab:tab]', build)
+        self.assertIn('[_stats update:(NSInteger)index value:value detail:', method('updateStat'))
+        self.assertIn('[_stats setUnread:inboxConfigured && unread > 0]', values)
+        self.assertIn('LBFontModeDidChange', method('viewDidLoad'))
+        self.assertIn('[_stats setSystemFont:LBTheme.usesSystemFont]', values)
+        self.assertIn('host.sizingOptions = .intrinsicContentSize', SWIFT)
+        self.assertIn('typeSize.isAccessibilitySize', SWIFT)
+        self.assertIn('.accessibilityValue(', SWIFT)
+        self.assertIn('accessibilityReduceMotion', SWIFT)
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler not installed")
+    def test_card_observation_and_navigation(self):
+        with tempfile.TemporaryDirectory() as work:
+            binary = Path(work) / "dashboard-fixtures"
+            linker = ["-use-ld=lld"] if sys.platform == "linux" and shutil.which("ld.lld") else []
+            subprocess.run(["swiftc", *linker, "-swift-version", "6", "-warnings-as-errors",
+                            "-D", "LB_DASHBOARD_TESTS", SRC / "Swift/Dashboard.swift",
+                            Path(__file__).with_name("DashboardFixtures.swift"), "-o", binary], check=True)
+            subprocess.run([binary], check=True, timeout=30)
 
     def test_polling_is_visible_foreground_only_and_weak(self):
         timer = method('becameActive')

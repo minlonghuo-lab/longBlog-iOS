@@ -4,6 +4,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Matches the secondary article action across list and reader navigation items.
 FOUNDATION_EXPORT NSString *const LBArticleNavigationActionsIdentifier;
 
+/// Shared by article and memo renderers. Consult on main for speculative
+/// work only. Load diagram source on a worker, only for documents using it.
+FOUNDATION_EXPORT BOOL LBReaderMayPrewarm(void);
+FOUNDATION_EXPORT NSString *LBReaderMermaidScript(NSURL *directory);
+
 /// Local, isolated-world article renderer. Does not receive API/GitHub credentials.
 @interface LBPostReaderViewController : UIViewController
 + (void)prewarmReader;

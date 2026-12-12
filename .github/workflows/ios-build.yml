@@ -7,7 +7,9 @@ on:
       - 'project.yaml'
       - 'tools/build_xcode.py'
       - 'tools/ios_sdk.py'
-      - 'tests/TerminalFixtures.swift'
+      - 'tests/*.swift'
+      - 'tests/SimulatorSmoke.m'
+      - 'tests/run_simulator.sh'
       - '.github/workflows/ios-build.yml'
 permissions:
   contents: read
@@ -30,6 +32,11 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           xcrun swiftc -swift-version 6 -O src/Swift/*.swift tests/TerminalFixtures.swift -o "$RUNNER_TEMP/fixtures"
           "$RUNNER_TEMP/fixtures"
+          for name in Dashboard Settings; do
+            define=$(echo "$name" | tr '[:lower:]' '[:upper:]')
+            MACOSX_DEPLOYMENT_TARGET=14.0 xcrun swiftc -swift-version 6 -D "LB_${define}_TESTS" "src/Swift/$name.swift" "tests/${name}Fixtures.swift" -o "$RUNNER_TEMP/$name"
+            "$RUNNER_TEMP/$name"
+          done
       - name: Compile, link and verify ad hoc package
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -43,9 +50,19 @@ jobs:
           codesign --verify --strict "$app"
           xcrun vtool -show-build "$app/longBlog"
           plutil -p "$app/Info.plist"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: longBlog-iOS
           path: build/xcode/longBlog.ipa
+          retention-days: 7
+          if-no-files-found: error
+      - name: Launch app and verify SwiftUI on a clean simulator
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" tools/build_xcode.py --simulator-smoke
+          bash tests/run_simulator.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: simulator-reports
+          path: build/xcode/simulator/reports/
           retention-days: 7
           if-no-files-found: error

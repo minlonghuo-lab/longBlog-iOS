@@ -1,3 +1,4 @@
+#import "LBResourcePolicy.h"
 #import "LBLayout.h"
 #import "LBAuth.h"
 #import <objc/runtime.h>
@@ -19,12 +20,19 @@
   UIStackView *_stack;
   NSTimer *_tick, *_pendingTick;
   UILabel *_prompt, *_name, *_subtitle, *_deployChip, *_commitMessage;
+#if LB_SWIFT_CORE
+  LBDashboardStats *_stats;
+#else
   NSMutableArray<UILabel *> *_statValues, *_statDetails;
   NSMutableArray<UIImageView *> *_statIcons;
   NSMutableArray<UIVisualEffectView *> *_statCards;
+#endif
   UIStackView *_commitRow, *_headErrorRow, *_buildRow, *_certStack;
   UIVisualEffectView *_heroCard, *_deployCard, *_certCard, *_setupNotice;
-  UIView *_statsRowTop, *_statsRowBottom, *_deployHeader, *_certHeader;
+  UIView *_deployHeader, *_certHeader;
+#if !LB_SWIFT_CORE
+  UIView *_statsRowTop, *_statsRowBottom;
+#endif
   NSMutableDictionary<NSString *, UIStackView *> *_certRows;
   NSArray<NSString *> *_certHosts;
   NSString *_envText, *_buildDateText;
@@ -117,6 +125,9 @@
   for (NSString *n in @[ LBSiteDataDidChange, LBSyncDidChange ])
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestUpdate) name:n object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestUpdate) name:LBAuthSessionDidChangeNotification object:nil];
+#if LB_SWIFT_CORE
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestUpdate) name:LBFontModeDidChange object:nil];
+#endif
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(requestUpdate) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
   for (NSString *n in @[ UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification ])
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive) name:n object:nil];
@@ -170,6 +181,7 @@
       else [LBSiteData.shared monitorDeploy];
     }];
   }
+  _tick.tolerance = 4;
   if (!_pendingTick) {
     __weak typeof(self) w = self;
     // Default run-loop mode deliberately pauses during touch tracking.
@@ -178,9 +190,10 @@
       LBDashboardViewController *s = w;
       if (!s || ![s isActiveDashboard] || !LBGitHub.shared.configured || s->_scroll.tracking || s->_scroll.dragging ||
           s->_scroll.decelerating || s->_refreshInFlight || s->_refreshSettling) return;
-      if ([LBSiteData.shared wantsFastDeployChecks]) [LBSiteData.shared monitorDeploy];
+      if (LBAllowsExtraWork() && [LBSiteData.shared wantsFastDeployChecks]) [LBSiteData.shared monitorDeploy];
     }];
   }
+  _pendingTick.tolerance = .6;
   if (LBGitHub.shared.configured) {
     if (!_initialRefreshStarted) {
       [self startInitialRefresh];
@@ -327,6 +340,7 @@
   s.layoutMarginsRelativeArrangement = YES;
   return s;
 }
+#if !LB_SWIFT_CORE
 - (UIView *)stat:(NSString *)icon value:(NSString *)value title:(NSString *)title detail:(NSString *)detail
            color:(UIColor *)color action:(void (^)(void))action {
   UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:icon]];
@@ -386,9 +400,10 @@
     if (a) a();
   }
 }
+#endif
 - (void)updateDeployPulse:(UIColor *)color {
   CALayer *l = _deployChip.layer;
-  if (!LBShouldAnimate(YES) || [color isEqual:LBTheme.muted]) {
+  if (!LBShouldAnimate(YES) || !LBAllowsExtraWork() || [color isEqual:LBTheme.muted]) {
     [l removeAnimationForKey:@"deployBreathe"];
     l.transform = CATransform3DIdentity;
     return;
@@ -408,6 +423,7 @@
   UITabBarController *tbc = self.tabBarController;
   for (UITab *tab in tbc.tabs) if ([tab.identifier isEqualToString:identifier]) tbc.selectedTab = tab;
 }
+#if !LB_SWIFT_CORE
 - (UIView *)row:(NSArray<UIView *> *)views {
   UIStackView *s = [[UIStackView alloc] initWithArrangedSubviews:views];
   s.axis = UILayoutConstraintAxisHorizontal;
@@ -416,6 +432,7 @@
   s.spacing = 12;
   return s;
 }
+#endif
 - (UIView *)line:(NSString *)icon color:(UIColor *)color title:(NSString *)title detail:(NSString *)detail {
   UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:icon]];
   iv.tintColor = color;
@@ -493,8 +510,10 @@
 
 #pragma mark Stable hierarchy
 - (void)buildDashboard {
+#if !LB_SWIFT_CORE
   _statValues = [NSMutableArray array]; _statDetails = [NSMutableArray array];
   _statIcons = [NSMutableArray array]; _statCards = [NSMutableArray array];
+#endif
   _certRows = [NSMutableDictionary dictionary];
   _prompt = [self label:@"" font:[LBTheme mono:12 weight:UIFontWeightMedium] color:LBTheme.accent];
   _name = [self label:@"longBlog" font:[LBTheme rounded:30 weight:UIFontWeightHeavy] color:LBTheme.ink];
@@ -514,6 +533,17 @@
   _setupNotice = [self card:notice tint:LBTheme.accentSoft radius:28];
   _setupNotice.hidden = authed;
   [_stack addArrangedSubview:_setupNotice];
+#if LB_SWIFT_CORE
+  _stats = [[LBDashboardStats alloc] initWithInk:LBTheme.ink muted:LBTheme.muted accent:LBTheme.accent
+                                   systemFont:LBTheme.usesSystemFont select:^(NSString *tab) {
+    if ([w isActiveDashboard] && LBGitHub.shared.configured) [w selectTab:tab];
+  }];
+  UIViewController *host = _stats.controller;
+  [self addChildViewController:host];
+  host.view.hidden = !authed;
+  [_stack addArrangedSubview:host.view];
+  [host didMoveToParentViewController:self];
+#else
   _statsRowTop = [self row:@[
     [self stat:@"doc.richtext" value:@"…" title:@"文章" detail:@"" color:LBTheme.accent action:^{ [w selectTab:@"posts"]; }],
     [self stat:@"text.bubble" value:@"…" title:@"公开说说" detail:@"" color:UIColor.systemTealColor action:^{ [w selectTab:@"memos"]; }],
@@ -526,6 +556,7 @@
   ]];
   _statsRowBottom.hidden = !authed;
   [_stack addArrangedSubview:_statsRowBottom];
+#endif
   _deployHeader = [self sectionTitle:@"部署"];
   _deployHeader.hidden = !authed;
   [_stack addArrangedSubview:_deployHeader];
@@ -590,9 +621,13 @@
   }
 }
 - (void)updateStat:(NSUInteger)index value:(NSString *)value detail:(NSString *)detail {
+#if LB_SWIFT_CORE
+  [_stats update:(NSInteger)index value:value detail:detail ?: @""];
+#else
   [self setText:value label:_statValues[index]];
   [self setText:detail label:_statDetails[index]];
   _statCards[index].accessibilityValue = detail.length ? [NSString stringWithFormat:@"%@，%@", value, detail] : value;
+#endif
 }
 - (void)updateEnvCache:(LBSiteData *)data {
   // Content, not just SHA: didCommitEnv deliberately clears envSha, and reset
@@ -666,6 +701,10 @@
   }
   [self updateStat:2 value:inboxConfigured && hasInboxCount ? [NSString stringWithFormat:@"%lu", (unsigned long)live] : @"—"
              detail:inboxDetail];
+#if LB_SWIFT_CORE
+  [_stats setUnread:inboxConfigured && unread > 0];
+  [_stats setSystemFont:LBTheme.usesSystemFont];
+#else
   UIColor *inboxColor = unread ? UIColor.systemRedColor : UIColor.systemIndigoColor;
   if (![_statIcons[2].tintColor isEqual:inboxColor]) {
     _statIcons[2].tintColor = inboxColor;
@@ -673,6 +712,7 @@
     effect.interactive = YES; effect.tintColor = [inboxColor colorWithAlphaComponent:0.10];
     _statCards[2].effect = effect;
   }
+#endif
   NSString *friendsDetail = d.errors[@"env"].localizedDescription ?: (LBGitHub.shared.configured ? @"加载中" : @"需登录站长账号");
   if (_friendIndexes) friendsDetail = [NSString stringWithFormat:@"共 %lu 个，%ld 个展示", (unsigned long)_friendIndexes.count, (long)_enabledFriends];
   [self updateStat:3 value:_friendIndexes ? [NSString stringWithFormat:@"%ld", (long)_enabledFriends] : @"—"
@@ -736,8 +776,12 @@
   UIColor *navTint = authed ? [UIColor colorWithRed:0.1 green:0.75 blue:0.4 alpha:1.0] : LBTheme.muted;
   if (![_navSyncIcon.tintColor isEqual:navTint]) _navSyncIcon.tintColor = navTint;
   _heroCard.hidden = !authed;
+#if LB_SWIFT_CORE
+  _stats.controller.view.hidden = !authed;
+#else
   _statsRowTop.hidden = !authed;
   _statsRowBottom.hidden = !authed;
+#endif
   _deployHeader.hidden = !authed;
   _deployCard.hidden = !authed;
   _certHeader.hidden = !authed;

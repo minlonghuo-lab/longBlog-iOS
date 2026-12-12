@@ -47,7 +47,10 @@ class InstantMemoContracts(unittest.TestCase):
 
     def test_cold_bundle_loading_is_background_and_cancellable(self):
         prepare = method(CONTENT, '- (void)prepareWebView', '- (void)displayMemo:')
-        self.assertLess(prepare.index('dispatch_get_global_queue'), prepare.index('stringWithContentsOfURL'))
+        for loader in ('LBMemoCachedCoreScript(directory)', 'LBReaderMermaidScript(directory)'):
+            self.assertLess(prepare.index('dispatch_get_global_queue'), prepare.index(loader))
+            self.assertLess(prepare.index(loader), prepare.index('dispatch_get_main_queue'))
+        self.assertNotIn('static NSString *cachedMermaid', prepare)
         self.assertLess(prepare.index('dispatch_get_main_queue'), prepare.index('installWebViewWithSource:source'))
         self.assertIn('epoch != self->_webEpoch', prepare)
         self.assertIn('![self currentRevision:self->_revision]', prepare)

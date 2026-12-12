@@ -78,7 +78,9 @@
 
 ## 架构
 
-主体是 **Objective-C + UIKit**。应用导航、列表、表单、编辑器和媒体交互由原生组件负责；WebKit 主要用于离线文章/说说格式化阅读与图表预览，不是把线上管理后台套进 WebView，Xcode 混编版使用 Swift 6 实现终端留言的异步 HTTP 传输、响应解码、消息与会话模型。Minis 保留 Objective-C 实现，两条路径共用票据、分页、身份检查与存储格式。
+应用使用 **Swift 6、SwiftUI 和 Objective-C + UIKit 混编**。4.0 起，仪表盘统计卡片、外观和 LJH 专属字体设置使用 SwiftUI 与 Observation。导航、编辑器、列表和媒体交互继续由 UIKit 管理。WebKit 负责离线文章和说说排版、图表预览。Minis 兼容版保留 Objective-C 界面和传输实现。
+
+留言使用 Swift 异步 HTTP、消息与会话模型。同一登录身份、票据和请求上下文中的并发 GET 可共享传输，写入独立执行。两种构建共用账号校验、分页规则与存储格式。4.1 起，文章与说说页面按需预热，系统内存紧张时回收闲置渲染资源。低电量或长时间无新消息时，前台轮询频率会降低。
 
 ```mermaid
 flowchart TD
@@ -124,7 +126,7 @@ flowchart TD
 
 ```text
 .
-├── src/                 # Objective-C 源码、头文件及 Swift/ 终端模块
+├── src/                 # Objective-C 源码、头文件及 Swift/ 界面与留言模块
 ├── resources/           # 图标与离线阅读器资源
 │   └── Reader/          # HTML、CSS、JS 与第三方渲染资源
 ├── tools/               # 本地构建、资源整理和文章迁移工具
@@ -169,7 +171,7 @@ flowchart TD
 python3 tools/build_xcode.py
 ```
 
-脚本用 `xcrun --sdk iphoneos --show-sdk-path` 选择当前 Xcode 的设备 SDK，也接受显式 `IOS_SDK`。只会使用已安装的 SDK。最低系统保持 iOS 26.0。Swift 生成 `LongBlogCore-Swift.h`，clang 通过 `LB_SWIFT_TERMINAL=1` 编译调用方并排除重复实现，最后由 swiftc 链接。输出为临时签名的 `build/xcode/longBlog.ipa`，安装前仍需对应设备的有效签名。与 Minis 共用 `project.yaml` 中的版本、应用标识、资源和 Info.plist 配置。
+脚本用 `xcrun --sdk iphoneos --show-sdk-path` 选择当前 Xcode 的设备 SDK，也接受显式 `IOS_SDK`。只会使用已安装的 SDK。最低系统保持 iOS 26.0。Swift 生成 `LongBlogCore-Swift.h`，clang 通过 `LB_SWIFT_CORE=1` 编译调用方并排除重复实现，最后由 swiftc 链接。输出为临时签名的 `build/xcode/longBlog.ipa`，安装前仍需对应设备的有效签名。与 Minis 共用 `project.yaml` 中的版本、应用标识、资源和 Info.plist 配置。
 
 运行 `python3 tools/build_xcode.py --objc-only` 可用 Apple clang 验证纯 Objective-C 代码路径，输出在 `build/xcode/objc/`。这项检查不包含 Minis 自身的链接器。CI 会打印实际 SDK，并保留混编 IPA 构建产物 7 天。
 
@@ -200,6 +202,17 @@ python3 tools/build_local.py /path/to/ios-dev/scripts/mk.py
 ```sh
 python3 -m unittest discover -s tests -p 'test_swift_terminal.py'
 python3 -m unittest discover -s tests -p 'test_sdk_selection.py'
+python3 -m unittest discover -s tests -p 'test_dashboard_performance.py'
+python3 -m unittest discover -s tests -p 'test_swift_settings.py'
+python3 -m unittest discover -s tests -p 'test_polling41.py'
+python3 -m unittest discover -s tests -p 'test_reader_resources41.py'
+```
+
+在 Apple 芯片 Mac 上安装 iOS 26 或更新的模拟器运行时后，执行以下命令检查首次启动、五个未登录标签和三个 SwiftUI 组件。测试会创建、使用并删除一个全新的模拟器，示例数据来自本地。只在模拟器测试版中编译 `tests/SimulatorSmoke.m`。
+
+```sh
+python3 tools/build_xcode.py --simulator-smoke
+bash tests/run_simulator.sh
 ```
 
 Swift 测试需要 Swift 6，使用本地 URLProtocol，无需真实凭据。SDK 选择测试使用临时模拟工具。两者均不能替代 iOS 构建。性能采集与对照见 [Performance.md](docs/Performance.md)。

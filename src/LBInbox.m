@@ -151,6 +151,7 @@
   UILabel *_emptyTitle, *_emptyBody;
   UIButton *_emptyButton;
   NSString *_pendingOpen;
+  NSUInteger _openRevision;
   NSArray<LBSession *> *_displaySessions;
   NSArray<NSString *> *_displaySignatures;
   NSString *_rowsSignature;
@@ -271,6 +272,7 @@
   __weak typeof(self) weakSelf = self;
   _relativeTimer = [NSTimer scheduledTimerWithTimeInterval:30 repeats:YES block:^(NSTimer *t) { [weakSelf reload]; }];
   [self reload];
+  _relativeTimer.tolerance = 4;
   LBSync *sync = LBSync.shared;
   if ([LBAPI.shared configured] && !sync.lastSync && !sync.lastError && !sync.isSyncing) [sync refresh:nil];
   if (_returnToInitialPage) {
@@ -510,7 +512,8 @@
 }
 
 - (void)openSession:(NSString *)sid animated:(BOOL)animated {
-  if (!self.viewIfLoaded.window) { _pendingOpen = sid; return; }
+  NSUInteger request = ++_openRevision;
+  if (!self.viewIfLoaded.window) { _pendingOpen = [sid copy]; return; }
   UINavigationController *nav = self.navigationController;
   if (self.presentedViewController) [self dismissViewControllerAnimated:NO completion:nil];
   if ([nav.topViewController isKindOfClass:LBChatViewController.class]
@@ -518,7 +521,12 @@
   LBSession *found = nil;
   for (LBSession *s in LBSync.shared.sessions) if ([s.sessionId isEqualToString:sid]) found = s;
   if (!found) { // opened from a cold launch: sync first
+    NSUInteger era = LBAPI.shared.connectionRevision;
+    __weak typeof(self) weakSelf = self;
     [LBSync.shared refresh:^(BOOL fresh) {
+      typeof(self) owner = weakSelf;
+      if (!owner || request != owner->_openRevision || era != LBAPI.shared.connectionRevision ||
+          !LBAPI.shared.configured || nav.viewControllers.firstObject != owner || !nav.viewIfLoaded.window) return;
       for (LBSession *s in LBSync.shared.sessions) if ([s.sessionId isEqualToString:sid]) {
         [nav popToRootViewControllerAnimated:NO];
         [nav pushViewController:[[LBChatViewController alloc] initWithSession:s] animated:animated];

@@ -34,22 +34,31 @@ class LaunchContracts(unittest.TestCase):
             self.assertNotIn(bad, launch)
 
     def test_unvisited_tabs_have_lazy_retained_stacks(self):
-        install = method('installTabsWithInboxOnly', APP)
-        provider = install[install.index('viewControllerProvider:'):install.index('if ([s[0]')]
-        self.assertIn('if (!navigation)', provider)
-        self.assertIn('navigation = navFor(makeRoot())', provider)
-        self.assertIn('navigation.delegate = weakChrome', provider)
-        self.assertIn('return navigation', provider)
-        self.assertNotIn('navFor(', install[:install.index('viewControllerProvider:')])
-        nav_factory = APP[APP.index('static UINavigationController *navFor'):APP.index('- (void)openSession:')]
+        install = method('installTabs', APP)
+        self.assertNotIn('navFor(', install)
+        self.assertIn('[weakSelf stackForTab:item]', install)
+        factory = method('stackForTab', APP)
+        self.assertLess(factory.index('if (!navigation)'), factory.index('navFor([self rootForTab:tab])'))
+        self.assertIn('_stacks[tab.identifier] = navigation', factory)
+        self.assertIn('navigation.delegate = _tabs', factory)
+        reload = method('rebuildTabsForSession', APP)
+        self.assertIn('if (!navigation) continue', reload)
+        self.assertNotIn('tab.viewController', reload)
+        nav_factory = APP.split('static UINavigationController *navFor', 1)[1].split('}', 1)[0]
         self.assertNotIn('navigationBar', nav_factory)
 
     def test_notification_is_buffered_during_launch(self):
-        self.assertIn('opts.notificationResponse', method('scene', APP))
-        self.assertIn('if (!_tabs) { _pendingSessionID = [sid copy]; return; }', method('openSession', APP))
-        self.assertIn('if (sid) [self openSession:sid]', method('installTabsWithInboxOnly', APP))
+        connect = method('scene', APP)
+        self.assertIn('opts.notificationResponse', connect)
+        self.assertIn('UNNotificationDefaultActionIdentifier', connect)
+        self.assertIn('[self openSession:response.notification', connect)
+        inbox = (ROOT / 'src/LBInbox.m').read_text()
+        route = method('openSession', inbox)
+        self.assertIn('_pendingOpen = [sid copy]', route)
+        self.assertIn('request != owner->_openRevision', route)
+        self.assertIn('era != LBAPI.shared.connectionRevision', route)
         self.assertIn('self.window = nil', method('sceneDidDisconnect', APP))
-        self.assertIn('removeObserver:_openObserver', method('sceneDidDisconnect', APP))
+        self.assertIn('removeObserver:_openSessionObserver', method('removeSceneObservers', APP))
 
     def test_dashboard_does_not_scan_in_view_did_load(self):
         self.assertNotIn('refreshAll:', method('viewDidLoad', DASH))

@@ -1,3 +1,4 @@
+#import "LBPolling.h"
 #import "LBPerformance.h"
 #import "LB.h"
 #import "LBInboxCache.h"
@@ -12,7 +13,8 @@ static NSString *const kBaseline = @"LBBaselineDone";
 
 @implementation LBSync {
   NSTimer *_timer;
-  BOOL _inFlight;
+  BOOL _inFlight, _foregroundPolling;
+  LBPollState _pollState;
   NSUInteger _generation;
   NSMutableArray *_waiters;
 }
@@ -58,6 +60,7 @@ static BOOL LBUnread(LBSession *s, NSDictionary *read, long long now) {
   [NSNotificationCenter.defaultCenter postNotificationName:LBSyncDidChange object:self];
 }
 - (void)resetBaseline {
+  [self stopForegroundPolling];
   _generation++;
   _inFlight = NO;
   [NSUserDefaults.standardUserDefaults removeObjectForKey:kBaseline];
@@ -78,6 +81,8 @@ static BOOL LBUnread(LBSession *s, NSDictionary *read, long long now) {
   if (done) [_waiters addObject:[done copy]];
   if (_inFlight) return;
   if (![LBAPI.shared configured]) { [self finish:NO]; return; }
+  [_timer invalidate];
+  _timer = nil;
   _inFlight = YES;
   [NSNotificationCenter.defaultCenter postNotificationName:LBSyncDidChange object:self];
   NSUInteger generation = _generation;
@@ -94,18 +99,24 @@ static BOOL LBUnread(LBSession *s, NSDictionary *read, long long now) {
     if (generation != self->_generation) return;
     self->_inFlight = NO;
     self->_lastError = e;
+    if (self->_foregroundPolling) {
+      LBRecordPoll(&self->_pollState, e != nil, !list.count);
+      [self scheduleNextPoll];
+    }
     if (e) { [self finish:NO]; return; }
     self->_lastSync = [NSDate date];
     self->_sessions = list;
     [cache recordActiveSessions:list];
-    [cache warmSessions:list];
+    if (self->_foregroundPolling && UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+        !NSProcessInfo.processInfo.lowPowerModeEnabled) [cache warmSessions:list];
     BOOL fresh = [self notifyNewMessages:list];
     // Forget local state for sessions that expired server-side.
     NSSet *alive = [NSSet setWithArray:[list valueForKey:@"sessionId"]];
     for (NSString *key in @[ kRead, kNotified ]) {
       NSMutableDictionary *m = [self map:key];
+      NSUInteger previous = m.count;
       for (NSString *sid in m.allKeys) if (![alive containsObject:sid]) [m removeObjectForKey:sid];
-      [self save:m key:key];
+      if (previous != m.count) [self save:m key:key];
     }
     [self updateBadge];
     [self finish:fresh];
@@ -142,19 +153,31 @@ static BOOL LBUnread(LBSession *s, NSDictionary *read, long long now) {
     UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:s.sessionId content:c trigger:nil];
     [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:r withCompletionHandler:nil];
   }
-  [self save:n key:kNotified];
-  [u setBool:YES forKey:kBaseline];
+  if (fresh) [self save:n key:kNotified];
+  if (baseline) [u setBool:YES forKey:kBaseline];
   return fresh;
 }
 
 #pragma mark Scheduling
-- (void)startForegroundPolling {
+- (void)scheduleNextPoll {
   [_timer invalidate];
-  _timer = [NSTimer scheduledTimerWithTimeInterval:12 repeats:YES block:^(NSTimer *t) { [self refresh:nil]; }];
-  _timer.tolerance = 3;
+  if (!_foregroundPolling || !LBAPI.shared.configured) return;
+  NSTimeInterval delay = LBPollDelay(_pollState, 12, NSProcessInfo.processInfo.lowPowerModeEnabled);
+  __weak typeof(self) weakSelf = self;
+  _timer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer *timer) {
+    typeof(self) owner = weakSelf;
+    if (!owner || timer != owner->_timer || !owner->_foregroundPolling) return;
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [owner refresh:nil];
+  }];
+  _timer.tolerance = delay * .15;
+}
+- (void)startForegroundPolling {
+  _foregroundPolling = YES;
+  _pollState = (LBPollState){0};
   [self refresh:nil];
 }
 - (void)stopForegroundPolling {
+  _foregroundPolling = NO;
   [_timer invalidate];
   _timer = nil;
 }
