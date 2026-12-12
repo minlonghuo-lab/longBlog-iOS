@@ -106,6 +106,7 @@ typedef NS_ENUM(NSInteger, LBAppearanceMode) {
 @property (nonatomic, copy, nullable) NSString *activeSession; // no banners for the open chat
 - (void)refresh:(nullable void (^)(BOOL newData))done;
 - (BOOL)isUnread:(LBSession *)s;
+- (NSSet<NSString *> *)unreadSessionIDs;
 - (NSInteger)unreadCount;
 - (void)markRead:(NSString *)sid upTo:(NSInteger)userSequence;
 - (void)startForegroundPolling;

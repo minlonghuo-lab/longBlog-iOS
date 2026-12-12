@@ -370,7 +370,8 @@
   if (![self.navigationItem.rightBarButtonItems isEqualToArray:barItems]) {
     self.navigationItem.rightBarButtonItems = barItems;
   }
-  NSInteger unread = configured ? [s unreadCount] : 0;
+  NSSet *unreadIDs = configured ? [s unreadSessionIDs] : nil;
+  NSInteger unread = unreadIDs.count;
   NSString *subtitle = !configured
       ? (auth.reauthenticationRequired ? @"登录已过期" : needsSignIn ? @"未登录" : @"留言服务不可用")
       : unread ? [NSString stringWithFormat:@"%ld 个会话有新消息", (long)unread]
@@ -411,7 +412,7 @@
   if (_swipeActive) return;
   NSMutableArray *parts = [NSMutableArray array];
   if (configured) {
-    for (LBSession *session in s.sessions) [parts addObject:[NSString stringWithFormat:@"%@:%ld:%d", session.sessionId, (long)session.sequence, [s isUnread:session]]];
+    for (LBSession *session in s.sessions) [parts addObject:[NSString stringWithFormat:@"%@:%ld:%d", session.sessionId, (long)session.sequence, [unreadIDs containsObject:session.sessionId]]];
   }
   NSString *signature = configured ? [parts componentsJoinedByString:@"|"] : @"__unauthenticated__";
   if (![_rowsSignature isEqualToString:signature]) {

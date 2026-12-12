@@ -1,3 +1,4 @@
+#import "LBPerformance.h"
 #import "LB.h"
 #import "LBInboxCache.h"
 #import <BackgroundTasks/BackgroundTasks.h>
@@ -29,15 +30,23 @@ static NSString *const kBaseline = @"LBBaselineDone";
 }
 - (void)save:(NSDictionary *)m key:(NSString *)key { [NSUserDefaults.standardUserDefaults setObject:m forKey:key]; }
 
+static BOOL LBUnread(LBSession *s, NSDictionary *read, long long now) {
+  return !s.archived && s.expiresAt > now && s.lastUserSequence > [read[s.sessionId] integerValue];
+}
 - (BOOL)isUnread:(LBSession *)s {
-  if (s.archived || s.expiresAt <= (long long)(NSDate.date.timeIntervalSince1970 * 1000)) return NO;
-  return s.lastUserSequence > [[self map:kRead][s.sessionId] integerValue];
+  return LBUnread(s, [NSUserDefaults.standardUserDefaults dictionaryForKey:kRead],
+                  (long long)(NSDate.date.timeIntervalSince1970 * 1000));
 }
-- (NSInteger)unreadCount {
-  NSInteger n = 0;
-  for (LBSession *s in _sessions) n += [self isUnread:s];
-  return n;
+- (NSSet<NSString *> *)unreadSessionIDs {
+  LBMeasureBegin("Unread snapshot");
+  NSDictionary *read = [NSUserDefaults.standardUserDefaults dictionaryForKey:kRead];
+  long long now = (long long)(NSDate.date.timeIntervalSince1970 * 1000);
+  NSMutableSet *ids = [NSMutableSet set];
+  for (LBSession *s in _sessions) if (LBUnread(s, read, now)) [ids addObject:s.sessionId];
+  LBMeasureEnd("Unread snapshot");
+  return ids;
 }
+- (NSInteger)unreadCount { return self.unreadSessionIDs.count; }
 - (void)markRead:(NSString *)sid upTo:(NSInteger)seq {
   NSMutableDictionary *r = [self map:kRead], *n = [self map:kNotified];
   if (seq > [r[sid] integerValue]) r[sid] = @(seq);

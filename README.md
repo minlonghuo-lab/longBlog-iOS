@@ -165,7 +165,7 @@ flowchart TD
 
 - App 包与 IPA 文件的名称使用 `longBlog`。
 - 目标最低版本：**iOS 26.0**，arm64。
-- 声明使用 `~/.ios-sdk/iPhoneOS26.5.sdk`，SDK 路径可在 `project.yaml` 调整。
+- Minis 自动选择 `~/.ios-sdk/` 下版本号最高且包含 UIKit、libSystem 的数字版本 iPhoneOS SDK。可用 `IOS_SDK` 指定路径，`project.yaml` 保留旧工具链的 26.5 回退路径。
 - 原生编译器为 clang，链接/打包依赖外部 **Minis ios-dev buildkit**；需要 Python 3、PyYAML、相应工具链和 Apple SDK。
 - `ios-dev` 工具链、SDK、签名证书、描述文件及配对材料**不随本仓库分发**。请先按工具链文档完成安装与自检。
 

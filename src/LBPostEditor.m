@@ -1,3 +1,4 @@
+#import "LBPerformance.h"
 #import "LBMotion.h"
 #import "LBDraftCloud.h"
 #import "LBPostEditor.h"
@@ -855,8 +856,10 @@ NSDictionary *LBLoadLocalDraftPost(NSString *draftPath) {
 }
 
 - (void)textViewDidChange:(UITextView *)textView {
+  LBMeasureBegin("Editor input");
   [self contentChanged];
   [self revealEditorCaret];
+  LBMeasureEnd("Editor input");
 }
 
 - (void)textViewDidChangeSelection:(UITextView *)textView {
