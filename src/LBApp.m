@@ -1,3 +1,4 @@
+#import "LBPerformance.h"
 #import "LBLaunchTransition.h"
 #import "LBDraftCloud.h"
 #import "LBLayout.h"
@@ -530,6 +531,7 @@ static UINavigationController *navFor(UIViewController *vc) {
 }
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)opts {
   if (![scene isKindOfClass:UIWindowScene.class]) return;
+  LBMeasureBegin("Scene setup");
   UIWindowScene *ws = (UIWindowScene *)scene;
   self.window = [[UIWindow alloc] initWithWindowScene:ws];
   [LBTheme applyAppearanceToWindow:self.window];
@@ -541,6 +543,7 @@ static UINavigationController *navFor(UIViewController *vc) {
   self.window.rootViewController = _tabs;
   self.window.backgroundColor = LBTheme.paper;
   [self.window makeKeyAndVisible];
+  LBMeasureEnd("Scene setup");
   if (!opts.URLContexts.count && !opts.userActivities.count && !opts.notificationResponse && !opts.shortcutItem) {
     UINavigationController *navigation = (UINavigationController *)_tabs.selectedTab.viewController;
     UIViewController *page = navigation.topViewController;

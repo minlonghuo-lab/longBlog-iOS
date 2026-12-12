@@ -389,6 +389,7 @@
     _error = nil; _more = NO; _offset = 0; _otherStateCount = nil;
     _hasLocalSeed = NO; _lastSync = nil; _lastRenderedRows = nil;
     _checkingCloud = NO;
+    [_rowHeights removeAllObjects];
     [_thumbnails removeAllObjects]; [_thumbnailWaiters removeAllObjects]; [_thumbnailQueue cancelAllOperations];
     _filteredRows = nil; _filteredQuery = nil; _filteredTag = nil;
     _cacheProgressLabel.text = nil;
@@ -823,28 +824,38 @@
     [iv.widthAnchor constraintEqualToConstant:w],
     [iv.heightAnchor constraintEqualToConstant:h]
   ]];
-  [self loadThumbnail:resource intoView:iv];
+  [self loadThumbnail:resource localFile:nil intoView:iv];
   return iv;
 }
 
-- (void)loadThumbnail:(NSDictionary *)resource intoView:(UIImageView *)iv {
+// A nil view is a cache-only prefetch. Local outbox photos, prefetches
+// and visible rows share one bounded decode queue and one waiter per key.
+- (void)loadThumbnail:(NSDictionary *)resource localFile:(NSURL *)local intoView:(UIImageView *)iv {
   NSUInteger generation = LBMemosClient.shared.generation;
-  NSString *fingerprint = [LBMemosDiskCache fingerprint:resource];
+  NSString *fingerprint = local ? local.path : [LBMemosDiskCache fingerprint:resource];
   if (!fingerprint.length) return;
-  NSString *key = [NSString stringWithFormat:@"%lu:%@", (unsigned long)generation, fingerprint];
+  NSString *key = [NSString stringWithFormat:@"%lu:%@:%@", (unsigned long)generation,
+                   local ? @"outbox" : @"remote", fingerprint];
   UIImage *cached = [_thumbnails objectForKey:key];
   if (cached) { iv.image = cached; return; }
   NSHashTable *waiters = _thumbnailWaiters[key];
-  if (waiters) { [waiters addObject:iv]; return; }
-  waiters = [NSHashTable weakObjectsHashTable]; [waiters addObject:iv];
+  if (waiters) { if (iv) [waiters addObject:iv]; return; }
+  if (!iv) {
+    // Reserve capacity for visible rows and avoid disk lookup on cache hits.
+    if (_thumbnailQueue.operationCount >= 4) return;
+    local = [LBMemosClient.shared cachedResource:resource];
+    if (!local.isFileURL) return;
+  }
+  waiters = [NSHashTable weakObjectsHashTable];
+  if (iv) [waiters addObject:iv];
   _thumbnailWaiters[key] = waiters;
   __weak typeof(self) weakSelf = self;
-  // Originals/downloads already have versioned disk caching and deduplication
-  // in the client. Cache decoded thumbnails too; never retain detached cells.
-  [LBMemosClient.shared downloadResource:resource done:^(NSURL *file, NSError *error) {
+  void (^decode)(NSURL *, NSError *) = ^(NSURL *file, NSError *error) {
     typeof(self) owner = weakSelf;
-    if (!owner || generation != LBMemosClient.shared.generation) return;
-    if (!file) { [owner->_thumbnailWaiters removeObjectForKey:key]; return; }
+    if (!owner || generation != LBMemosClient.shared.generation || owner->_thumbnailWaiters[key] != waiters) return;
+    if (!file.isFileURL || (!waiters.allObjects.count && !local)) {
+      [owner->_thumbnailWaiters removeObjectForKey:key]; return;
+    }
     [owner->_thumbnailQueue addOperationWithBlock:^{
       @autoreleasepool {
         CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)file,
@@ -866,7 +877,7 @@
         }
         dispatch_async(dispatch_get_main_queue(), ^{
           typeof(self) self = weakSelf;
-          if (!self || generation != LBMemosClient.shared.generation) return;
+          if (!self || generation != LBMemosClient.shared.generation || self->_thumbnailWaiters[key] != waiters) return;
           if (img) {
             [self->_thumbnails setObject:img forKey:key cost:cost];
             for (UIImageView *view in self->_thumbnailWaiters[key]) view.image = img;
@@ -875,7 +886,15 @@
         });
       }
     }];
-  }];
+  };
+  if (local) decode(local, nil);
+  else [LBMemosClient.shared downloadResource:resource done:decode];
+}
+
+- (void)didReceiveMemoryWarning {
+  [super didReceiveMemoryWarning];
+  [_thumbnails removeAllObjects];
+  [_rowHeights removeAllObjects];
 }
 
 - (void)populateThumbnails:(NSDictionary *)memo inCell:(LBCardCell *)cell {
@@ -1007,39 +1026,7 @@
         [iv.widthAnchor constraintEqualToConstant:(total == 1 ? 160 : side)],
         [iv.heightAnchor constraintEqualToConstant:side]
       ]];
-      NSString *key = [@"outbox:" stringByAppendingString:fileURL.path];
-      UIImage *cached = [_thumbnails objectForKey:key];
-      if (cached) {
-        iv.image = cached;
-      } else {
-        __weak typeof(self) weakSelf = self;
-        __weak UIImageView *weakIV = iv;
-        [_thumbnailQueue addOperationWithBlock:^{
-          @autoreleasepool {
-            CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)fileURL, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
-            UIImage *img = nil; NSUInteger cost = 0;
-            if (src) {
-              CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
-                (id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
-                (id)kCGImageSourceThumbnailMaxPixelSize:@(360),
-                (id)kCGImageSourceCreateThumbnailWithTransform:@YES,
-                (id)kCGImageSourceShouldCacheImmediately:@YES
-              });
-              if (thumb) {
-                cost = CGImageGetBytesPerRow(thumb) * CGImageGetHeight(thumb);
-                img = [UIImage imageWithCGImage:thumb]; CGImageRelease(thumb);
-              }
-              CFRelease(src);
-            }
-            if (!img) return;
-            dispatch_async(dispatch_get_main_queue(), ^{
-              typeof(self) owner = weakSelf;
-              if (owner) [owner->_thumbnails setObject:img forKey:key cost:cost];
-              weakIV.image = img;
-            });
-          }
-        }];
-      }
+      [self loadThumbnail:nil localFile:fileURL intoView:iv];
       [row addArrangedSubview:iv];
     }
     [row addArrangedSubview:[UIView new]];
@@ -1067,47 +1054,6 @@
     if (key && cell.frame.size.height > 44.0) _rowHeights[key] = @(cell.frame.size.height);
   }
 }
-- (void)prefetchCachedThumbnail:(NSDictionary *)resource {
-  NSURL *file = [LBMemosClient.shared cachedResource:resource];
-  if (!file.isFileURL) return;
-  NSUInteger generation = LBMemosClient.shared.generation;
-  NSString *fingerprint = [LBMemosDiskCache fingerprint:resource];
-  if (!fingerprint.length) return;
-  NSString *key = [NSString stringWithFormat:@"%lu:%@", (unsigned long)generation, fingerprint];
-  if ([_thumbnails objectForKey:key] || _thumbnailWaiters[key]) return;
-  _thumbnailWaiters[key] = [NSHashTable weakObjectsHashTable];
-  __weak typeof(self) weakSelf = self;
-  [_thumbnailQueue addOperationWithBlock:^{
-    @autoreleasepool {
-      CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)file,
-          (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache:@NO});
-      UIImage *img = nil; NSUInteger cost = 0;
-      if (src) {
-        NSDictionary *opts = @{
-          (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-          (id)kCGImageSourceThumbnailMaxPixelSize: @(360),
-          (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-          (id)kCGImageSourceShouldCacheImmediately: @YES
-        };
-        CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
-        if (thumb) {
-          cost = CGImageGetBytesPerRow(thumb) * CGImageGetHeight(thumb);
-          img = [UIImage imageWithCGImage:thumb]; CGImageRelease(thumb);
-        }
-        CFRelease(src);
-      }
-      dispatch_async(dispatch_get_main_queue(), ^{
-        typeof(self) self = weakSelf;
-        if (!self || generation != LBMemosClient.shared.generation) return;
-        if (img) {
-          [self->_thumbnails setObject:img forKey:key cost:cost];
-          for (UIImageView *view in self->_thumbnailWaiters[key]) view.image = img;
-        }
-        [self->_thumbnailWaiters removeObjectForKey:key];
-      });
-    }
-  }];
-}
 - (void)tableView:(UITableView *)tableView prefetchRowsAtIndexPaths:(NSArray<NSIndexPath *> *)indexPaths {
   (void)tableView;
   for (NSIndexPath *path in indexPaths) {
@@ -1118,7 +1064,7 @@
     NSUInteger prefetched = 0;
     for (NSDictionary *r in resources) {
       if (![[r[@"type"] lowercaseString] hasPrefix:@"image/"]) continue;
-      [self prefetchCachedThumbnail:r];
+      [self loadThumbnail:r localFile:nil intoView:nil];
       if (++prefetched >= 9) break;
     }
   }

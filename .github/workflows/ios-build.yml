@@ -1,0 +1,51 @@
+name: iOS mixed build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/**'
+      - 'project.yaml'
+      - 'tools/build_xcode.py'
+      - 'tools/ios_sdk.py'
+      - 'tests/TerminalFixtures.swift'
+      - '.github/workflows/ios-build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Select preferred Xcode when installed
+        run: |
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+      - name: Check tools and terminal fixtures
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun swiftc -swift-version 6 -O src/Swift/*.swift tests/TerminalFixtures.swift -o "$RUNNER_TEMP/fixtures"
+          "$RUNNER_TEMP/fixtures"
+      - name: Compile, link and verify ad hoc package
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install PyYAML==6.0.3
+          "$RUNNER_TEMP/venv/bin/python" tools/build_xcode.py
+          unzip -tq build/xcode/longBlog.ipa
+          "$RUNNER_TEMP/venv/bin/python" tools/build_xcode.py --objc-only
+          unzip -tq build/xcode/objc/longBlog.ipa
+          unzip -q build/xcode/longBlog.ipa -d "$RUNNER_TEMP/check"
+          app="$RUNNER_TEMP/check/Payload/longBlog.app"
+          codesign --verify --strict "$app"
+          xcrun vtool -show-build "$app/longBlog"
+          plutil -p "$app/Info.plist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: longBlog-iOS
+          path: build/xcode/longBlog.ipa
+          retention-days: 7
+          if-no-files-found: error

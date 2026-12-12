@@ -1,11 +1,12 @@
-# longBlog — native Objective-C, built on-device with ios-dev/scripts/mk.py
+# longBlog — Swift + Objective-C on Xcode, Objective-C fallback on Minis.
 name: longBlog
 display_name: longBlog
 bundle_id: longBlog
-version: "3.0.0"
-build: "95"
+version: "3.5.0"
+build: "98"
 min_ios: "26.0"
-sdk: ~/.ios-sdk/iPhoneOS26.5.sdk
+# Preferred stable SDK. build_local.py can also use installed iOS 26 SDKs.
+sdk: ~/.ios-sdk/iPhoneOS27.2.sdk
 sources: [src/*.m]
 frameworks: [UIKit, Foundation, CoreGraphics, CoreText, QuartzCore, Security, UserNotifications, BackgroundTasks, WebKit, ImageIO, Photos, PhotosUI, UniformTypeIdentifiers, QuickLook, AVFoundation, AVKit, CoreMedia, MediaPlayer, Symbols, Network, AuthenticationServices]
 cflags: [-Wall, -Wextra, -Werror, -Wno-unused-parameter, -Wno-nullability-completeness]
