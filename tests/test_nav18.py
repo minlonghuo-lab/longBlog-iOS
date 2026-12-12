@@ -44,7 +44,10 @@ class NativeNavigation19(unittest.TestCase):
         self.assertIn('UIScrollViewContentInsetAdjustmentAlways',layout)
         self.assertIn('[scroll.topAnchor constraintEqualToAnchor:vc.view.topAnchor]',layout)
         self.assertIn('setContentScrollView:scroll forEdge:',layout)
-        self.assertIn('memoPreview]) reader = NO',app)
+        # Both regular articles and memo previews use explicit bar visibility.
+        policy=app.split('- (UITabBarMinimizeBehavior)desiredMinimizePolicyForViewController:',1)[1].split('}',1)[0]
+        self.assertIn('return UITabBarMinimizeBehaviorNever;',policy)
+        self.assertIn('self.tabBarMinimizeBehavior != desired',app)
         self.assertNotIn('UITabBarMinimizeBehaviorOnScrollDown',app)
         self.assertIn('animateAlongsideTransition:',app)
     def test_category_arrow_has_bounded_aspect_fit_geometry(self):

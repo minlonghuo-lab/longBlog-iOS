@@ -14,14 +14,21 @@ from ios_sdk import select_sdk
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(*, objc_only=False):
+def build(*, objc_only=False, simulator_smoke=False):
     config = yaml.safe_load((ROOT / "project.yaml").read_text())
-    sdk = select_sdk(config["sdk"], xcode=True)
+    if simulator_smoke:
+        sdk = Path(subprocess.check_output(
+            ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], text=True).strip())
+    else:
+        sdk = select_sdk(config["sdk"], xcode=True)
     print(f"Building against {sdk}", flush=True)
-    if sdk.resolve().name != Path(config["sdk"]).name:
+    if not simulator_smoke and sdk.resolve().name != Path(config["sdk"]).name:
         print(f'Using installed SDK instead of {Path(config["sdk"]).name}', flush=True)
     target = f"arm64-apple-ios{config['min_ios']}"
     output = ROOT / "build" / "xcode"
+    if simulator_smoke:
+        target += "-simulator"
+        output = output / "simulator"
     if objc_only:
         output = output / "objc"
     output.mkdir(parents=True, exist_ok=True)
@@ -46,7 +53,10 @@ def build(*, objc_only=False):
                  "-emit-objc-header-path", header, "-emit-object",
                  *sorted((ROOT / "src/Swift").glob("*.swift")), "-o", core])
             objects.append(core)
-        for pattern in config["sources"]:
+        patterns = list(config["sources"])
+        if simulator_smoke:
+            patterns.append("tests/SimulatorSmoke.m")
+        for pattern in patterns:
             for source in sorted(ROOT.glob(pattern)):
                 obj = temp / f"{source.name}.o"
                 run([*clang, "-I", temp, "-c", source, "-o", obj])
@@ -67,6 +77,8 @@ def build(*, objc_only=False):
                     CFBundleShortVersionString=config["version"], MinimumOSVersion=config["min_ios"],
                     CFBundleSupportedPlatforms=["iPhoneOS"], UIDeviceFamily=[1],
                     LSRequiresIPhoneOS=True)
+        if simulator_smoke:
+            info.update(CFBundleIdentifier="com.longblog.smoke", CFBundleSupportedPlatforms=["iPhoneSimulator"])
         (app / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
         run(["codesign", "--force", "--sign", "-", "--timestamp=none", app])
         run(["codesign", "--verify", "--strict", app])
@@ -77,5 +89,7 @@ def build(*, objc_only=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--objc-only", action="store_true", help="Check the Minis source path with Apple clang")
-    build(objc_only=parser.parse_args().objc_only)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--objc-only", action="store_true", help="Check the Minis source path with Apple clang")
+    mode.add_argument("--simulator-smoke", action="store_true", help="Build isolated UI fixtures on Apple silicon")
+    build(**vars(parser.parse_args()))

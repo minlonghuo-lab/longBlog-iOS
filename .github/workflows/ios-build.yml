@@ -8,6 +8,8 @@ on:
       - 'tools/build_xcode.py'
       - 'tools/ios_sdk.py'
       - 'tests/*.swift'
+      - 'tests/SimulatorSmoke.m'
+      - 'tests/run_simulator.sh'
       - '.github/workflows/ios-build.yml'
 permissions:
   contents: read
@@ -52,5 +54,15 @@ jobs:
         with:
           name: longBlog-iOS
           path: build/xcode/longBlog.ipa
+          retention-days: 7
+          if-no-files-found: error
+      - name: Launch app and verify SwiftUI on a clean simulator
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" tools/build_xcode.py --simulator-smoke
+          bash tests/run_simulator.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: simulator-reports
+          path: build/xcode/simulator/reports/
           retention-days: 7
           if-no-files-found: error
