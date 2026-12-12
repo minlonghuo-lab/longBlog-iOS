@@ -1,9 +1,9 @@
-# longBlog — native Objective-C, built on-device with ios-dev/scripts/mk.py
+# longBlog — Swift + Objective-C on Xcode, Objective-C fallback on Minis.
 name: longBlog
 display_name: longBlog
 bundle_id: longBlog
-version: "3.2.0"
-build: "97"
+version: "3.5.0"
+build: "98"
 min_ios: "26.0"
 # Fallback for Minis. Build scripts select the newest installed SDK or IOS_SDK.
 sdk: ~/.ios-sdk/iPhoneOS26.5.sdk

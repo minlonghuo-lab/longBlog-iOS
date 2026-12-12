@@ -78,7 +78,7 @@
 
 ## 架构
 
-主体是 **Objective-C + UIKit**。应用导航、列表、表单、编辑器和媒体交互由原生组件负责；WebKit 主要用于离线文章/说说格式化阅读与图表预览，不是把线上管理后台套进 WebView，也不是 Swift / SwiftUI 项目。
+主体是 **Objective-C + UIKit**。应用导航、列表、表单、编辑器和媒体交互由原生组件负责；WebKit 主要用于离线文章/说说格式化阅读与图表预览，不是把线上管理后台套进 WebView，Xcode 混编版使用 Swift 6 实现终端留言的异步 HTTP 传输、响应解码、消息与会话模型。Minis 保留 Objective-C 实现，两条路径共用票据、分页、身份检查与存储格式。
 
 ```mermaid
 flowchart TD
@@ -124,7 +124,7 @@ flowchart TD
 
 ```text
 .
-├── src/                 # Objective-C 源码与头文件
+├── src/                 # Objective-C 源码、头文件及 Swift/ 终端模块
 ├── resources/           # 图标与离线阅读器资源
 │   └── Reader/          # HTML、CSS、JS 与第三方渲染资源
 ├── tools/               # 本地构建、资源整理和文章迁移工具
@@ -134,7 +134,7 @@ flowchart TD
 └── project.yaml         # 声明式构建配置
 ```
 
-不提供 `.xcodeproj` / `.xcworkspace`，不使用 Swift。`build/` 是本地产物，不作为源码依赖或提交内容。历史审计位于 `docs/history/`，用于版本追溯与技术记录。
+使用命令行构建，无需 `.xcodeproj` / `.xcworkspace`。`build/` 是本地产物，不作为源码依赖或提交内容。历史审计位于 `docs/history/`，用于版本追溯与技术记录。
 
 ## 配置与首次使用
 
@@ -161,7 +161,17 @@ flowchart TD
 
 ## 构建与安装
 
-### 构建环境
+### Xcode 混编版（3.5 起）
+
+使用带有 iOS 26 或更新设备 SDK 的稳定版完整 Xcode、Python 3 和 PyYAML，在仓库根目录执行：
+
+```sh
+python3 tools/build_xcode.py
+```
+
+脚本用 `xcrun --sdk iphoneos --show-sdk-path` 选择当前 Xcode 的设备 SDK，也接受显式 `IOS_SDK`。只会使用已安装的 SDK。最低系统保持 iOS 26.0。Swift 生成 `LongBlogCore-Swift.h`，clang 通过 `LB_SWIFT_TERMINAL=1` 编译调用方并排除重复实现，最后由 swiftc 链接。输出为临时签名的 `build/xcode/longBlog.ipa`，安装前仍需对应设备的有效签名。与 Minis 共用 `project.yaml` 中的版本、应用标识、资源和 Info.plist 配置。
+
+### Minis 兼容版（Objective-C）
 
 - App 包与 IPA 文件的名称使用 `longBlog`。
 - 目标最低版本：**iOS 26.0**，arm64。
@@ -184,6 +194,13 @@ python3 tools/build_local.py /path/to/ios-dev/scripts/mk.py
 **打包成功不等于可以安装。** 基线配置 `sign.mode: adhoc` 不包含开发或分发安装所需的完整授权。安装到设备仍需匹配的签名证书、描述文件和设备条件；请使用外部工具链的签名/安装流程。不要上传 `.p12`、私钥、描述文件、配对文件、Token 或真实私有缓存。
 
 ## 测试与验收
+
+```sh
+python3 -m unittest discover -s tests -p 'test_swift_terminal.py'
+python3 -m unittest discover -s tests -p 'test_sdk_selection.py'
+```
+
+Swift 测试需要 Swift 6，使用本地 URLProtocol，无需真实凭据。SDK 选择测试使用临时模拟工具。两者均不能替代 iOS 构建。性能采集与对照见 [Performance.md](docs/Performance.md)。
 
 `tests/` 包含 Python 源码契约测试、host-C / Objective-C 边界 fixture 和 Node/DOM 渲染测试。部分测试依赖 SDK、编译器或额外 DOM 环境，按测试文件及 `tests/READER-INTEGRATION.md` 等说明准备环境。
 

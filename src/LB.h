@@ -2,6 +2,10 @@
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
+#if LB_SWIFT_TERMINAL
+#import "LongBlogCore-Swift.h"
+#endif
+
 NS_ASSUME_NONNULL_BEGIN
 
 extern NSString *const LBDefaultAPIBase;
@@ -56,6 +60,7 @@ typedef NS_ENUM(NSInteger, LBAppearanceMode) {
 @end
 
 #pragma mark - Data
+#if !LB_SWIFT_TERMINAL
 @interface LBMessage : NSObject
 @property (nonatomic, copy) NSString *mid, *sender, *text;
 @property (nonatomic) long long createdAt;
@@ -75,6 +80,8 @@ typedef NS_ENUM(NSInteger, LBAppearanceMode) {
 + (nullable instancetype)fromJSON:(NSDictionary *)d;
 - (NSString *)shortId;
 @end
+
+#endif
 
 #pragma mark - Terminal API
 @interface LBAPI : NSObject

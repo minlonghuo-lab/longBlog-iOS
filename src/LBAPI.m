@@ -14,6 +14,7 @@ static BOOL LBInteger(id value, long long minimum, long long maximum) {
   return isfinite(d) && floor(d) == d && d >= minimum && d <= maximum;
 }
 
+#if !LB_SWIFT_TERMINAL
 @implementation LBMessage
 + (instancetype)fromJSON:(NSDictionary *)d {
   if (![d isKindOfClass:NSDictionary.class]) return nil;
@@ -58,6 +59,8 @@ static BOOL LBInteger(id value, long long minimum, long long maximum) {
 }
 - (NSString *)shortId { return [self.sessionId substringToIndex:MIN(8, self.sessionId.length)]; }
 @end
+
+#endif
 
 @interface LBAPI () <NSURLSessionTaskDelegate>
 @end
@@ -128,10 +131,8 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
       r.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
       [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     }
-    [[self->_session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
-      if (error) return finish(nil, LBErr(-1, @"网络不可用，稍后自动重试"));
-      NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
-      if (status == 401) {
+    void (^received)(NSDictionary *, NSError *) = ^(NSDictionary *json, NSError *failure) {
+      if (failure.code == 401) {
         dispatch_async(dispatch_get_main_queue(), ^{
           if (revision != self.connectionRevision) {
             finish(nil, LBErr(409, @"连接已变更，请重新刷新"));
@@ -146,15 +147,25 @@ static NSError *LBErr(NSInteger code, NSString *msg) {
         });
         return;
       }
-      if (data.length > 2 * 1024 * 1024) return finish(nil, LBErr(413, @"服务器返回数据过大"));
+      finish(json, failure);
+    };
+#if LB_SWIFT_TERMINAL
+    [LBTerminalTransport sendRequest:r session:self->_session completion:received];
+#else
+    [[self->_session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
+      if (error) return received(nil, LBErr(-1, @"网络不可用，稍后自动重试"));
+      NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
+      if (status == 401) return received(nil, LBErr(401, @"终端票据已失效，请重新操作"));
+      if (data.length > 2 * 1024 * 1024) return received(nil, LBErr(413, @"服务器返回数据过大"));
       id j = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-      if (![j isKindOfClass:NSDictionary.class]) return finish(nil, LBErr(status, [NSString stringWithFormat:@"服务器返回异常（%ld）", (long)status]));
+      if (![j isKindOfClass:NSDictionary.class]) return received(nil, LBErr(status, [NSString stringWithFormat:@"服务器返回异常（%ld）", (long)status]));
       if (status < 200 || status >= 300) {
         NSString *msg = [j[@"error"] isKindOfClass:NSString.class] ? j[@"error"] : @"请求失败";
-        return finish(nil, LBErr(status, msg));
+        return received(nil, LBErr(status, msg));
       }
-      finish(j, nil);
+      received(j, nil);
     }] resume];
+#endif
   };
 
 
