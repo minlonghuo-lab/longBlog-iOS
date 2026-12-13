@@ -18,10 +18,10 @@ extern NSString *const LBMemosDidChange;
 - (void)validate:(void (^)(NSDictionary *_Nullable user, NSError *_Nullable error))done;
 - (void)listState:(NSString *)state text:(NSString *)text tag:(NSString *)tag offset:(NSUInteger)offset
             done:(void (^)(NSArray<NSDictionary *> *_Nullable rows, BOOL more, NSError *_Nullable error))done;
-// Legacy personal snapshot without limit; either the entire validated state or error.
+// The optional revision describes this complete state. Legacy arrays have no revision.
 - (void)allState:(NSString *)state text:(NSString *)text tag:(NSString *)tag
-           done:(void (^)(NSArray<NSDictionary *> *_Nullable rows, NSError *_Nullable error))done;
-// Lightweight check: fetches only 1 latest memo to check if cloud changed before doing full sync.
+           done:(void (^)(NSArray<NSDictionary *> *_Nullable rows, NSString *_Nullable revision, NSError *_Nullable error))done;
+// Version pair, or a single latest memo (nil for empty) on older Workers.
 - (void)checkLatestMemoState:(NSString *)state done:(void (^)(NSDictionary *_Nullable latest, NSError *_Nullable error))done;
 - (void)tags:(void (^)(NSArray<NSString *> *_Nullable tags, NSError *_Nullable error))done;
 - (void)memo:(NSNumber *)identifier done:(void (^)(NSDictionary *_Nullable memo, NSError *_Nullable error))done;

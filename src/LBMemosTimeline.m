@@ -22,6 +22,9 @@
 @implementation LBMemosTimelineController {
   UITableView *_table;
   NSArray<NSDictionary *> *_rows, *_display;
+  NSDictionary<NSString *, NSString *> *_snapshotVersions;
+  NSDictionary *_snapshotHead; // Server order precedes the local pinned-first sort.
+  __weak UIAlertController *_tagPicker;
   NSArray<NSString *> *_renderedIDs;
   NSArray *_renderedSignatures;
   NSString *_query, *_tag, *_state, *_nextQuery;
@@ -150,7 +153,7 @@
   [self layoutCacheProgress];
 }
 - (void)updateCacheProgress {
-  BOOL configured = LBMemosClient.shared.configured;
+  BOOL configured = [self timelineConfigured];
   NSDictionary *progress = [LBMemosClient.shared cacheProgress];
   NSUInteger total = [progress[@"initialTotal"] unsignedIntegerValue];
   if (configured && total) {
@@ -227,7 +230,7 @@
     tags.state = UIMenuElementStateOn;
     tags.subtitle = [@"#" stringByAppendingString:_tag];
   }
-  UIAction *clear = [UIAction actionWithTitle:@"清除标签筛选" image:[UIImage systemImageNamed:@"xmark.circle"] identifier:nil handler:^(UIAction *a) { typeof(self) self = weakSelf; if (!self) return; self->_tag = @""; [self refresh]; }];
+  UIAction *clear = [UIAction actionWithTitle:@"清除标签筛选" image:[UIImage systemImageNamed:@"xmark.circle"] identifier:nil handler:^(UIAction *a) { [weakSelf applyTagFilter:@""]; }];
   UIAction *archives = [UIAction actionWithTitle:@"归档说说" image:[UIImage systemImageNamed:@"archivebox"] identifier:nil handler:^(UIAction *a) { [weakSelf openArchives]; }];
   NSArray<UIMenuElement *> *filterChildren = _tag.length ? @[ tags, clear ] : @[ tags ];
   UIMenu *filterGroup = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:filterChildren];
@@ -278,6 +281,7 @@
   // The lightweight endpoint requires a live user; refresh validates first.
   NSDictionary *progress = client.cacheProgress;
   if (!client.user) { [self refresh]; return; }
+  if (_needsReconcile) { [self refresh]; return; }
   if ([progress[@"initialPending"] boolValue] && ![progress[@"running"] boolValue]) {
     [self refresh]; return;
   }
@@ -290,19 +294,22 @@
       if (!self || generation != client.generation) return;
       self->_checkingCloud = NO;
       if (request != self->_request || error || !self->_visible || self->_loading) return;
-      if (!latest) {
-        if (self->_rows.count > 0) [self refresh];
-        return;
-      }
-      NSDictionary *localTop = self->_rows.firstObject;
-      if (!localTop ||
-          ![localTop[@"id"] isEqual:latest[@"id"]] ||
-          ![localTop[@"updatedTs"] isEqual:latest[@"updatedTs"]]) {
-        // Cloud has changes: reconcile now!
-        [self refresh];
-      }
+      if ([self snapshotDiffersFromLatest:latest]) [self refresh];
     });
   }];
+}
+- (BOOL)snapshotDiffersFromLatest:(NSDictionary *)latest {
+  if (latest[@"NORMAL"]) return ![_snapshotVersions isEqualToDictionary:latest];
+  if (!latest) return _rows.count > 0;
+  return ![_snapshotHead[@"id"] isEqual:latest[@"id"]] ||
+         ![_snapshotHead[@"updatedTs"] isEqual:latest[@"updatedTs"]] ||
+         ![_snapshotHead[@"pinned"] isEqual:latest[@"pinned"]];
+}
+- (void)installSnapshot:(NSArray<NSDictionary *> *)rows {
+  _snapshotVersions = nil;
+  _hasLocalSeed = YES;
+  _snapshotHead = rows.firstObject;
+  _rows = [self ordered:rows];
 }
 - (void)becameActive:(NSNotification *)note { (void)note; if (_visible) { [self startSyncTimer]; if (!_loading && !LBMemosClient.shared.authenticationRequired) [self checkCloudChangesAndSyncIfNeeded]; } }
 - (void)resignedActive:(NSNotification *)note { (void)note; [_syncTimer invalidate]; _syncTimer = nil; }
@@ -317,8 +324,7 @@
   // reading; it never sets the client's verified user or enables writes.
   NSArray *cached = [LBMemosClient.shared cachedState:_state];
   if (cached && !_hasLocalSeed) {
-    _hasLocalSeed = YES;
-    _rows = [self ordered:cached]; _context = LBMemosClient.shared.generation; _error = nil;
+    [self installSnapshot:cached]; _context = LBMemosClient.shared.generation; _error = nil;
     NSString *other = [_state isEqual:@"NORMAL"] ? @"ARCHIVED" : @"NORMAL";
     NSArray *cachedOther = [LBMemosClient.shared cachedState:other];
     if (cachedOther) _otherStateCount = @(cachedOther.count);
@@ -337,8 +343,8 @@
 }
 - (void)dealloc { [_syncTimer invalidate]; [_thumbnailQueue cancelAllOperations]; [NSObject cancelPreviousPerformRequestsWithTarget:self]; [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (void)refresh {
+  if (_loading && _context == LBMemosClient.shared.generation) return;
   _otherStateCount = nil;
-  _needsReconcile = NO;
   _context = LBMemosClient.shared.generation; _request++; _loading = NO; _offset = 0; _more = NO;
   [self fetch:NO];
 }
@@ -352,20 +358,23 @@
   [self render];
   void (^load)(void) = ^{
     // Read the backend's complete authenticated personal snapshot, not page 1.
-    [client allState:self->_state text:@"" tag:@"" done:^(NSArray<NSDictionary *> *rows, NSError *error) {
+    [client allState:self->_state text:@"" tag:@"" done:^(NSArray<NSDictionary *> *rows, NSString *revision, NSError *error) {
       if (request != self->_request || context != client.generation) return;
       self->_loading = error != nil ? NO : YES;
       if (error) [self->_table.refreshControl endRefreshing];
       self->_error = error;
-      if (!error) { self->_hasLocalSeed = YES; self->_rows = [self ordered:rows]; self->_offset = rows.count; self->_more = NO; }
+      if (!error) { [self installSnapshot:rows]; self->_needsReconcile = NO; self->_offset = rows.count; self->_more = NO; }
       [self render];
       if (error) return;
       NSString *other = [self->_state isEqual:@"NORMAL"] ? @"ARCHIVED" : @"NORMAL";
-      [client allState:other text:@"" tag:@"" done:^(NSArray<NSDictionary *> *others, NSError *otherError) {
+      [client allState:other text:@"" tag:@"" done:^(NSArray<NSDictionary *> *others, NSString *otherRevision, NSError *otherError) {
         if (request != self->_request || context != client.generation) return;
         self->_loading = NO; [self->_table.refreshControl endRefreshing];
         self->_otherStateCount = otherError ? nil : @(others.count);
         if (!otherError) {
+          if (revision && otherRevision) {
+            self->_snapshotVersions = @{ self->_state: revision, other: otherRevision };
+          }
           self->_lastSync = NSDate.date;
           [client reconcileCacheNormal:[self->_state isEqual:@"NORMAL"] ? rows : others archived:[self->_state isEqual:@"ARCHIVED"] ? rows : others];
         }
@@ -390,7 +399,13 @@
     _rows = @[]; _display = @[]; _outboxJobs = @[]; _lastOutboxSignature = nil; _context = LBMemosClient.shared.generation; _request++; _loading = NO;
     _error = nil; _more = NO; _offset = 0; _otherStateCount = nil;
     _hasLocalSeed = NO; _lastSync = nil; _lastRenderedRows = nil;
-    _checkingCloud = NO;
+    _checkingCloud = NO; _snapshotVersions = nil; _snapshotHead = nil; _needsReconcile = NO;
+    [_table.refreshControl endRefreshing];
+    [_tagPicker dismissViewControllerAnimated:NO completion:nil];
+    _tag = @""; _query = @""; _nextQuery = @"";
+    _searchController.searchBar.text = @"";
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(applySearch) object:nil];
+    _filterItem.menu = [self filters]; _lastMenuTag = @"";
     [_rowHeights removeAllObjects];
     [_thumbnails removeAllObjects]; [_thumbnailWaiters removeAllObjects]; [_thumbnailQueue cancelAllOperations];
     _filteredRows = nil; _filteredQuery = nil; _filteredTag = nil;
@@ -410,6 +425,7 @@
     [rows removeObjectsAtIndexes:drop];
     // All records remain in the snapshot; filtering is applied only at render.
     if (memo && [memo[@"rowStatus"] isEqual:_state]) [rows addObject:memo];
+    _snapshotVersions = nil;
     _rows = [self ordered:rows]; _otherStateCount = nil; _needsReconcile = YES; _request++; _loading = NO; _more = NO; // old offset is invalid after a write.
   }
   [self render];
@@ -435,7 +451,7 @@
     }];
     if (_navActionsPending) return;
   }
-  BOOL configured = LBMemosClient.shared.configured;
+  BOOL configured = [self timelineConfigured];
   if (![_lastMenuTag isEqualToString:_tag] || _lastMenuConfigured != configured) {
     _lastMenuTag = [_tag copy];
     _lastMenuConfigured = configured;
@@ -471,7 +487,7 @@
 }
 
 - (void)updateNavigationFeedback {
-  BOOL configured = LBMemosClient.shared.configured;
+  BOOL configured = [self timelineConfigured];
   BOOL deleting = LBNavigationDeletionActive(self);
   BOOL busy = configured && (_loading || deleting);
   LBMemoOutboxJob *job = (configured && !deleting) ? _navOutboxJob : nil;
@@ -501,6 +517,8 @@
       deleting ? @"deleting" : symbol, busy, !busy && !_error && configured && _rows.count);
 }
 
+- (BOOL)timelineConfigured { return LBMemosClient.shared.configured; }
+
 - (void)render {
   if (_swipeActive && !_needsRender) {
     // Safety net in case UIKit never reports the end of the swipe.
@@ -515,11 +533,11 @@
   _needsRender = YES;
   if (!_visible || _searchDismissing || _swipeActive || _table.dragging || _table.decelerating) return;
   _needsRender = NO;
-  BOOL configured = LBMemosClient.shared.configured;
+  BOOL configured = [self timelineConfigured];
   if (!configured && _rows.count) _rows = @[];
   [self updateNavigationActionsAnimated:YES];
   NSArray<NSDictionary *> *nextDisplay = _display;
-  BOOL searchChanged = ![_filteredQuery isEqualToString:_query];
+  BOOL searchChanged = ![_filteredQuery isEqualToString:_query] || ![_filteredTag isEqualToString:_tag];
   // Resource progress does not change the immutable rows/query/tag inputs.
   // Refilter only when one changes; retain all records for counts and writes.
   if (_filteredRows != _rows || ![_filteredQuery isEqualToString:_query] || ![_filteredTag isEqualToString:_tag]) {
@@ -536,7 +554,7 @@
   NSUInteger archived = [_state isEqual:@"ARCHIVED"] ? _rows.count : _otherStateCount.unsignedIntegerValue;
   NSString *counts = _otherStateCount ? [NSString stringWithFormat:@"共 %lu 条", (unsigned long)(normal+archived)] : [NSString stringWithFormat:@"共 %lu 条", (unsigned long)_rows.count];
   if (_query.length || _tag.length) counts = [NSString stringWithFormat:@"%lu 条匹配", (unsigned long)nextDisplay.count];
-  NSString *status = !configured ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录") : _loading ? @"正在同步说说…" : _error ? @"未联网" : counts;
+  NSString *status = !configured ? (LBAuthSession.shared.reauthenticationRequired ? @"登录已过期" : @"未登录") : _loading ? @"正在同步说说…" : _error ? @"同步失败" : counts;
   if (nextDisplay.count && _loading) status = [counts stringByAppendingString:@" · 同步中"];
   _navigationStatus = status;
   NSArray<LBMemoOutboxJob *> *jobs = [self currentOutboxJobs];
@@ -550,13 +568,26 @@
   if (!nextDisplay.count && !nextJobs.count) {
     __weak typeof(self) weakSelf = self;
     BOOL reauth = LBAuthSession.shared.reauthenticationRequired;
-    _table.backgroundView = LBNotice(configured ? @"text.bubble" : @"person.crop.circle.badge.checkmark",
-      !configured ? (reauth ? @"登录已过期" : @"登录站长账号管理说说") : _loading ? @"正在读取…" : _error ? @"读取失败" : @"没有匹配的说说",
-      !configured ? (reauth ? @"当前设备的站长会话已过期或已被撤销，重新验证 GitHub 身份后即可恢复管理说说。" : @"使用 GitHub 统一登录后，即可管理本人公开、登录可见及私密说说与归档。") : _error ? _error.localizedDescription : @"新建默认仅自己可见；归档与永久删除是不同操作。",
-      !configured ? @"使用 GitHub 统一登录" : _error ? @"重试" : nil, !configured ? ^{ LBStartUnifiedSignIn(weakSelf); } : _error ? ^{ [weakSelf refresh]; } : nil);
+    if (!configured) {
+      _table.backgroundView = LBNotice(@"person.crop.circle.badge.checkmark", reauth ? @"登录已过期" : @"登录站长账号管理说说",
+        reauth ? @"当前设备的站长会话已过期或已被撤销，重新验证 GitHub 身份后即可恢复管理说说。" : @"使用 GitHub 统一登录后，即可管理本人公开、登录可见及私密说说与归档。",
+        @"使用 GitHub 统一登录", ^{ LBStartUnifiedSignIn(weakSelf); });
+    } else if ((_tag.length || _query.length) && _rows.count) {
+      NSString *hint = _tag.length ? [NSString stringWithFormat:@"当前标签为 #%@，可清除标签或更换关键词。", _tag] : @"试试其他关键词，或取消搜索。";
+      _table.backgroundView = LBNotice(@"magnifyingglass", @"没有匹配的说说", hint,
+        _tag.length ? @"清除标签筛选" : nil, ^{ [weakSelf applyTagFilter:@""]; });
+    } else if (_error) {
+      _table.backgroundView = LBNotice(@"text.bubble", @"读取失败", _error.localizedDescription, @"重试", ^{ [weakSelf refresh]; });
+    } else if (_loading) {
+      _table.backgroundView = LBNotice(@"text.bubble", @"正在读取…", @"", nil, nil);
+    } else {
+      BOOL archived = [_state isEqual:@"ARCHIVED"];
+      _table.backgroundView = LBNotice(@"text.bubble", archived ? @"暂无归档说说" : @"还没有说说",
+        archived ? @"归档的说说会显示在这里。" : @"轻点右上角新建说说，默认仅自己可见。", nil, nil);
+    }
   } else _table.backgroundView = nil;
   [self updateCacheProgress];
-  if (_more || (_loading && !nextDisplay.count) || (_error && nextDisplay.count)) {
+  if (_more || (_error && _rows.count)) {
     UIButtonConfiguration *c = [UIButtonConfiguration glassButtonConfiguration]; c.title = _loading ? @"加载中…" : _error ? @"重试 / 刷新" : @"加载更多"; c.showsActivityIndicator = _loading;
     __weak typeof(self) weakSelf = self;
     UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { typeof(self) self = weakSelf; if (!self) return; if (self->_error) [self refresh]; else [self fetch:YES]; }]];
@@ -1267,20 +1298,45 @@
   nav.modalPresentationStyle = UIModalPresentationPageSheet; nav.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
   LBPresentStagedSheet(self, nav, nil);
 }
+- (void)applyTagFilter:(NSString *)input {
+  NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+  NSString *tag = [input stringByTrimmingCharactersInSet:spaces] ?: @"";
+  if ([tag hasPrefix:@"#"]) tag = [[tag substringFromIndex:1] stringByTrimmingCharactersInSet:spaces];
+  if ([_tag isEqualToString:tag]) return;
+  _tag = [tag copy];
+  [self render];
+}
+- (NSArray<NSString *> *)suggestedTags {
+  NSMutableOrderedSet *tags = [NSMutableOrderedSet orderedSet];
+  for (NSDictionary *memo in _rows) {
+    NSArray *list = memo[@"tagList"];
+    if (![list isKindOfClass:NSArray.class]) continue;
+    for (NSString *tag in list) {
+      if (![tag isKindOfClass:NSString.class] || !tag.length) continue;
+      [tags addObject:tag];
+      if (tags.count == 8) return tags.array;
+    }
+  }
+  return tags.array;
+}
 - (void)pickTag {
-  [LBMemosClient.shared tags:^(NSArray<NSString *> *tags, NSError *error) {
-    if (error) { LBMemosShowError(self, error); return; }
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"筛选标签" message:@"输入完整标签（无需#），也可从下方选择。" preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = @"标签 / 子标签"; field.text = self->_tag; }];
-    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"筛选" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-      self->_tag = [a.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-      if ([self->_tag hasPrefix:@"#"]) self->_tag = [self->_tag substringFromIndex:1]; [self refresh];
+  if (self.presentedViewController) return;
+  UIAlertController *a = [UIAlertController alertControllerWithTitle:@"筛选标签" message:@"输入完整标签，或从当前列表中选择。" preferredStyle:UIAlertControllerStyleAlert];
+  _tagPicker = a;
+  [a addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = @"标签 / 子标签"; field.text = self->_tag; }];
+  [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+  NSUInteger generation = LBMemosClient.shared.generation;
+  __weak typeof(self) weakSelf = self;
+  __weak UITextField *field = a.textFields.firstObject;
+  [a addAction:[UIAlertAction actionWithTitle:@"筛选" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+    if (generation == LBMemosClient.shared.generation) [weakSelf applyTagFilter:field.text];
+  }]];
+  for (NSString *tag in [self suggestedTags]) {
+    [a addAction:[UIAlertAction actionWithTitle:[@"#" stringByAppendingString:tag] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+      if (generation == LBMemosClient.shared.generation) [weakSelf applyTagFilter:tag];
     }]];
-    for (NSString *tag in [tags subarrayWithRange:NSMakeRange(0, MIN(8, tags.count))])
-      [a addAction:[UIAlertAction actionWithTitle:[@"#" stringByAppendingString:tag] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { self->_tag = tag; [self refresh]; }]];
-    if (!self.presentedViewController) [self presentViewController:a animated:YES completion:nil];
-  }];
+  }
+  [self presentViewController:a animated:YES completion:nil];
 }
 - (void)updateSearchResultsForSearchController:(UISearchController *)search {
   if (!search.active || _searchDismissing) return;

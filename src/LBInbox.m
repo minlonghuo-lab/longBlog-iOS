@@ -149,7 +149,8 @@
   NSTimer *_relativeTimer;
   UIView *_empty;
   UILabel *_emptyTitle, *_emptyBody;
-  UIButton *_emptyButton;
+  UIButton *_emptyButton, *_retryButton;
+  NSTimer *_slowReadTimer;
   NSString *_pendingOpen;
   NSUInteger _openRevision;
   NSArray<LBSession *> *_displaySessions;
@@ -274,7 +275,10 @@
   [self reload];
   _relativeTimer.tolerance = 4;
   LBSync *sync = LBSync.shared;
-  if ([LBAPI.shared configured] && !sync.lastSync && !sync.lastError && !sync.isSyncing) [sync refresh:nil];
+  sync.inboxVisible = YES;
+  // A quiet poll may have been deferred while another tab was visible.
+  BOOL stale = sync.lastSync && -sync.lastSync.timeIntervalSinceNow >= 12;
+  if ([LBAPI.shared configured] && !sync.lastError && !sync.isSyncing && (!sync.lastSync || stale)) [sync refresh:nil];
   if (_returnToInitialPage) {
     _returnToInitialPage = NO;
     // Only after a completed pop. Never move the root underneath an interactive back gesture.
@@ -290,11 +294,14 @@
   [super viewWillDisappear:animated];
   LBClearListMotion(_table);
   _visible = NO;
+  LBSync.shared.inboxVisible = NO;
+  [_slowReadTimer invalidate]; _slowReadTimer = nil;
   _returnToInitialPage = NO; // A cancelled interactive pop must not leave a future reset queued.
   [_relativeTimer invalidate];
   _relativeTimer = nil;
 }
 - (void)dealloc {
+  [_slowReadTimer invalidate];
   [_relativeTimer invalidate];
   [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -324,7 +331,13 @@
   __weak typeof(self) weakSelf = self;
   _emptyButton = [UIButton buttonWithConfiguration:bc primaryAction:[UIAction actionWithHandler:^(UIAction *a) { LBStartUnifiedSignIn(weakSelf); }]];
   _emptyButton.hidden = YES;
-  UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, _emptyTitle, _emptyBody, _emptyButton ]];
+  UIButtonConfiguration *retry = [UIButtonConfiguration glassButtonConfiguration];
+  retry.title = @"重新读取"; retry.image = [UIImage systemImageNamed:@"arrow.clockwise"]; retry.imagePadding = 8;
+  _retryButton = [UIButton buttonWithConfiguration:retry primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+    [weakSelf pull:nil];
+  }]];
+  _retryButton.hidden = YES;
+  UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, _emptyTitle, _emptyBody, _emptyButton, _retryButton ]];
   st.axis = UILayoutConstraintAxisVertical;
   st.alignment = UIStackViewAlignmentCenter;
   st.spacing = 12;
@@ -364,8 +377,10 @@
 }
 
 - (void)renderInboxAnimated:(BOOL)animated {
-  LBSync *s = LBSync.shared;
-  BOOL configured = [LBAPI.shared configured];
+  [self renderInboxAnimated:animated sync:LBSync.shared configured:LBAPI.shared.configured];
+}
+
+- (void)renderInboxAnimated:(BOOL)animated sync:(LBSync *)s configured:(BOOL)configured {
   LBAuthSession *auth = LBAuthSession.shared;
   BOOL needsSignIn = !auth.signedIn || auth.reauthenticationRequired;
   NSArray<UIBarButtonItem *> *barItems = configured ? @[ _gearItem, _archiveItem ] : @[ _gearItem ];
@@ -393,6 +408,19 @@
   _navSubtitleStack.accessibilityHint = configured ? @"轻点立即同步留言" : nil;
   _empty.hidden = configured && s.sessions.count > 0;
   _emptyButton.hidden = configured || !needsSignIn;
+  _retryButton.hidden = !configured || s.sessions.count || s.isSyncing || !s.lastError;
+  BOOL waiting = _visible && configured && !s.sessions.count && s.isSyncing && (!s.lastSync || s.lastError);
+  if (!waiting) {
+    [_slowReadTimer invalidate]; _slowReadTimer = nil;
+  } else if (!_slowReadTimer) {
+    __weak typeof(self) weakSelf = self;
+    _slowReadTimer = [NSTimer scheduledTimerWithTimeInterval:2 repeats:NO block:^(NSTimer *timer) {
+      typeof(self) owner = weakSelf;
+      if (!owner || owner->_slowReadTimer != timer) return;
+      [timer invalidate];
+      [owner reload];
+    }];
+  }
   if (!configured && needsSignIn) {
     _emptyTitle.text = auth.reauthenticationRequired ? @"登录已过期" : @"还没登录站长账号";
     _emptyBody.text = auth.reauthenticationRequired
@@ -401,6 +429,9 @@
   } else if (!configured) {
     _emptyTitle.text = @"留言服务暂不可用";
     _emptyBody.text = @"可在连接与设置中检查当前账号的终端留言权限。";
+  } else if (waiting) {
+    _emptyTitle.text = @"正在读取留言…";
+    _emptyBody.text = _slowReadTimer.valid ? nil : @"响应较慢，你可以先浏览其他页面。";
   } else if (s.lastError && !s.sessions.count) {
     _emptyTitle.text = @"暂时连不上";
     _emptyBody.text = s.lastError.localizedDescription;

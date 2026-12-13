@@ -14,6 +14,66 @@
 #error Simulator fixtures must never ship in the app.
 #endif
 
+@interface LBMemosTimelineController (Smoke)
+- (void)installSnapshot:(NSArray<NSDictionary *> *)rows;
+- (BOOL)snapshotDiffersFromLatest:(NSDictionary *)latest;
+- (void)applyTagFilter:(NSString *)input;
+- (NSArray<NSString *> *)suggestedTags;
+- (void)changed:(NSNotification *)note;
+- (void)refresh;
+@end
+
+// Only the presentation state is overridden. The real client stays signed out.
+@interface LBOfflineTimeline : LBMemosTimelineController
+@end
+@implementation LBOfflineTimeline
+- (BOOL)timelineConfigured { return YES; }
+@end
+
+@interface LBFixtureFeed : LBSiteData
+@property (nonatomic, copy) void (^reply)(id, NSInteger, NSError *);
+@property (nonatomic, copy) NSString *requestedFile;
+@property (nonatomic) NSUInteger requests;
+@end
+@implementation LBFixtureFeed
+- (void)loadPublicMemoFile:(NSString *)file done:(void (^)(id, NSInteger, NSError *))done {
+  self.requests++;
+  self.requestedFile = file;
+  self.reply = done;
+}
+@end
+
+@interface LBFixtureMemos : LBMemosClient
+@property (nonatomic, strong) id response;
+@end
+@implementation LBFixtureMemos
+- (BOOL)configured { return YES; }
+- (NSDictionary *)user { return @{@"id":@42}; }
+- (void)cacheLoadBoundIdentity {}
+- (NSURLSessionTask *)request:(NSString *)method path:(NSString *)path query:(NSArray<NSURLQueryItem *> *)query
+    json:(id)json bodyFile:(NSURL *)file contentType:(NSString *)type download:(NSURL *)output mutation:(BOOL)mutation
+    progress:(void (^)(double))progress done:(void (^)(id, NSInteger, NSError *))done {
+  NSAssert(!mutation && [method isEqual:@"GET"] && [[query valueForKey:@"name"] containsObject:@"ownerSync"], @"Unexpected probe");
+  done(self.response, 200, nil);
+  return nil;
+}
+@end
+
+@interface LBSync (Smoke)
+- (BOOL)sessionsUnchanged:(NSArray<LBSession *> *)list;
+@end
+
+@interface LBInboxViewController (Smoke)
+- (void)renderInboxAnimated:(BOOL)animated sync:(LBSync *)sync configured:(BOOL)configured;
+@end
+
+@interface LBOfflineInbox : LBInboxViewController
+@property (nonatomic) BOOL retried;
+@end
+@implementation LBOfflineInbox
+- (void)pull:(id)sender { self.retried = YES; }
+@end
+
 @interface LBOfflineDevices : LBDevicesViewController
 @end
 @implementation LBOfflineDevices
@@ -163,6 +223,111 @@ static void capture(UIWindow *window, NSString *name) {
   NSAssert(saved && [[editor valueForKey:@"closed"] boolValue] && !began, @"Editor waited for network");
 }
 
++ (void)checkPublicFeed {
+  LBFixtureFeed *feed = [LBFixtureFeed new];
+  NSString *a = [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+  NSString *b = [@"" stringByPaddingToLength:64 withString:@"b" startingAtIndex:0];
+  NSDictionary *row = @{@"visibility":@"PUBLIC", @"rowStatus":@"NORMAL", @"content":@"first"};
+  NSDictionary *snapshot = @{@"complete":@YES, @"revision":a, @"memos":@[row]};
+  __block NSInteger callbacks = 0;
+  [feed refreshMemos:^{ callbacks++; }];
+  [feed refreshMemos:^{ callbacks++; }];
+  NSAssert(feed.requests == 1 && [feed.requestedFile isEqual:@"snapshot.json"], @"Cold requests not coalesced");
+  feed.reply(snapshot, 200, nil);
+  NSAssert(callbacks == 2 && feed.memos.count == 1, @"Missing cold snapshot");
+  NSArray *cached = feed.memos;
+  [feed refreshMemos:nil];
+  NSAssert([feed.requestedFile isEqual:@"version.json"], @"Warm list skipped revision probe");
+  feed.reply(@{@"revision":a, @"count":@1, @"checkedAt":@12}, 200, nil);
+  NSAssert(feed.requests == 2 && feed.memos == cached, @"Unchanged list downloaded again");
+  [feed refreshMemos:nil];
+  feed.reply(@{@"revision":b, @"count":@0, @"checkedAt":@13}, 200, nil);
+  NSAssert([feed.requestedFile isEqual:@"snapshot.json"], @"Changed marker ignored");
+  feed.reply(snapshot, 200, nil);
+  NSAssert([feed.memosVersion[@"revision"] isEqual:a], @"Old snapshot assigned new revision");
+  [feed refreshMemos:nil];
+  feed.reply(nil, 503, [NSError errorWithDomain:@"offline" code:503 userInfo:nil]);
+  NSAssert([feed.requestedFile isEqual:@"snapshot.json"], @"Missing fallback");
+  feed.reply(@{@"complete":@YES, @"revision":b, @"memos":@[]}, 200, nil);
+  NSAssert(feed.memos.count == 0 && [feed.memosVersion[@"revision"] isEqual:b], @"Empty feed not applied");
+  [feed refreshMemos:^{ callbacks++; }];
+  [feed resetConnection];
+  feed.reply(snapshot, 200, nil);
+  NSAssert(callbacks == 3 && !feed.memos, @"Stale feed crossed connection change");
+  feed.reply = nil;
+}
+
++ (void)checkVersionProtocol {
+  LBFixtureMemos *client = [LBFixtureMemos new];
+  NSString *token = @"0123456789abcdef0123456789abcdef";
+  client.response = @{@"creatorId":@42, @"NORMAL":token, @"ARCHIVED":@"0"};
+  LBMemosTimelineController *timeline = [[LBMemosTimelineController alloc] initWithArchived:NO];
+  __block NSUInteger checks = 0;
+  [client checkLatestMemoState:@"NORMAL" done:^(NSDictionary *pair, NSError *err) {
+    NSAssert(!err && [timeline snapshotDiffersFromLatest:pair], @"Cold snapshot needs a baseline");
+    [timeline setValue:pair forKey:@"snapshotVersions"];
+    NSAssert(![timeline snapshotDiffersFromLatest:pair], @"Unchanged versions");
+    NSMutableDictionary *changed = pair.mutableCopy;
+    changed[@"ARCHIVED"] = token;
+    NSAssert([timeline snapshotDiffersFromLatest:changed], @"Lost archive update");
+    changed[@"ARCHIVED"] = @"0"; changed[@"NORMAL"] = @"0";
+    NSAssert([timeline snapshotDiffersFromLatest:changed], @"Lost non-head update");
+    checks++;
+  }];
+  for (id value in @[@{@"creatorId":@42, @"rowStatus":@"NORMAL", @"revision":token, @"memos":@[]},
+                     @[], @{@"creatorId":@7, @"rowStatus":@"NORMAL", @"revision":token, @"memos":@[]},
+                     @{@"creatorId":@42, @"rowStatus":@"NORMAL", @"revision":@"bad", @"memos":@[]}]) {
+    client.response = value;
+    [client allState:@"NORMAL" text:@"" tag:@"" done:^(NSArray *rows, NSString *revision, NSError *err) {
+      if (checks == 1) NSAssert(!err && rows && [revision isEqual:token], @"Missing snapshot revision");
+      else if (checks == 2) NSAssert(!err && rows && !revision, @"Legacy fallback");
+      else NSAssert(err && !rows && !revision, @"Invalid snapshot accepted");
+      checks++;
+    }];
+  }
+  NSAssert(checks == 5, @"Client callbacks missing");
+}
+
++ (void)checkMemoFilters {
+  LBMemosTimelineController *timeline = [[LBOfflineTimeline alloc] initWithArchived:NO];
+  [timeline loadViewIfNeeded];
+  [timeline setValue:@YES forKey:@"visible"];
+  NSDictionary *recent = @{@"id":@2, @"content":@"春天", @"updatedTs":@20, @"pinned":@NO, @"tagList":@[@"旅行", @"照片"]};
+  NSDictionary *pin = @{@"id":@1, @"content":@"冬天", @"updatedTs":@10, @"pinned":@YES, @"tagList":@[@"照片"]};
+  [timeline installSnapshot:@[recent, pin]];
+  NSArray *rows = [timeline valueForKey:@"rows"];
+  NSAssert(rows.firstObject == pin && ![timeline snapshotDiffersFromLatest:recent], @"Local pin reordered server probe");
+  NSAssert([timeline snapshotDiffersFromLatest:pin] && [timeline snapshotDiffersFromLatest:nil], @"Lost head change");
+  NSMutableDictionary *edited = recent.mutableCopy;
+  edited[@"updatedTs"] = @21;
+  NSAssert([timeline snapshotDiffersFromLatest:edited], @"Lost edit");
+  NSAssert(([[timeline suggestedTags] isEqual:@[@"照片", @"旅行"]]), @"Tag order or duplication");
+  [timeline setValue:@(LBMemosClient.shared.generation) forKey:@"context"];
+  [timeline setValue:@YES forKey:@"loading"];
+  [timeline setValue:@42 forKey:@"request"];
+  [timeline applyTagFilter:@" #旅行 "];
+  NSAssert([[timeline valueForKey:@"tag"] isEqual:@"旅行"], @"Tag normalization");
+  NSAssert([[timeline valueForKey:@"display"] isEqual:@[recent]], @"Wrong tag results");
+  [timeline setValue:@"冬天" forKey:@"query"];
+  [timeline applyTagFilter:@"不存在"];
+  UITableView *table = [timeline valueForKey:@"table"];
+  UIStackView *notice = (UIStackView *)table.backgroundView.subviews.firstObject;
+  UIButton *clear = (UIButton *)notice.arrangedSubviews.lastObject;
+  NSAssert([clear isKindOfClass:UIButton.class] && [clear.configuration.title isEqual:@"清除标签筛选"], @"Missing clear action");
+  [clear sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
+  NSAssert([[timeline valueForKey:@"display"] isEqual:@[pin]], @"Clear tag should retain search");
+  [timeline applyTagFilter:@"旅行"];
+  [timeline refresh];
+  NSAssert([[timeline valueForKey:@"request"] isEqual:@42], @"Duplicate refresh replaced active request");
+  [timeline setValue:@"private" forKey:@"query"];
+  [timeline setValue:@"private" forKey:@"nextQuery"];
+  [timeline setValue:@0 forKey:@"context"];
+  [timeline changed:[NSNotification notificationWithName:LBMemosDidChange object:nil]];
+  for (NSString *key in @[@"tag", @"query", @"nextQuery"])
+    NSAssert([[timeline valueForKey:key] isEqual:@""], @"Filter survived account change");
+  NSAssert(![timeline suggestedTags].count && ![timeline snapshotDiffersFromLatest:nil], @"Stale snapshot");
+}
+
 + (void)checkMemoSwipes {
   LBMemosTimelineController *timeline = [[LBMemosTimelineController alloc] initWithArchived:NO];
   [timeline setValue:@(LBMemosClient.shared.generation) forKey:@"context"];
@@ -185,7 +350,35 @@ static void capture(UIWindow *window, NSString *name) {
   }
 }
 
++ (void)checkInboxRetry {
+  LBOfflineInbox *inbox = [LBOfflineInbox new];
+  [inbox loadViewIfNeeded];
+  [inbox setValue:@YES forKey:@"visible"];
+  LBSync *sync = [LBSync new];
+  [sync setValue:@YES forKey:@"inFlight"];
+  [inbox renderInboxAnimated:NO sync:sync configured:YES];
+  NSTimer *timer = [inbox valueForKey:@"slowReadTimer"];
+  NSAssert(timer.valid, @"Missing slow read timer");
+  [timer invalidate];
+  [inbox renderInboxAnimated:NO sync:sync configured:YES];
+  UILabel *body = [inbox valueForKey:@"emptyBody"];
+  NSAssert([body.text containsString:@"响应较慢"], @"Missing slow read feedback");
+  [sync setValue:@NO forKey:@"inFlight"];
+  [sync setValue:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil] forKey:@"lastError"];
+  [inbox renderInboxAnimated:NO sync:sync configured:YES];
+  UIButton *retry = [inbox valueForKey:@"retryButton"];
+  NSAssert(!retry.hidden && ![inbox valueForKey:@"slowReadTimer"], @"Retry not available");
+  [retry sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
+  NSAssert(inbox.retried, @"Retry did not trigger refresh");
+  [inbox renderInboxAnimated:NO sync:sync configured:NO];
+  NSAssert(retry.hidden, @"Retry after sign-out");
+}
+
 + (void)checkSessionRoutingInWindow:(UIWindow *)window activation:(NSInteger)activation {
+  [self checkInboxRetry];
+  [self checkPublicFeed];
+  [self checkVersionProtocol];
+  [self checkMemoFilters];
   [self checkMemoSwipes];
   // The real navigation stack detaches the inbox view while a chat covers it.
   // Seed only the in-memory snapshot on this disposable, signed-out device.
@@ -194,6 +387,11 @@ static void capture(UIWindow *window, NSString *name) {
   b.sessionId = @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
   a.expiresAt = b.expiresAt = (long long)(NSDate.date.timeIntervalSince1970 * 1000) + 60000;
   [LBSync.shared setValue:@[a, b] forKey:@"sessions"];
+  LBSession *same = [LBSession new];
+  same.sessionId = a.sessionId; same.expiresAt = a.expiresAt;
+  NSAssert(([LBSync.shared sessionsUnchanged:@[same,b]]), @"Quiet list should back off");
+  same.sequence++;
+  NSAssert((![LBSync.shared sessionsUnchanged:@[same,b]] && ![LBSync.shared sessionsUnchanged:@[b]]), @"New activity must restore cadence");
   LBInboxViewController *inbox = [LBInboxViewController new];
   UINavigationController *nav = [[LBNavigationController alloc] initWithRootViewController:inbox];
   window.rootViewController = nav;
@@ -211,7 +409,7 @@ static void capture(UIWindow *window, NSString *name) {
     [LBSync.shared setValue:@[] forKey:@"sessions"];
     [self checkOfflineUpdate:^{
       NSDictionary *report = @{@"firstActivationMs":@(activation), @"lockedTabs":@5, @"swiftUIHosts":@3,
-                               @"offlineUpdate":@YES, @"memoSwipes":@YES, @"sessionSwitch":@YES, @"keychain":@YES};
+                               @"offlineUpdate":@YES, @"revisionProtocol":@YES, @"publicFeed":@YES, @"quietPolling":@YES, @"inboxRetry":@YES, @"memoFiltersAndProbe":@YES, @"memoSwipes":@YES, @"sessionSwitch":@YES, @"keychain":@YES};
       [[NSJSONSerialization dataWithJSONObject:report options:0 error:nil] writeToURL:reportURL(@"smoke.json") atomically:YES];
     }];
   });

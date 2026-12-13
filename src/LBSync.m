@@ -77,6 +77,18 @@ static BOOL LBUnread(LBSession *s, NSDictionary *read, long long now) {
 
 - (BOOL)isSyncing { return _inFlight; }
 
+// Existing conversations can sit unchanged for days. Treat those polls as
+// quiet too, but resume the normal cadence on any new message or expiry.
+- (BOOL)sessionsUnchanged:(NSArray<LBSession *> *)list {
+  if (list.count != _sessions.count) return NO;
+  for (NSUInteger i = 0; i < list.count; ++i) {
+    LBSession *a = _sessions[i], *b = list[i];
+    if (![a.sessionId isEqual:b.sessionId] || a.sequence != b.sequence ||
+        a.lastUserSequence != b.lastUserSequence || a.expiresAt != b.expiresAt) return NO;
+  }
+  return YES;
+}
+
 - (void)refresh:(void (^)(BOOL))done {
   if (done) [_waiters addObject:[done copy]];
   if (_inFlight) return;
@@ -100,7 +112,7 @@ static BOOL LBUnread(LBSession *s, NSDictionary *read, long long now) {
     self->_inFlight = NO;
     self->_lastError = e;
     if (self->_foregroundPolling) {
-      LBRecordPoll(&self->_pollState, e != nil, !list.count);
+      LBRecordPoll(&self->_pollState, e != nil, !e && (!list.count || (!self.inboxVisible && [self sessionsUnchanged:list])));
       [self scheduleNextPoll];
     }
     if (e) { [self finish:NO]; return; }

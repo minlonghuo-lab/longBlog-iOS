@@ -2,7 +2,7 @@
 #include <stdbool.h>
 
 // Only foreground GET requests use this policy. The OS controls background
-// refresh. A successful nonempty response immediately restores normal cadence.
+// refresh. New activity immediately restores normal cadence.
 typedef struct {
   unsigned quiet;
   unsigned failures;

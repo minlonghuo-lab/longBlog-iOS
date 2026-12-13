@@ -110,6 +110,7 @@ typedef NS_ENUM(NSInteger, LBAppearanceMode) {
 @property (nonatomic, readonly, nullable) NSError *lastError;
 @property (nonatomic, readonly, nullable) NSDate *lastSync;
 @property (nonatomic, readonly, getter=isSyncing) BOOL syncing;
+@property (nonatomic) BOOL inboxVisible;
 @property (nonatomic, copy, nullable) NSString *activeSession; // no banners for the open chat
 - (void)refresh:(nullable void (^)(BOOL newData))done;
 - (BOOL)isUnread:(LBSession *)s;

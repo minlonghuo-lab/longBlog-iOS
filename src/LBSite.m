@@ -631,7 +631,7 @@ static NSString *GHSHA256Hex(NSData *data) {
 @end
 
 @implementation LBSiteData {
-  NSMutableArray *_publicArticleWaiters;
+  NSMutableArray *_publicArticleWaiters, *_publicMemoWaiters;
   NSMutableDictionary *_errors, *_certs;
   NSMutableDictionary<NSString *, NSDate *> *_certCheckedAt, *_certAttemptAt;
   NSMutableArray *_deployCompletions;
@@ -658,7 +658,7 @@ static NSString *GHSHA256Hex(NSData *data) {
 }
 - (void)resetConnection {
   _generation++;
-  _publicArticleStats = nil; _publicArticleWaiters = nil;
+  _publicArticleStats = nil; _publicArticleWaiters = nil; _publicMemoWaiters = nil;
   _posts = nil; _memos = nil; _memosVersion = nil; _envText = nil; _envSha = nil; _envHead = nil;
   _head = nil; _build = nil; _pendingCommit = nil; _pendingSince = nil;
   _headAtMilliseconds = 0; _builtAtMilliseconds = 0;
@@ -746,16 +746,68 @@ static long long msFromDateString(NSString *s) {
   });
 }
 
+- (void)loadPublicMemoFile:(NSString *)file done:(void (^)(id, NSInteger, NSError *))done {
+  NSURL *url = [self site:[@"/api/shuoshuo-feed/" stringByAppendingString:file]];
+  [LBHTTP JSON:@"GET" url:url headers:nil body:nil done:done];
+}
+
+static NSString *LBFeedRevision(id response) {
+  NSString *revision = str(dict(response)[@"revision"]);
+  NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+  return revision.length == 64 && [revision rangeOfCharacterFromSet:hex.invertedSet].location == NSNotFound ? revision : nil;
+}
+
 - (void)refreshMemos:(void (^)(void))done {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self refreshMemos:done]; });
+    return;
+  }
+  if (_publicMemoWaiters) {
+    if (done) [_publicMemoWaiters addObject:[done copy]];
+    return;
+  }
+  NSMutableArray *waiters = _publicMemoWaiters = [NSMutableArray array];
+  if (done) [waiters addObject:[done copy]];
   NSUInteger generation = _generation;
-  // The public mirror contains only PUBLIC/NORMAL memos — no Memos token needed.
-  [LBHTTP JSON:@"GET" url:[self site:@"/api/shuoshuo-feed/snapshot.json"] headers:nil body:nil done:^(id j, NSInteger st, NSError *e) {
-    if (generation != self->_generation) { if (done) done(); return; }
-    if (!e && (![j isKindOfClass:NSDictionary.class] || ![j[@"memos"] isKindOfClass:NSArray.class])) e = httpErr(500, @"说说快照格式异常");
-    if (e) { [self set:@"memos" error:e]; [self changed]; if (done) done(); return; }
+  void (^finish)(NSError *) = ^(NSError *error) {
+    if (generation == self->_generation) {
+      self->_publicMemoWaiters = nil;
+      [self set:@"memos" error:error];
+      [self changed];
+    }
+    for (dispatch_block_t waiter in waiters) waiter();
+  };
+  // A cold launch can render the snapshot directly. A warm list only needs
+  // the small heartbeat unless its revision changed or the probe failed.
+  if (!_memos || !LBFeedRevision(_memosVersion)) {
+    [self fetchPublicMemoSnapshot:nil generation:generation finish:finish];
+    return;
+  }
+  [self loadPublicMemoFile:@"version.json" done:^(id value, NSInteger status, NSError *error) {
+    if (generation != self->_generation) { finish(nil); return; }
+    NSDictionary *version = !error && LBFeedRevision(value) && [value[@"checkedAt"] isKindOfClass:NSNumber.class] ? value : nil;
+    if ([version[@"revision"] isEqual:self->_memosVersion[@"revision"]] &&
+        [version[@"count"] isEqual:@(self->_memos.count)]) {
+      self->_memosVersion = version;
+      finish(nil);
+      return;
+    }
+    [self fetchPublicMemoSnapshot:version generation:generation finish:finish];
+  }];
+}
+
+- (void)fetchPublicMemoSnapshot:(NSDictionary *)version generation:(NSUInteger)generation finish:(void (^)(NSError *))finish {
+  [self loadPublicMemoFile:@"snapshot.json" done:^(id j, NSInteger st, NSError *e) {
+    if (generation != self->_generation) { finish(nil); return; }
+    if (!e && (![dict(j)[@"memos"] isKindOfClass:NSArray.class] || ![num(j[@"complete"]) boolValue] || !LBFeedRevision(j)))
+      e = httpErr(500, @"说说快照格式异常");
+    if (e) { finish(e); return; }
     NSMutableArray *list = [NSMutableArray array];
     for (NSDictionary *m in j[@"memos"]) {
-      if (!dict(m) || ![m[@"content"] isKindOfClass:NSString.class]) continue;
+      if (!dict(m) || ![m[@"content"] isKindOfClass:NSString.class] ||
+          ![m[@"visibility"] isEqual:@"PUBLIC"] || ![m[@"rowStatus"] isEqual:@"NORMAL"]) {
+        finish(httpErr(500, @"公开说说数据异常")); return;
+      }
       NSMutableDictionary *item = [m mutableCopy];
       for (NSString *key in @[ @"pinned", @"displayTs", @"createdTs" ]) item[key] = num(m[key]);
       NSMutableArray *resources = [NSMutableArray array];
@@ -772,14 +824,12 @@ static long long msFromDateString(NSString *s) {
       if ([a[@"pinned"] boolValue] != [b[@"pinned"] boolValue]) return [a[@"pinned"] boolValue] ? NSOrderedAscending : NSOrderedDescending;
       return [@([b[@"displayTs"] longLongValue] ?: [b[@"createdTs"] longLongValue]) compare:@([a[@"displayTs"] longLongValue] ?: [a[@"createdTs"] longLongValue])];
     }];
-    self->_memos = list;
-    [self set:@"memos" error:nil];
-    [LBHTTP JSON:@"GET" url:[self site:@"/api/shuoshuo-feed/version.json"] headers:nil body:nil done:^(id v, NSInteger st2, NSError *e2) {
-    if (generation != self->_generation) { if (done) done(); return; }
-      self->_memosVersion = !e2 && dict(v) && [v[@"checkedAt"] isKindOfClass:NSNumber.class] ? v : nil;
-      [self changed];
-      if (done) done();
-    }];
+    // The two files can cross a publication. Never associate an old body
+    // with a newer marker, which would suppress the next refresh.
+    BOOL paired = [version[@"revision"] isEqual:j[@"revision"]] && [version[@"count"] isEqual:@(list.count)];
+    self->_memos = list.copy;
+    self->_memosVersion = paired ? version : @{@"revision":j[@"revision"], @"count":@(list.count)};
+    finish(nil);
   }];
 }
 

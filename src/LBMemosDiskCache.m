@@ -32,6 +32,8 @@ static BOOL LBCRows(id rows, NSNumber *uid, NSString *state) {
   for (id row in rows) {
     if (![row isKindOfClass:NSDictionary.class] || ![row[@"creatorId"] isEqual:uid] || ![row[@"rowStatus"] isEqual:state] || !LBCInteger(row[@"id"], YES) || [ids containsObject:row[@"id"]] || ![row[@"content"] isKindOfClass:NSString.class] || ![row[@"resourceList"] isKindOfClass:NSArray.class] || ![@[@"PRIVATE", @"PROTECTED", @"PUBLIC"] containsObject:row[@"visibility"]] || ![row[@"pinned"] isKindOfClass:NSNumber.class] || !([row[@"pinned"] isEqual:@0] || [row[@"pinned"] isEqual:@1])) return NO;
     for (NSString *field in @[@"createdTs", @"updatedTs", @"displayTs"]) if (!LBCInteger(row[field], NO)) return NO;
+    if (row[@"tagList"] && ![row[@"tagList"] isKindOfClass:NSArray.class]) return NO;
+    for (id tag in row[@"tagList"]) if (![tag isKindOfClass:NSString.class]) return NO;
     [ids addObject:row[@"id"]]; NSMutableSet *resources = [NSMutableSet set];
     for (id resource in row[@"resourceList"]) {
       if (![resource isKindOfClass:NSDictionary.class] || ![resource[@"creatorId"] isEqual:uid] || !LBCInteger(resource[@"createdTs"], NO) || ![LBMemosDiskCache fingerprint:resource] || [resources containsObject:resource[@"id"]]) return NO;
