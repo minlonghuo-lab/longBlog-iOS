@@ -70,7 +70,9 @@ class Perf22Contracts(unittest.TestCase):
                      '_cacheProgressLabel.text = nil', '[_table reloadData]',
                      '_table.tableFooterView = nil']:
             self.assertIn(text, reset)
-        for name in ['loadCachedRows', 'fetch', 'changed']:
+        for name in ['loadCachedRows', 'fetch']:
+            self.assertIn('[self installSnapshot:', method(src, name))
+        for name in ['installSnapshot', 'changed']:
             self.assertIn('[self ordered:', method(src, name))
         # No in-place mutation of the retained immutable snapshot is allowed.
         self.assertNotRegex(src, r'\[_rows (?:addObject|removeObject|insertObject|sortUsing)')

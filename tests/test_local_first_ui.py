@@ -8,11 +8,19 @@ class LocalFirstUI(unittest.TestCase):
   s=code('LBMemosTimeline.m')
   self.assertIn('cachedState:_state',s)
   self.assertIn('_hasLocalSeed',s)
-  self.assertIn('if (_visible) [self loadCachedRows]',s)
-  self.assertIn('scheduledTimerWithTimeInterval:30',s)
+  cache=s.split('- (void)cacheChanged:')[1].split('- (void)dealloc')[0]
+  self.assertIn('if (!_visible) return;',cache)
+  self.assertIn('else [self loadCachedRows]',cache)
+  timer=s.split('- (void)startSyncTimer {')[1].split('- (void)checkCloudChangesAndSyncIfNeeded {')[0]
+  self.assertIn('scheduledTimerWithTimeInterval:60',timer)
+  self.assertIn('[self checkCloudChangesAndSyncIfNeeded]',timer)
+  self.assertNotIn('[self refresh]',timer)
+  probe=code('LBMemosClient.m').split('- (void)checkLatestMemoState:')[1].split('- (void)tags:')[0]
+  for check in ['queryItemWithName:@"limit" value:@"1"', '!m ||', '![m[@"creatorId"] isEqual:uid]', '![m[@"rowStatus"] isEqual:state]']:
+   self.assertIn(check,probe)
   self.assertIn('reconcileCacheNormal:',s)
   self.assertIn('UIApplicationWillResignActiveNotification',s)
-  self.assertIn('if (![_lastRenderedRows isEqual:_display])',s)
+  self.assertIn('if (![_lastRenderedRows isEqual:nextDisplay] || ![_lastOutboxSignature isEqual:outboxSig])',s)
   self.assertNotIn('_rows.description',s)
   self.assertIn('if (!LBMemosClient.shared.user)',s) # writes still await verified identity
  def test_image_success_is_just_image(self):

@@ -26,6 +26,12 @@ static BOOL LBNumber(id value, BOOL positive) {
   if (![value isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return NO;
   double n = [value doubleValue]; return isfinite(n) && floor(n) == n && n >= (positive ? 1 : 0) && n <= 9007199254740991.0;
 }
+static BOOL LBValidRevision(id value) {
+  if (!LBString(value)) return NO;
+  if ([value isEqual:@"0"]) return YES;
+  NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+  return [value length] == 32 && [value rangeOfCharacterFromSet:hex.invertedSet].location == NSNotFound;
+}
 static BOOL LBBool(id value) {
   return [value isKindOfClass:NSNumber.class] && ([value isEqual:@0] || [value isEqual:@1]);
 }
@@ -427,20 +433,31 @@ static void LBProtect(NSURL *url) {
     done(err ? nil : rows, !err && [raw count] == 30, err);
   }];
 }
-- (void)allState:(NSString *)state text:(NSString *)text tag:(NSString *)tag done:(void (^)(NSArray<NSDictionary *> *, NSError *))done {
+- (void)allState:(NSString *)state text:(NSString *)text tag:(NSString *)tag done:(void (^)(NSArray<NSDictionary *> *, NSString *, NSError *))done {
   LB_MAIN_RETURN([self allState:state text:text tag:tag done:done]);
   NSError *error = [self ready];
   if (!error && (!LBState(state) || !LBString(text) || !LBString(tag))) error = LBErr(1011, @"列表筛选参数无效。");
-  if (error) { done(nil, error); return; }
+  if (error) { done(nil, nil, error); return; }
   NSNumber *uid = self.user[@"id"];
   // The deployed legacy API explicitly supports personal full sync when a
   // rowStatus is supplied and limit is absent. Do NOT send limit=-1.
   NSMutableArray *query = [NSMutableArray arrayWithArray:@[
     [NSURLQueryItem queryItemWithName:@"creatorId" value:uid.stringValue],
     [NSURLQueryItem queryItemWithName:@"rowStatus" value:state] ]];
+  BOOL snapshot = !text.length && !tag.length;
+  if (snapshot) [query addObject:[NSURLQueryItem queryItemWithName:@"ownerSync" value:@"snapshot"]];
   if (text.length) [query addObject:[NSURLQueryItem queryItemWithName:@"text" value:text]];
   if (tag.length) [query addObject:[NSURLQueryItem queryItemWithName:@"tag" value:tag]];
   [self request:@"GET" path:@"/api/v1/memo" query:query json:nil bodyFile:nil contentType:nil download:nil mutation:NO progress:nil done:^(id raw, NSInteger status, NSError *e) {
+    NSString *revision = nil;
+    if (!e && snapshot && [raw isKindOfClass:NSDictionary.class]) {
+      if (!LBNumber(raw[@"creatorId"], YES) || ![raw[@"creatorId"] isEqual:uid] ||
+          ![raw[@"rowStatus"] isEqual:state] || !LBValidRevision(raw[@"revision"])) {
+        done(nil, nil, LBErr(1006, @"说说快照与当前账号或列表状态不符。")); return;
+      }
+      revision = raw[@"revision"];
+      raw = raw[@"memos"];
+    }
     if (!e && (![raw isKindOfClass:NSArray.class] || [raw count] > 10000)) e = LBErr(1006, @"完整列表过大或格式异常，未将部分结果当作总数。");
     NSMutableArray *rows = [NSMutableArray array]; NSMutableSet *ids = [NSMutableSet set];
     if (!e) for (id value in raw) {
@@ -457,7 +474,7 @@ static void LBProtect(NSURL *url) {
         self.cacheError = cacheError; [self cacheNotify];
       }];
     }
-    done(e ? nil : rows, e);
+    done(e ? nil : rows, e ? nil : revision, e);
   }];
 }
 - (void)checkLatestMemoState:(NSString *)state done:(void (^)(NSDictionary *_Nullable, NSError *_Nullable))done {
@@ -469,14 +486,26 @@ static void LBProtect(NSURL *url) {
   NSMutableArray *query = [NSMutableArray arrayWithArray:@[
     [NSURLQueryItem queryItemWithName:@"creatorId" value:uid.stringValue],
     [NSURLQueryItem queryItemWithName:@"rowStatus" value:state],
+    [NSURLQueryItem queryItemWithName:@"ownerSync" value:@"revision"],
     [NSURLQueryItem queryItemWithName:@"limit" value:@"1"] ]];
   [self request:@"GET" path:@"/api/v1/memo" query:query json:nil bodyFile:nil contentType:nil download:nil mutation:NO progress:nil done:^(id raw, NSInteger status, NSError *e) {
     (void)status;
     if (e) { done(nil, e); return; }
-    if (![raw isKindOfClass:NSArray.class]) { done(nil, LBErr(1006, @"数据格式异常。")); return; }
+    if ([raw isKindOfClass:NSDictionary.class]) {
+      if (!LBNumber(raw[@"creatorId"], YES) || ![raw[@"creatorId"] isEqual:uid] ||
+          !LBValidRevision(raw[@"NORMAL"]) || !LBValidRevision(raw[@"ARCHIVED"])) {
+        done(nil, LBErr(1006, @"说说版本信息无效。")); return;
+      }
+      done(@{@"NORMAL":raw[@"NORMAL"], @"ARCHIVED":raw[@"ARCHIVED"]}, nil);
+      return;
+    }
+    if (![raw isKindOfClass:NSArray.class] || [raw count] > 1) { done(nil, LBErr(1006, @"数据格式异常。")); return; }
     NSArray *list = (NSArray *)raw;
     if (!list.count) { done(nil, nil); return; }
     NSDictionary *m = LBMemo(list.firstObject);
+    if (!m || ![m[@"creatorId"] isEqual:uid] || ![m[@"rowStatus"] isEqual:state]) {
+      done(nil, LBErr(1006, @"最新说说与当前账号或列表状态不符。")); return;
+    }
     done(m, nil);
   }];
 }
